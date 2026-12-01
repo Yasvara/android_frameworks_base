@@ -181,6 +181,14 @@ public final class YasvaraSpoofEngine {
             // (runs in-process with the app's own UID — zero root, preserves login/session).
             maybeResetObserverRiskCache(context, packageName);
 
+            // Align Build.TYPE / IS_USER / IS_USERDEBUG / IS_ENG / TAGS with libc & shadow prop_area
+            // for app processes whenever stealth is active (Zygote initialized them as userdebug).
+            if (UserHandle.getAppId(Process.myUid()) >= Process.FIRST_APPLICATION_UID
+                    && (Build.IS_USERDEBUG || Build.IS_ENG)
+                    && isStealthEnabled()) {
+                alignUserBuildFields();
+            }
+
             if (isCameraExempt(packageName)) return;
 
             String processName = Application.getProcessName();
@@ -1175,6 +1183,22 @@ public final class YasvaraSpoofEngine {
         }
     }
 
+    private static boolean isStealthEnabled() {
+        try {
+            return "user".equals(SystemProperties.get("ro.build.type", ""));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void alignUserBuildFields() {
+        setProp("TYPE", "user");
+        setProp("TAGS", "release-keys");
+        setProp("IS_USER", Boolean.TRUE);
+        setProp("IS_USERDEBUG", Boolean.FALSE);
+        setProp("IS_ENG", Boolean.FALSE);
+    }
+
     static void setProp(String key, Object value) {
         try {
             Class<?> owner = Build.class;
@@ -1189,6 +1213,9 @@ public final class YasvaraSpoofEngine {
             Class<?> type = f.getType();
             if (type == String.class) {
                 f.set(null, String.valueOf(value));
+            } else if (type == boolean.class || type == Boolean.class) {
+                f.setBoolean(null, value instanceof Boolean
+                        ? (Boolean) value : Boolean.parseBoolean(String.valueOf(value)));
             } else if (type == int.class || type == Integer.class) {
                 f.setInt(null, Integer.parseInt(String.valueOf(value)));
             } else if (type == long.class || type == Long.class) {
