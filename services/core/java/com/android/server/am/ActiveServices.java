@@ -4516,6 +4516,29 @@ public final class ActiveServices {
             return -1;
         }
         ServiceRecord s = res.record;
+        final boolean isolatedService =
+                (s.serviceInfo.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0;
+        if (!isolatedService
+                && !s.isSdkSandbox
+                && (flags & Context.BIND_AUTO_CREATE) != 0
+                && s.getHostProcess() == null
+                && mAm.getProcessRecordLocked(s.processName, getServiceUid(s)) == null
+                && com.android.server.yasvara.lelap.LelapPolicy.startBlocked(
+                        s.appInfo.packageName,
+                        s.isStartRequested()
+                                ? HostingRecord.HOSTING_TYPE_STARTED_SERVICE
+                                : HostingRecord.HOSTING_TYPE_BOUND_SERVICE,
+                        s.instanceName.toShortString())) {
+            if (!s.isStartRequested() && s.getConnections().isEmpty()
+                    && !mPendingServices.contains(s)) {
+                final ServiceMap smap = getServiceMapLocked(s.userId);
+                if (smap.mServicesByInstanceName.get(s.instanceName) == s) {
+                    smap.mServicesByInstanceName.remove(s.instanceName);
+                    smap.mServicesByIntent.remove(s.intent);
+                }
+            }
+            return 0;
+        }
         final AppBindRecord b = s.retrieveAppBindingLocked(service, callerApp, attributedApp);
         final ProcessServiceRecord clientPsr = b.client.mServices;
         if (clientPsr.numberOfConnections() >= mAm.mConstants.mMaxServiceConnectionsPerProcess) {
@@ -4700,6 +4723,7 @@ public final class ActiveServices {
                 if (bringUpServiceLocked(s, service.getFlags(), callerFg, false,
                         permissionsReviewRequired, packageFrozen, true, serviceBindingOomAdjPolicy)
                         != null) {
+                    removeConnectionLocked(c, null, null, false);
                     if (Flags.pscBatchServiceUpdates()) {
                         // Do nothing. The ProcessStateController BatchSession close
                         // would have triggered the update.

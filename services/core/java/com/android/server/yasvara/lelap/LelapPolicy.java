@@ -119,7 +119,7 @@ public final class LelapPolicy {
         return sCurrent.mStrict.contains(pkg);
     }
 
-    static boolean isAsleep(String pkg) {
+    public static boolean isAsleep(String pkg) {
         return sAsleep.contains(pkg);
     }
 
