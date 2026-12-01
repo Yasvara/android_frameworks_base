@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.constraintlayout.motion.widget.MotionLayout
+import androidx.constraintlayout.widget.ConstraintSet
 import androidx.core.view.doOnLayout
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.app.animation.Interpolators
@@ -85,6 +86,7 @@ import com.android.systemui.statusbar.policy.NextAlarmController
 import com.android.systemui.statusbar.policy.VariableDateView
 import com.android.systemui.statusbar.policy.VariableDateViewController
 import com.android.systemui.util.ViewController
+import com.android.systemui.yasvara.theme.YasKacaState
 import dagger.Lazy
 import java.io.PrintWriter
 import javax.inject.Inject
@@ -166,6 +168,9 @@ constructor(
     private val mShadeCarrierGroup: ShadeCarrierGroup = header.requireViewById(R.id.carrier_group)
     private val systemIconsHoverContainer: View =
         header.requireViewById(R.id.hover_system_icons_container)
+    private val shadeHeaderSystemIcons: View =
+        header.requireViewById(R.id.shade_header_system_icons)
+    private var yasCustomConstraintsApplied = false
 
     private var roundedCorners = 0
     private var cutout: DisplayCutout? = null
@@ -221,21 +226,31 @@ constructor(
     /** Expansion fraction of the QQS/QS shade. This is not the expansion between QQS <-> QS. */
     var shadeExpandedFraction = -1f
         set(value) {
-            if (qsVisible && field != value) {
-                header.alpha = ShadeInterpolation.getContentAlpha(value)
+            if (field != value) {
                 field = value
-                updateIgnoredSlots()
+                if (isCustomSkinActive()) {
+                    syncYasHyperOs4HeaderSuppression()
+                } else if (qsVisible) {
+                    header.alpha = ShadeInterpolation.getContentAlpha(value)
+                }
+                if (qsVisible) {
+                    updateIgnoredSlots()
+                }
             }
         }
 
     /** Expansion fraction of the QQS <-> QS animation. */
     var qsExpandedFraction = -1f
         set(value) {
-            if (visible && field != value) {
+            if (field != value) {
                 field = value
-                iconContainer.setQsExpansionTransitioning(value > 0f && value < 1.0f)
-                updatePosition()
-                updateIgnoredSlots()
+                if (visible) {
+                    iconContainer.setQsExpansionTransitioning(value > 0f && value < 1.0f)
+                    updatePosition()
+                    updateIgnoredSlots()
+                } else if (isCustomSkinActive()) {
+                    syncYasHyperOs4HeaderSuppression()
+                }
             }
         }
 
@@ -550,6 +565,8 @@ constructor(
 
         view.setPadding(view.paddingLeft, sbInsets.top, view.paddingRight, view.paddingBottom)
         view.updateAllConstraints(changes)
+        yasCustomConstraintsApplied = false
+        syncYasHyperOs4HeaderSuppression()
         updateBatteryMode()
     }
 
@@ -559,9 +576,158 @@ constructor(
         }
     }
 
+    private fun isCustomSkinActive(): Boolean =
+        !largeScreenActive && YasKacaState.qsConfig.isCustomSkinActive
+
+    private fun isCustomControlCenterHeaderActive(): Boolean =
+        isCustomSkinActive() && qsExpandedFraction > 0.05f
+
+    /**
+     * HyperOS 4 Notification Shade (Reference Photo 1 right) has ZERO status bar icons / battery —
+     * only Big Clock + Date + Carrier rendered by `YasNotificationShadeHeader`.
+     */
+    private fun shouldHideHeaderForCustomNotifShade(): Boolean =
+        isCustomSkinActive() &&
+            !isCustomControlCenterHeaderActive() &&
+            YasKacaState.qsConfig.style != "coloros"
+
+    private fun syncYasCustomVisibilityModes(customSkin: Boolean) {
+        if (yasCustomConstraintsApplied == customSkin) return
+        yasCustomConstraintsApplied = customSkin
+        val mode =
+            if (customSkin) ConstraintSet.VISIBILITY_MODE_IGNORE
+            else ConstraintSet.VISIBILITY_MODE_NORMAL
+        val vis = if (customSkin) View.GONE else View.VISIBLE
+        val a = if (customSkin) 0f else 1f
+        header.getConstraintSet(QQS_HEADER_CONSTRAINT)?.let { cs ->
+            cs.setVisibilityMode(R.id.clock, mode)
+            cs.setVisibilityMode(R.id.date, mode)
+            cs.setVisibilityMode(R.id.carrier_group, mode)
+            cs.setVisibility(R.id.clock, vis)
+            cs.setVisibility(R.id.date, vis)
+            cs.setVisibility(R.id.carrier_group, vis)
+            cs.setAlpha(R.id.clock, a)
+            cs.setAlpha(R.id.date, a)
+            cs.setAlpha(R.id.carrier_group, a)
+            header.updateState(QQS_HEADER_CONSTRAINT, cs)
+        }
+        header.getConstraintSet(QS_HEADER_CONSTRAINT)?.let { cs ->
+            cs.setVisibilityMode(R.id.clock, mode)
+            cs.setVisibilityMode(R.id.date, mode)
+            cs.setVisibilityMode(R.id.carrier_group, mode)
+            cs.setVisibility(R.id.clock, vis)
+            cs.setVisibility(R.id.date, vis)
+            cs.setVisibility(R.id.carrier_group, vis)
+            cs.setAlpha(R.id.clock, a)
+            cs.setAlpha(R.id.date, a)
+            cs.setAlpha(R.id.carrier_group, a)
+            header.updateState(QS_HEADER_CONSTRAINT, cs)
+        }
+    }
+
+    private fun syncYasHyperOs4HeaderSuppression() {
+        val customSkin = isCustomSkinActive()
+        val isColorOs = YasKacaState.qsConfig.style == "coloros"
+        syncYasCustomVisibilityModes(customSkin)
+
+        if (!customSkin) {
+            if (clock.visibility != View.VISIBLE) clock.visibility = View.VISIBLE
+            if (date.visibility != View.VISIBLE) date.visibility = View.VISIBLE
+            if (mShadeCarrierGroup.visibility != View.VISIBLE) {
+                mShadeCarrierGroup.visibility = View.VISIBLE
+            }
+            if (clock.alpha != 1f) clock.alpha = 1f
+            if (date.alpha != 1f) date.alpha = 1f
+            if (mShadeCarrierGroup.alpha != 1f) mShadeCarrierGroup.alpha = 1f
+            clock.isClickable = true
+            if (header.translationX != 0f) header.translationX = 0f
+            if (header.translationY != 0f) header.translationY = 0f
+            if (header.scaleX != 1f) {
+                header.scaleX = 1f
+                header.scaleY = 1f
+            }
+            return
+        }
+
+        // Custom skins (HyperOS 4 & ColorOS 16) render their own Date / Carrier / Big Clock in
+        // Compose; keep ONLY live AOSP `shade_header_system_icons` (Wi-Fi/Signal/Battery) in
+        // QQS single-row mode (progress = 0f) and place it mathematically on Row 2 right!
+        if (clock.visibility != View.GONE) clock.visibility = View.GONE
+        if (date.visibility != View.GONE) date.visibility = View.GONE
+        if (mShadeCarrierGroup.visibility != View.GONE) mShadeCarrierGroup.visibility = View.GONE
+        if (clock.alpha != 0f) clock.alpha = 0f
+        if (date.alpha != 0f) date.alpha = 0f
+        if (mShadeCarrierGroup.alpha != 0f) mShadeCarrierGroup.alpha = 0f
+        clock.isClickable = false
+        if (header.scrollY != 0) header.scrollY = 0
+
+        val density = resources.displayMetrics.density
+        val iconsTopPx =
+            shadeHeaderSystemIcons.top.takeIf { it > 0 } ?: (15f * density).toInt()
+        val qsP = qsExpandedFraction.coerceIn(0f, 1f)
+        val shadeP = if (shadeExpandedFraction >= 0f) shadeExpandedFraction.coerceIn(0f, 1f) else 1f
+        val isHorizontalSwitch = YasKacaState.isHorizontalSwitching
+
+        // Live-verified RE coordinate alignment (COS_CPH2841: top=34dp; HOS4: top=42dp):
+        // - ColorOS 16: stays locked continuously at y=86dp (alpha=baseAlpha, tx=0) across BOTH
+        //   CC and Notification Shade (0px jump, 0 flicker during horizontal switch!).
+        // - HyperOS 4: belongs to Control Center header (`ControlCenterHeaderView`), so during
+        //   Notif (qsP=0) <-> CC (qsP=1) horizontal switch it smoothly fades & glides horizontally
+        //   in exact lockstep with `HyperOs4ControlCenterRoot` (140dp slide + smooth alpha, NEVER
+        //   hard-snapping on/off!), and during vertical CC pull-down it morphs from top-right!
+        if (isColorOs) {
+            val effectiveP =
+                if (!isHorizontalSwitch && YasKacaState.isPullingControlCenter) {
+                    minOf(shadeP, qsP)
+                } else {
+                    shadeP
+                }
+            val baseAlpha = (effectiveP / 0.24f).coerceIn(0f, 1f)
+            val targetTy = (86f * density) - iconsTopPx
+            if (header.alpha != baseAlpha) header.alpha = baseAlpha
+            if (header.translationX != 0f) header.translationX = 0f
+            if (header.translationY != targetTy) header.translationY = targetTy
+            if (header.scaleX != 1f) {
+                header.scaleX = 1f
+                header.scaleY = 1f
+            }
+        } else {
+            val verticalPull = minOf(shadeP, qsP)
+            val ccReveal =
+                if (isHorizontalSwitch) {
+                    ((qsP - 0.04f) / 0.32f).coerceIn(0f, 1f)
+                } else if (YasKacaState.isPullingControlCenter || qsP > 0.04f) {
+                    (verticalPull / 0.24f).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+            val smoothAlpha = ccReveal.coerceIn(0f, 1f)
+            val isRtl = header.isLayoutRtl
+            val enterSign = if (YasKacaState.qsConfig.swapSplitSides == isRtl) 1f else -1f
+            val targetTx =
+                if (isHorizontalSwitch) (1f - ccReveal) * enterSign * (140f * density) else 0f
+            val pullP = (verticalPull / 0.45f).coerceIn(0f, 1f)
+            val pullInv = 1f - pullP
+            val pullEased = 1f - pullInv * pullInv * pullInv
+            val pullOffsetY = if (!isHorizontalSwitch) (1f - pullEased) * (-16f * density) else 0f
+            val targetTy = (66f * density) - iconsTopPx + pullOffsetY
+            val targetScale = if (!isHorizontalSwitch) 0.78f + 0.22f * pullEased else 1f
+
+            if (header.alpha != smoothAlpha) header.alpha = smoothAlpha
+            if (header.translationX != targetTx) header.translationX = targetTx
+            if (header.translationY != targetTy) header.translationY = targetTy
+            header.pivotX = if (isRtl) 0f else header.width.toFloat()
+            header.pivotY = (66f * density)
+            if (header.scaleX != targetScale) {
+                header.scaleX = targetScale
+                header.scaleY = targetScale
+            }
+        }
+    }
+
     private fun updateScrollY() {
         if (!largeScreenActive) {
-            header.scrollY = qsScrollY
+            header.scrollY = if (isCustomControlCenterHeaderActive()) 0 else qsScrollY
         }
     }
 
@@ -596,6 +762,7 @@ constructor(
             header.visibility = visibility
             visible = visibility == View.VISIBLE
         }
+        syncYasHyperOs4HeaderSuppression()
     }
 
     private fun updateTransition() {
@@ -621,7 +788,11 @@ constructor(
     private fun updatePosition() {
         if (!largeScreenActive && visible) {
             logInstantEvent("updatePosition: $qsExpandedFraction")
-            header.progress = qsExpandedFraction
+            val customSkin = isCustomSkinActive()
+            // Keep compact single-row QQS layout (progress = 0f) in custom skins so
+            // `shade_header_system_icons` aligns cleanly onto Row 2 without colliding with Hero cards.
+            header.progress = if (customSkin) 0f else qsExpandedFraction
+            syncYasHyperOs4HeaderSuppression()
             updateBatteryMode()
         }
     }

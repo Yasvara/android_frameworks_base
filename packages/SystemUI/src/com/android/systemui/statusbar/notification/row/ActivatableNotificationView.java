@@ -57,6 +57,7 @@ import com.android.systemui.statusbar.notification.shared.NotificationHeadsUpCyc
 import com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout;
 import com.android.systemui.statusbar.notification.stack.StackStateAnimator;
 import com.android.systemui.util.DumpUtilsKt;
+import com.android.systemui.yasvara.theme.YasKacaState;
 
 import java.io.PrintWriter;
 import java.util.HashSet;
@@ -372,12 +373,14 @@ public abstract class ActivatableNotificationView extends ExpandableOutlineView 
     }
 
     protected boolean usesBlurredBackground() {
-        return usesTransparentBackground() && lockscreenBlurForNotifications();
+        return usesTransparentBackground()
+                && (lockscreenBlurForNotifications() || YasKacaState.isGlassSurface);
     }
 
     protected boolean usesTransparentBackground() {
         return mIsBlurSupported && notificationRowTransparency()
-                && (!mOnKeyguard || lockscreenBlurForNotifications());
+                && (!mOnKeyguard || lockscreenBlurForNotifications()
+                        || YasKacaState.isGlassSurface);
     }
 
     @Override

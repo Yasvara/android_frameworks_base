@@ -47,6 +47,7 @@ import com.android.systemui.broadcast.BroadcastDispatcher;
 import com.android.systemui.dagger.qualifiers.Application;
 import com.android.systemui.res.R;
 import com.android.systemui.util.DialogKt;
+import com.android.systemui.yasvara.ui.YasDialogSkinHelper;
 import com.android.systemui.window.domain.interactor.WindowRootViewBlurInteractor;
 
 import java.util.ArrayList;
@@ -330,6 +331,7 @@ public class SystemUIDialog extends AlertDialog {
                 /* backAnimationSpec= */mDelegate.getBackAnimationSpec(
                         () -> decorView.getResources().getDisplayMetrics())
         );
+        YasDialogSkinHelper.applyTileDialogSkin(this);
     }
 
     /**
@@ -410,6 +412,7 @@ public class SystemUIDialog extends AlertDialog {
 
         mDelegate.onStart(this);
         start();
+        YasDialogSkinHelper.applyTileDialogSkin(this);
     }
 
     /**

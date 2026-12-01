@@ -34,9 +34,13 @@ import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.util.AttributeSet;
 import android.util.IndentingPrintWriter;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -99,11 +103,19 @@ public class FooterView extends StackScrollerDecorView {
 
     /** Set the visibility of the Settings button to {@code visible}. */
     public void setSettingsButtonVisible(boolean visible) {
+        if (com.android.systemui.yasvara.theme.YasKacaState.qsConfig.isCustomSkinActive()) {
+            mSettingsButton.setVisibility(View.GONE);
+            return;
+        }
         mSettingsButton.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
     /** Set the visibility of the History button to {@code visible}. */
     public void setHistoryButtonVisible(boolean visible) {
+        if (com.android.systemui.yasvara.theme.YasKacaState.qsConfig.isCustomSkinActive()) {
+            mHistoryButton.setVisibility(View.GONE);
+            return;
+        }
         mHistoryButton.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
@@ -165,6 +177,10 @@ public class FooterView extends StackScrollerDecorView {
     }
 
     private void updateClearAllButtonText() {
+        if (com.android.systemui.yasvara.theme.YasKacaState.qsConfig.isCustomSkinActive()) {
+            mClearAllButton.setText("\u2715");
+            return;
+        }
         if (mClearAllButtonTextId == 0) {
             return; // not initialized yet
         }
@@ -319,8 +335,12 @@ public class FooterView extends StackScrollerDecorView {
                     Color backgroundColor = Color.valueOf(
                             SurfaceEffectColors.surfaceEffect1(getContext()));
                     scHigh = ColorUtils.setAlphaComponent(backgroundColor.toArgb(), 0xFF);
-                    // Apply alpha on background drawables.
+                    // Apply alpha on background drawables. Keep subtle glass tint when Kaca
+                    // glass surfaces are active so History / Clear all / Settings show crisp glass.
                     int backgroundAlpha = (int) (backgroundColor.alpha() * 0xFF);
+                    if (com.android.systemui.yasvara.theme.YasKacaState.isGlassSurface) {
+                        backgroundAlpha = Math.min(backgroundAlpha, 24);
+                    }
                     clearAllBg.setAlpha(backgroundAlpha);
                     settingsBg.setAlpha(backgroundAlpha);
                     if (historyBg != null) {
@@ -344,6 +364,12 @@ public class FooterView extends StackScrollerDecorView {
             scHigh = 0;
         }
 
+        if (com.android.systemui.yasvara.theme.YasKacaState.isGlassSurface) {
+            if (clearAllBg != null) clearAllBg.mutate().setAlpha(24);
+            if (settingsBg != null) settingsBg.mutate().setAlpha(24);
+            if (historyBg != null) historyBg.mutate().setAlpha(24);
+        }
+
         mClearAllButton.setBackground(clearAllBg);
         mClearAllButton.setTextColor(onSurface);
 
@@ -352,6 +378,8 @@ public class FooterView extends StackScrollerDecorView {
 
         mHistoryButton.setBackground(historyBg);
         mHistoryButton.setCompoundDrawableTintList(ColorStateList.valueOf(onSurface));
+
+        applyYasCustomClearAllFab();
 
         mSeenNotifsFooterTextView.setTextColor(onSurface);
         mSeenNotifsFooterTextView.setCompoundDrawableTintList(ColorStateList.valueOf(onSurface));
@@ -363,6 +391,85 @@ public class FooterView extends StackScrollerDecorView {
                             + " backgroundTint(surfaceContainerHigh)=" + hexColorString(scHigh)
                             + " background=" + DrawableDumpKt.dumpToString(settingsBg));
         }
+    }
+
+    /**
+     * Skins the Notification Shade Clear-All footer into:
+     * - HyperOS 4: centered 51×51dp circular frosted-glass "✕" FAB (hides History/Settings pills).
+     * - ColorOS 16: centered 96×44dp wide pill frosted-glass "✕" button.
+     * - AOSP: 100% untouched stock layout (zero residual modifications).
+     */
+    private String mLastYasAppliedStyle = null;
+
+    @Override
+    public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        if (isVisible) {
+            final String curStyle = com.android.systemui.yasvara.theme.YasKacaState.qsConfig
+                    .getStyle();
+            if (!curStyle.equals(mLastYasAppliedStyle)) {
+                applyYasCustomClearAllFab();
+            }
+        }
+    }
+
+    private void applyYasCustomClearAllFab() {
+        if (mClearAllButton == null) return;
+        mLastYasAppliedStyle = com.android.systemui.yasvara.theme.YasKacaState.qsConfig.getStyle();
+        final float density = getResources().getDisplayMetrics().density;
+        final ViewGroup.LayoutParams lp = mClearAllButton.getLayoutParams();
+        if (!com.android.systemui.yasvara.theme.YasKacaState.qsConfig.isCustomSkinActive()) {
+            if (lp != null && lp.width != 0) {
+                lp.width = 0;
+                lp.height = Math.round(48f * density);
+                mClearAllButton.setLayoutParams(lp);
+                mClearAllButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+                updateClearAllButtonText();
+            }
+            return;
+        }
+        final boolean isColorOs = "coloros".equals(
+                com.android.systemui.yasvara.theme.YasKacaState.qsConfig.getStyle());
+        if (mHistoryButton != null) mHistoryButton.setVisibility(View.GONE);
+        if (mSettingsButton != null) mSettingsButton.setVisibility(View.GONE);
+
+        final int targetW = Math.round((isColorOs ? 96f : 51f) * density);
+        final int targetH = Math.round((isColorOs ? 44f : 51f) * density);
+        if (lp != null && (lp.width != targetW || lp.height != targetH)) {
+            lp.width = targetW;
+            lp.height = targetH;
+            mClearAllButton.setLayoutParams(lp);
+        }
+        mClearAllButton.setPadding(0, 0, 0, 0);
+        mClearAllButton.setMinWidth(0);
+        mClearAllButton.setMinHeight(0);
+        mClearAllButton.setGravity(Gravity.CENTER);
+        mClearAllButton.setText("\u2715");
+        mClearAllButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, isColorOs ? 18f : 19f);
+        mClearAllButton.setTextColor(0xF0FFFFFF);
+
+        final GradientDrawable fabBg = new GradientDrawable();
+        fabBg.setShape(GradientDrawable.RECTANGLE);
+        fabBg.setCornerRadius(targetH / 2f);
+        fabBg.setColor(com.android.systemui.yasvara.theme.YasKacaState.isGlassSurface
+                ? 0x38FFFFFF : 0x521C2028);
+        fabBg.setStroke(Math.max(1, Math.round(1.0f * density)), 0x66FFFFFF);
+        mClearAllButton.setBackground(fabBg);
+        mClearAllButton.setOnTouchListener((v, event) -> {
+            final int act = event.getActionMasked();
+            if (act == android.view.MotionEvent.ACTION_DOWN) {
+                v.animate().scaleX(0.86f).scaleY(0.86f).setDuration(110).start();
+            } else if (act == android.view.MotionEvent.ACTION_UP
+                    || act == android.view.MotionEvent.ACTION_CANCEL) {
+                v.animate().scaleX(1f).scaleY(1f).setDuration(220).start();
+                if (act == android.view.MotionEvent.ACTION_UP) {
+                    // HyperOS 4 CircleAndTickAnimView X-rotate 0 -> -90deg click feedback
+                    v.animate().rotation(-90f).setDuration(200)
+                            .withEndAction(() -> v.setRotation(0f)).start();
+                }
+            }
+            return false;
+        });
     }
 
     public void setIsBlurSupported(boolean isBlurSupported) {

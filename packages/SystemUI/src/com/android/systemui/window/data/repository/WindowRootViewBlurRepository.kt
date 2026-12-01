@@ -25,6 +25,7 @@ import com.android.systemui.dagger.qualifiers.Application
 import com.android.systemui.dagger.qualifiers.Main
 import com.android.systemui.utils.coroutines.flow.conflatedCallbackFlow
 import com.android.systemui.window.data.repository.WindowRootViewBlurRepository.Companion.isDisableBlurSysPropSet
+import com.android.systemui.yasvara.theme.YasKacaState
 import java.util.concurrent.Executor
 import java.util.function.Consumer
 import javax.inject.Inject
@@ -33,6 +34,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 
 typealias BlurAppliedListener = Consumer<Int>
@@ -79,19 +81,24 @@ constructor(
     override val scaleRequestedByShade = MutableStateFlow(1.0f)
 
     override val isBlurSupported: StateFlow<Boolean> =
-        conflatedCallbackFlow {
-                val sendUpdate =
-                    Consumer<Boolean> { value: Boolean ->
-                        trySendWithFailureLogging(
-                            isBlurAllowed() && value,
-                            TAG,
-                            "unable to send blur enabled/disable state change",
-                        )
-                    }
-                crossWindowBlurListeners.addListener(executor, sendUpdate)
-                sendUpdate.accept(crossWindowBlurListeners.isCrossWindowBlurEnabled)
+        combine(
+                conflatedCallbackFlow {
+                    val sendUpdate =
+                        Consumer<Boolean> { value: Boolean ->
+                            trySendWithFailureLogging(
+                                isBlurAllowed() && value,
+                                TAG,
+                                "unable to send blur enabled/disable state change",
+                            )
+                        }
+                    crossWindowBlurListeners.addListener(executor, sendUpdate)
+                    sendUpdate.accept(crossWindowBlurListeners.isCrossWindowBlurEnabled)
 
-                awaitClose { crossWindowBlurListeners.removeListener(sendUpdate) }
+                    awaitClose { crossWindowBlurListeners.removeListener(sendUpdate) }
+                },
+                YasKacaState.blurDisabledFlow,
+            ) { systemBlurSupported, kacaDisabled ->
+                systemBlurSupported && !kacaDisabled
             } // stateIn because this is backed by a binder call.
             .stateIn(scope, SharingStarted.Eagerly, false)
 

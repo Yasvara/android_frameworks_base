@@ -30,6 +30,18 @@ constructor(
     /** What the applied colour scheme was built from, for dumpsys. */
     @Volatile var summary: String? = null
 
+    /** Active Yasvara QS style id (`aosp`, `hyperos4`, `coloros`). */
+    @Volatile var qsStyle: String = YasQsStyles.AOSP
+
+    /** Active Yasvara Power Menu style id (`aosp`, `hyperos4`, `coloros`). */
+    @Volatile var powerMenuStyle: String = YasPowerMenuStyles.AOSP
+
+    /** Active Yasvara Volume Dialog style id (`aosp`, `hyperos4`, `coloros`). */
+    @Volatile var volumeDialogStyle: String = YasVolumeDialogStyles.AOSP
+
+    /** Active Yasvara Kaca Engine blur configuration summary. */
+    @Volatile var blurSummary: String = "stock"
+
     init {
         dumpManager.registerNormalDumpable(TAG, this)
     }
@@ -38,6 +50,10 @@ constructor(
         pw.println("YasThemeState:")
         pw.println("  colorFingerprint=$fingerprint")
         pw.println("  color=${summary ?: "stock"}")
+        pw.println("  qsStyle=$qsStyle")
+        pw.println("  powerMenuStyle=$powerMenuStyle")
+        pw.println("  volumeDialogStyle=$volumeDialogStyle")
+        pw.println("  kaca=$blurSummary")
         themeSafeMode.dump(pw)
         colorSafeMode.dump(pw)
     }

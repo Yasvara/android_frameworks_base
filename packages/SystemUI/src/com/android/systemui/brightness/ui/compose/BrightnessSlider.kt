@@ -120,6 +120,9 @@ import com.android.systemui.res.R
 import com.android.systemui.util.policy.PolicyRestriction
 import android.provider.Settings
 import com.android.internal.yasvara.YasvaraSettings
+import com.android.systemui.yasvara.qs.LocalYasBlurRegionCollector
+import com.android.systemui.yasvara.qs.LocalYasGlassRevealAlpha
+import com.android.systemui.yasvara.qs.yasGlassRegion
 import platform.test.motion.compose.values.MotionTestValueKey
 import platform.test.motion.compose.values.motionTestValues
 
@@ -163,7 +166,18 @@ fun BrightnessSlider(
                 SeekableSliderTrackerConfig(),
             )
         }
-    val colors = SystemUISliderColors.Defaults
+    val hasGlassSurface = LocalYasBlurRegionCollector.current != null
+    val glassRevealAlpha = LocalYasGlassRevealAlpha.current
+    val baseColors = SystemUISliderColors.Defaults
+    val colors =
+        if (hasGlassSurface) {
+            baseColors.copy(
+                activeTrackColor = baseColors.activeTrackColor.copy(alpha = 0.85f),
+                inactiveTrackColor = baseColors.inactiveTrackColor.copy(alpha = 0.08f),
+            )
+        } else {
+            baseColors
+        }
 
     // The value state is recreated every time gammaValue changes, so we recreate this derivedState
     // We have to use value as that's the value that changes when the user is dragging (gammaValue
@@ -327,6 +341,16 @@ fun BrightnessSlider(
                                 BrightnessSliderMotionTestKeys.InactiveIconAlpha
                         }
                         .height(dimensions.trackHeight)
+                        .then(
+                            if (hasGlassSurface) {
+                                Modifier.yasGlassRegion(
+                                    cornerRadius = SliderTrackRoundedCorner,
+                                    alpha = glassRevealAlpha,
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
                         .drawWithContent {
                             drawContent()
 
@@ -419,12 +443,21 @@ private fun drawAutoBrightnessButton(
     onIconClick: suspend () -> Unit,
 ) {
     val coroutineScope = rememberCoroutineScope()
-    val backgroundColor by animateColorAsState(
-        targetValue = if (autoMode) {
+    val hasGlassSurface = LocalYasBlurRegionCollector.current != null
+    val glassRevealAlpha = LocalYasGlassRevealAlpha.current
+    val rawBackground =
+        if (autoMode) {
             MaterialTheme.colorScheme.primary
         } else {
             LocalAndroidColorScheme.current.surfaceEffect1
         }
+    val backgroundColor by animateColorAsState(
+        targetValue =
+            if (hasGlassSurface) {
+                rawBackground.copy(alpha = if (autoMode) 0.68f else 0.08f)
+            } else {
+                rawBackground
+            }
     )
     val iconTint by animateColorAsState(
         targetValue = if (autoMode) {
@@ -444,6 +477,13 @@ private fun drawAutoBrightnessButton(
         modifier = Modifier
             .size(52.dp)
             .clip(CircleShape)
+            .then(
+                if (hasGlassSurface) {
+                    Modifier.yasGlassRegion(cornerRadius = 26.dp, alpha = glassRevealAlpha)
+                } else {
+                    Modifier
+                }
+            )
             .background(backgroundColor)
     ) {
         Icon(

@@ -29,8 +29,12 @@ import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import com.android.systemui.yasvara.qs.LocalYasGlassIsFirstPage
+import com.android.systemui.yasvara.qs.LocalYasGlassSceneVisible
+import kotlin.math.abs
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -138,14 +142,29 @@ constructor(
                 verticalAlignment = Alignment.Top,
             ) {
                 val page = pages[it]
+                val parentSceneVisible = LocalYasGlassSceneVisible.current
+                val pageGlassVisible =
+                    remember(pagerState, it, parentSceneVisible) {
+                        {
+                            parentSceneVisible() &&
+                                (pagerState.currentPage == it ||
+                                    (pagerState.isScrollInProgress &&
+                                        abs(pagerState.currentPage - it) <= 1))
+                        }
+                    }
 
-                with(delegateGridLayout) {
-                    TileGrid(
-                        tiles = page,
-                        modifier = Modifier,
-                        listening = listening,
-                        enableRevealEffect = false,
-                    )
+                CompositionLocalProvider(
+                    LocalYasGlassSceneVisible provides pageGlassVisible,
+                    LocalYasGlassIsFirstPage provides (it == 0),
+                ) {
+                    with(delegateGridLayout) {
+                        TileGrid(
+                            tiles = page,
+                            modifier = Modifier,
+                            listening = listening,
+                            enableRevealEffect = false,
+                        )
+                    }
                 }
             }
             FooterBar(

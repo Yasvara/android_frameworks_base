@@ -23,6 +23,7 @@ import static com.android.systemui.util.ColorUtilKt.hexColorString;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.Rect;
@@ -32,12 +33,16 @@ import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.util.AttributeSet;
 import android.view.View;
+import android.view.ViewParent;
+import android.view.ViewRootImpl;
+import android.view.ViewTreeObserver;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 
+import com.android.internal.graphics.ColorUtils;
 import com.android.internal.graphics.drawable.BackgroundBlurDrawable;
 import com.android.internal.util.ContrastColorUtil;
 import com.android.systemui.Dumpable;
@@ -46,6 +51,7 @@ import com.android.systemui.res.R;
 import com.android.systemui.statusbar.notification.shared.NotificationAddXOnHoverToDismiss;
 import com.android.systemui.util.Assert;
 import com.android.systemui.util.DrawableDumpKt;
+import com.android.systemui.yasvara.theme.YasKacaState;
 
 import java.io.PrintWriter;
 import java.util.Arrays;
@@ -66,6 +72,7 @@ public class NotificationBackgroundView extends View implements Dumpable,
     @Nullable private Integer mRippleColor;
     private final float[] mCornerRadii = new float[8];
     private final float[] mFocusOverlayCornerRadii = new float[8];
+    private final float[] mYasSkinCornerRadii = new float[8];
     private float mFocusOverlayStroke = 0;
     private boolean mBottomIsRounded;
     private boolean mBottomAmountClips = true;
@@ -81,6 +88,22 @@ public class NotificationBackgroundView extends View implements Dumpable,
     private final int convexR = 9;
     private final int concaveR = 22;
     private BackgroundBlurDrawable mBackgroundBlurDrawable;
+    private final Rect mVisibleRect = new Rect();
+    private final int mDefaultBlurRadius;
+    private final float mDefaultCornerRadius;
+    private int mAppliedBlurRadius = -1;
+    private int mAppliedBlurAlpha = -1;
+    private boolean mAppliedBlurVisible = false;
+    private boolean mPreDrawAttached = false;
+    private final ViewTreeObserver.OnPreDrawListener mBlurPreDrawListener = () -> {
+        syncBlurState();
+        return true;
+    };
+    private final Runnable mSuppressGlassListener = () -> {
+        if (mBackgroundBlurDrawable != null && YasKacaState.suppressShadeGlass) {
+            applyBlurDrawableState(false, 0, 0);
+        }
+    };
     @VisibleForTesting
     protected View.OnAttachStateChangeListener mOnAttachStateChangeListener;
 
@@ -91,6 +114,10 @@ public class NotificationBackgroundView extends View implements Dumpable,
     public NotificationBackgroundView(Context context, AttributeSet attrs) {
         super(context, attrs);
         mDontModifyCorners = getResources().getBoolean(R.bool.config_clipNotificationsToOutline);
+        mDefaultBlurRadius = getResources().getDimensionPixelSize(
+                R.dimen.notification_background_blur_radius);
+        mDefaultCornerRadius = getResources().getDimensionPixelSize(
+                R.dimen.notification_corner_radius);
         mLightColoredStatefulColors = getResources().getColorStateList(
                 R.color.notification_state_color_light);
         mDarkColoredStatefulColors = getResources().getColorStateList(
@@ -102,6 +129,117 @@ public class NotificationBackgroundView extends View implements Dumpable,
                     com.android.internal.R.color.materialColorSurfaceContainerHigh);
         }
         mFocusOverlayStroke = getResources().getDimension(R.dimen.notification_focus_stroke_width);
+    }
+
+    private boolean isBlurEligibleView() {
+        // Never attach blur to the unused legacy `backgroundDimmed` sibling in
+        // status_bar_notification_row.xml — it sits directly on top of `backgroundNormal` with
+        // cornerRadius=0 and would overwrite rounded Liquid Glass with a rectangular kSrc box!
+        return getId() != R.id.backgroundDimmed;
+    }
+
+    private float computeEffectiveAlpha() {
+        float alpha = (mDrawableAlpha / 255.0f) * getAlpha();
+        if (alpha <= 0.01f) {
+            return 0f;
+        }
+        ViewParent p = getParent();
+        for (int depth = 0; depth < 4 && p instanceof View; depth++) {
+            final View pv = (View) p;
+            alpha *= pv.getAlpha();
+            if (alpha <= 0.01f) {
+                return 0f;
+            }
+            p = pv.getParent();
+        }
+        return Math.min(1f, alpha);
+    }
+
+    private void syncBlurState() {
+        if (mBackgroundBlurDrawable == null) {
+            return;
+        }
+        if (!isBlurEligibleView() || !isAttachedToWindow() || !isShown()
+                || YasKacaState.blurDisabled || YasKacaState.suppressShadeGlass) {
+            applyBlurDrawableState(false, 0, 0);
+            return;
+        }
+        final float clipTop = Math.max(mClipTopAmount, mTopOverlap);
+        final int clipBottom = Math.max(mClipBottomAmount, mBottomOverlap);
+        final boolean hasArea =
+                (clipTop + clipBottom + 4) < getActualHeight() && getActualWidth() > 4;
+        final float effAlpha = hasArea ? computeEffectiveAlpha() : 0f;
+        final int alphaInt = Math.round(effAlpha * 255f);
+        final boolean onScreen = hasArea && alphaInt > 2
+                && getGlobalVisibleRect(mVisibleRect)
+                && mVisibleRect.width() >= 8 && mVisibleRect.height() >= 8;
+        final int targetRadius;
+        if (!onScreen) {
+            targetRadius = 0;
+        } else if (YasKacaState.shadeBlurRadius > 0) {
+            // Match shade radius so SkiaRenderEngine reuses the backdrop pyramid (0 extra pass).
+            targetRadius = YasKacaState.shadeBlurRadius;
+        } else if (YasKacaState.isBackdropActive && YasKacaState.isShadeExpanding) {
+            // Avoid 0 -> 25dp -> 1px flash on the first touch frame of pulling down the shade.
+            targetRadius = 0;
+        } else {
+            // Lockscreen, HUN over app, or backdrop=OFF.
+            targetRadius = mDefaultBlurRadius;
+        }
+        applyBlurDrawableState(targetRadius > 0 && alphaInt > 2, targetRadius, alphaInt);
+    }
+
+    private void applyBlurDrawableState(boolean visible, int radius, int alphaInt) {
+        if (mBackgroundBlurDrawable == null) {
+            return;
+        }
+        if (visible) {
+            if (mAppliedBlurRadius != radius) {
+                mBackgroundBlurDrawable.setBlurRadius(radius);
+                mAppliedBlurRadius = radius;
+            }
+            if (mAppliedBlurAlpha != alphaInt) {
+                mBackgroundBlurDrawable.setAlpha(alphaInt);
+                mAppliedBlurAlpha = alphaInt;
+            }
+            if (!mAppliedBlurVisible) {
+                mBackgroundBlurDrawable.setVisible(true, false);
+                mAppliedBlurVisible = true;
+                invalidate();
+            }
+        } else {
+            if (mAppliedBlurVisible) {
+                mBackgroundBlurDrawable.setVisible(false, false);
+                mAppliedBlurVisible = false;
+                invalidate();
+            }
+            if (mAppliedBlurRadius != 0) {
+                mBackgroundBlurDrawable.setBlurRadius(0);
+                mAppliedBlurRadius = 0;
+            }
+        }
+    }
+
+    private void attachBlurPreDraw() {
+        if (mPreDrawAttached) {
+            return;
+        }
+        final ViewTreeObserver vto = getViewTreeObserver();
+        if (vto.isAlive()) {
+            vto.addOnPreDrawListener(mBlurPreDrawListener);
+            mPreDrawAttached = true;
+        }
+    }
+
+    private void detachBlurPreDraw() {
+        if (!mPreDrawAttached) {
+            return;
+        }
+        final ViewTreeObserver vto = getViewTreeObserver();
+        if (vto.isAlive()) {
+            vto.removeOnPreDrawListener(mBlurPreDrawListener);
+        }
+        mPreDrawAttached = false;
     }
 
     @Override
@@ -118,6 +256,16 @@ public class NotificationBackgroundView extends View implements Dumpable,
 
     @Override
     protected void onDraw(Canvas canvas) {
+        final boolean wantKacaGlass =
+                isBlurEligibleView() && YasKacaState.isGlassSurface && !YasKacaState.blurDisabled;
+        if (wantKacaGlass && mBackgroundBlurDrawable == null && isAttachedToWindow()) {
+            setBlurBackgroundEnabled(true);
+        } else if ((!wantKacaGlass && !lockscreenBlurForNotifications() || !isBlurEligibleView())
+                && mBackgroundBlurDrawable != null) {
+            setBlurBackgroundEnabled(false);
+        }
+        syncBlurState();
+
         float clipTop = Math.max(mClipTopAmount, mTopOverlap);
         int clipBottomAmount = Math.max(mClipBottomAmount, mBottomOverlap);
         if (clipTop + clipBottomAmount < getActualHeight() || mExpandAnimationRunning) {
@@ -329,9 +477,55 @@ public class NotificationBackgroundView extends View implements Dumpable,
      * @param enabled - If true, queues creation of a {BackgroundBlurDrawable}. If false, removes
      *     any reference to a blurred drawable.
      */
+    private int resolveGlassBlurTint(int color) {
+        if (!YasKacaState.isGlassSurface) {
+            return color;
+        }
+        // Keep a subtle translucent tint (~11%, matching QS glass tiles) so Kaca's refractive
+        // bevel, CIE dispersion, and dual-lobe specular rim shine crisply on every notification.
+        final int cappedAlpha = Math.min(Color.alpha(color), 28);
+        return ColorUtils.setAlphaComponent(color, cappedAlpha);
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (mBackgroundBlurDrawable != null && isBlurEligibleView()) {
+            attachBlurPreDraw();
+            YasKacaState.INSTANCE.addSuppressShadeGlassListener(mSuppressGlassListener);
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        detachBlurPreDraw();
+        YasKacaState.INSTANCE.removeSuppressShadeGlassListener(mSuppressGlassListener);
+        applyBlurDrawableState(false, 0, 0);
+        super.onDetachedFromWindow();
+    }
+
+    @Override
+    protected void onVisibilityChanged(@NonNull View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (mBackgroundBlurDrawable != null && visibility != VISIBLE) {
+            applyBlurDrawableState(false, 0, 0);
+        }
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (mBackgroundBlurDrawable != null && visibility != VISIBLE) {
+            applyBlurDrawableState(false, 0, 0);
+        }
+    }
+
     @UiThread
     public void setBlurBackgroundEnabled(boolean enabled) {
-        if (!lockscreenBlurForNotifications()) {
+        if (!isBlurEligibleView()) {
+            enabled = false;
+        }
+        if (enabled && !lockscreenBlurForNotifications() && !YasKacaState.isGlassSurface) {
             return;
         }
         Assert.isMainThread();
@@ -345,15 +539,29 @@ public class NotificationBackgroundView extends View implements Dumpable,
                         @Override
                         public void onViewAttachedToWindow(View view) {
                             if (mBackgroundBlurDrawable == null) {
+                                final ViewRootImpl viewRoot = view.getViewRootImpl();
+                                if (viewRoot == null) {
+                                    return;
+                                }
+                                // Register PreDraw BEFORE createBackgroundBlurDrawable() so our
+                                // visibility/alpha sync runs BEFORE Aggregator snapshots regions.
+                                attachBlurPreDraw();
                                 mBackgroundBlurDrawable =
-                                        view.getViewRootImpl().createBackgroundBlurDrawable();
-                                mBackgroundBlurDrawable.setBlurRadius(
-                                        getResources().getDimensionPixelSize(
-                                                R.dimen.notification_background_blur_radius));
+                                        viewRoot.createBackgroundBlurDrawable();
+                                YasKacaState.INSTANCE.addSuppressShadeGlassListener(
+                                        mSuppressGlassListener);
+                                mAppliedBlurRadius = 0;
+                                mAppliedBlurAlpha = 255;
+                                mAppliedBlurVisible = false;
+                                // Start hidden at radius 0; syncBlurState sets exact live radius.
+                                mBackgroundBlurDrawable.setBlurRadius(0);
+                                mBackgroundBlurDrawable.setVisible(false, false);
                                 mBackgroundBlurDrawable.setXfermode(null);
                                 mBackgroundBlurDrawable.setCallback(
                                         NotificationBackgroundView.this);
-                                mBackgroundBlurDrawable.setColor(mNormalColor);
+                                mBackgroundBlurDrawable.setColor(
+                                        resolveGlassBlurTint(
+                                                mTintColor != 0 ? mTintColor : mNormalColor));
 
                                 updateBackgroundRadii();
                                 invalidate();
@@ -371,14 +579,20 @@ public class NotificationBackgroundView extends View implements Dumpable,
                 mOnAttachStateChangeListener.onViewAttachedToWindow(this);
             }
         } else if (!enabled) {
+            detachBlurPreDraw();
+            YasKacaState.INSTANCE.removeSuppressShadeGlassListener(mSuppressGlassListener);
             if (mOnAttachStateChangeListener != null) {
                 removeOnAttachStateChangeListener(mOnAttachStateChangeListener);
                 mOnAttachStateChangeListener = null;
             }
             if (mBackgroundBlurDrawable != null) {
+                applyBlurDrawableState(false, 0, 0);
                 mBackgroundBlurDrawable.setCallback(null);
             }
             mBackgroundBlurDrawable = null;
+            mAppliedBlurRadius = -1;
+            mAppliedBlurAlpha = -1;
+            mAppliedBlurVisible = false;
         }
     }
 
@@ -399,7 +613,8 @@ public class NotificationBackgroundView extends View implements Dumpable,
             baseLayer.setTint(tintColor);
         }
         if (mBackgroundBlurDrawable != null) {
-            mBackgroundBlurDrawable.setColor(tintColor);
+            mBackgroundBlurDrawable.setColor(
+                    resolveGlassBlurTint(tintColor != 0 ? tintColor : mNormalColor));
         }
         mTintColor = tintColor;
         setStatefulColors();
@@ -497,9 +712,7 @@ public class NotificationBackgroundView extends View implements Dumpable,
             return;
         }
         mBackground.setAlpha(drawableAlpha);
-        if (mBackgroundBlurDrawable != null) {
-            mBackgroundBlurDrawable.setAlpha(drawableAlpha);
-        }
+        syncBlurState();
     }
 
     /**
@@ -534,37 +747,66 @@ public class NotificationBackgroundView extends View implements Dumpable,
     }
 
     private void updateBackgroundRadii() {
+        final float[] activeRadii;
+        if (YasKacaState.qsConfig.isCustomSkinActive()) {
+            // Exact OEM notification card corner radii: HyperOS 4 = 28dp, ColorOS 16 = 24dp.
+            final boolean isColorOs = "coloros".equals(YasKacaState.qsConfig.getStyle());
+            final float minR = (isColorOs ? 24f : 28f) * getResources().getDisplayMetrics().density;
+            for (int i = 0; i < mCornerRadii.length; i++) {
+                mYasSkinCornerRadii[i] = Math.max(mCornerRadii[i], minR);
+            }
+            activeRadii = mYasSkinCornerRadii;
+        } else {
+            activeRadii = mCornerRadii;
+        }
+        if (mBackgroundBlurDrawable != null) {
+            final boolean allZero = activeRadii[0] == 0f && activeRadii[2] == 0f
+                    && activeRadii[4] == 0f && activeRadii[6] == 0f;
+            if (allZero) {
+                mBackgroundBlurDrawable.setCornerRadius(mDefaultCornerRadius);
+            } else {
+                mBackgroundBlurDrawable.setCornerRadius(
+                        activeRadii[0], activeRadii[1], activeRadii[2], activeRadii[3],
+                        activeRadii[4], activeRadii[5], activeRadii[6], activeRadii[7]);
+            }
+        }
         if (mDontModifyCorners) {
             return;
         }
         if (mBackground instanceof LayerDrawable layerDrawable) {
+            final boolean isCustomSkin = YasKacaState.qsConfig.isCustomSkinActive();
+            final int strokePx = isCustomSkin
+                    ? Math.max(1, Math.round(1.0f * getResources().getDisplayMetrics().density))
+                    : 0;
             int numberOfLayers = layerDrawable.getNumberOfLayers();
             for (int i = 0; i < numberOfLayers; i++) {
                 GradientDrawable gradientDrawable = (GradientDrawable) layerDrawable.getDrawable(i);
-                gradientDrawable.setCornerRadii(mCornerRadii);
+                gradientDrawable.setCornerRadii(activeRadii);
+                if (i == 0) {
+                    if (isCustomSkin) {
+                        gradientDrawable.setStroke(strokePx, 0x4DFFFFFF);
+                    } else {
+                        gradientDrawable.setStroke(0, 0);
+                    }
+                }
             }
-            updateFocusOverlayRadii(layerDrawable);
-        }
-        if (mBackgroundBlurDrawable != null) {
-            mBackgroundBlurDrawable.setCornerRadius(mCornerRadii[0], mCornerRadii[1],
-                    mCornerRadii[2], mCornerRadii[3], mCornerRadii[4], mCornerRadii[5],
-                    mCornerRadii[6], mCornerRadii[7]);
+            updateFocusOverlayRadii(layerDrawable, activeRadii);
         }
     }
 
-    private void updateFocusOverlayRadii(LayerDrawable background) {
+    private void updateFocusOverlayRadii(LayerDrawable background, float[] radii) {
         GradientDrawable overlay =
                 (GradientDrawable) background.findDrawableByLayerId(
                         R.id.notification_focus_overlay);
         if (overlay == null) {
             return;
         }
-        for (int i = 0; i < mCornerRadii.length; i++) {
+        for (int i = 0; i < radii.length; i++) {
             // in theory subtracting mFocusOverlayStroke/2 should be enough but notification
             // background is still peeking a bit from below - probably due to antialiasing or
             // overlay uneven scaling. So let's subtract full mFocusOverlayStroke to make sure the
             // radius is a bit smaller and covers background corners fully
-            mFocusOverlayCornerRadii[i] = Math.max(0, mCornerRadii[i] - mFocusOverlayStroke);
+            mFocusOverlayCornerRadii[i] = Math.max(0, radii[i] - mFocusOverlayStroke);
         }
         overlay.setCornerRadii(mFocusOverlayCornerRadii);
     }

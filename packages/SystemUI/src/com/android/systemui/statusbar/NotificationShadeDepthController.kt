@@ -58,6 +58,7 @@ import com.android.systemui.statusbar.phone.ScrimController
 import com.android.systemui.statusbar.policy.KeyguardStateController
 import com.android.systemui.wallpapers.domain.interactor.WallpaperInteractor
 import com.android.systemui.window.domain.interactor.WindowRootViewBlurInteractor
+import com.android.systemui.yasvara.theme.YasKacaState
 import dagger.Lazy
 import java.io.PrintWriter
 import javax.inject.Inject
@@ -99,9 +100,12 @@ constructor(
         private const val INTERACTION_BLUR_FRACTION = 0.8f
         private const val ANIMATION_BLUR_FRACTION = 1f - INTERACTION_BLUR_FRACTION
         private const val TRANSITION_THRESHOLD = 0.98f
+        private const val KACA_TRANSITION_THRESHOLD = 0.90f
         private const val PUSHBACK_SCALE_FOR_LAUNCHER = 0.05f
 
         private const val PUSHBACK_SCALE_FOR_APP = 0.025f
+
+        private val EMPTY_BLUR_REGIONS: Array<FloatArray> = emptyArray()
 
         private const val TAG = "DepthController"
     }
@@ -256,28 +260,70 @@ constructor(
         }
 
     private fun computeBlurAndZoomOut(): Pair<Int, Float> {
-        val animationRadius =
-            MathUtils.constrain(
-                shadeAnimation.radius,
-                blurUtils.minBlurRadius,
-                blurUtils.maxBlurRadius,
-            )
-        val expansionRadius =
-            blurUtils.blurRadiusOfRatio(
-                ShadeInterpolation.getNotificationScrimAlpha(
-                    if (shouldApplyShadeBlur()) shadeExpansion else 0f
-                )
-            )
         var combinedBlur =
-            (expansionRadius * INTERACTION_BLUR_FRACTION +
-                animationRadius * ANIMATION_BLUR_FRACTION)
+            if (YasKacaState.isKacaActive) {
+                if (YasKacaState.qsConfig.isCustomSkinActive) {
+                    // HyperOS 4 (`expandThresh=200px`) / ColorOS 16 immediate silky backdrop blur:
+                    // ramps 0 -> 1 over the first 40% of pull-down with non-zero initial slope
+                    // (quadratic ease-out) so even a tiny pull feels lush and liquid!
+                    val rawPull =
+                        MathUtils.constrain(
+                            if (shouldApplyShadeBlur()) shadeExpansion / 0.40f else 0f,
+                            0f,
+                            1f,
+                        )
+                    val inv = 1f - rawPull
+                    blurUtils.blurRadiusOfRatio(1f - inv * inv)
+                } else {
+                    // Stock AOSP + Kaca blur: preserve original C1 Hermite ramp.
+                    val pullFraction =
+                        MathUtils.constrain(
+                            if (shouldApplyShadeBlur()) shadeExpansion / 0.90f else 0f,
+                            0f,
+                            1f,
+                        )
+                    val smoothPull = pullFraction * pullFraction * (3f - 2f * pullFraction)
+                    blurUtils.blurRadiusOfRatio(smoothPull)
+                }
+            } else {
+                val animationRadius =
+                    MathUtils.constrain(
+                        shadeAnimation.radius,
+                        blurUtils.minBlurRadius,
+                        blurUtils.maxBlurRadius,
+                    )
+                val expansionRadius =
+                    blurUtils.blurRadiusOfRatio(
+                        ShadeInterpolation.getNotificationScrimAlpha(
+                            if (shouldApplyShadeBlur()) shadeExpansion else 0f
+                        )
+                    )
+                (expansionRadius * INTERACTION_BLUR_FRACTION +
+                    animationRadius * ANIMATION_BLUR_FRACTION)
+            }
         val qsExpandedRatio =
-            ShadeInterpolation.getNotificationScrimAlpha(qsPanelExpansion) * shadeExpansion
+            if (YasKacaState.isKacaActive) {
+                // On Lockscreen (KEYGUARD), drive backdrop blur directly from qsPanelExpansion so
+                // pulling down Control Center immediately blurs the Lockscreen wallpaper & clock!
+                val raw =
+                    if (existingStatusBarState == StatusBarState.KEYGUARD) {
+                        qsPanelExpansion * 1.45f
+                    } else {
+                        qsPanelExpansion * shadeExpansion
+                    }
+                val q = MathUtils.constrain(raw, 0f, 1f)
+                q * q * (3f - 2f * q)
+            } else {
+                ShadeInterpolation.getNotificationScrimAlpha(qsPanelExpansion) * shadeExpansion
+            }
         combinedBlur = max(combinedBlur, blurUtils.blurRadiusOfRatio(qsExpandedRatio))
         combinedBlur = max(combinedBlur, blurUtils.blurRadiusOfRatio(transitionToFullShadeProgress))
         var shadeRadius = max(combinedBlur, wakeAndUnlockBlurRadius)
 
-        if (areBlursDisabledForAppLaunch || blursDisabledForUnlock) {
+        val suppressGlass = areBlursDisabledForAppLaunch || blursDisabledForUnlock
+        YasKacaState.isShadeExpanding = shouldApplyShadeBlur() && shadeExpansion > 0f
+        YasKacaState.setSuppressShadeGlass(suppressGlass)
+        if (suppressGlass) {
             shadeRadius = 0f
         }
 
@@ -573,9 +619,12 @@ constructor(
         val shadeDirection = sign(diff).toInt()
         val shadeVelocity =
             MathUtils.constrain(VELOCITY_SCALE * diff / deltaTime, MIN_VELOCITY, MAX_VELOCITY)
-        if (expansion == 0.0f && appLaunchTransitionIsInProgress && !blursDisabledForAppLaunch) {
-            // Shade expansion finished but the app launch is already done, then this should mark
-            // the transition as done.
+        if (
+            (expansion == 0.0f || tracking) &&
+                appLaunchTransitionIsInProgress &&
+                !blursDisabledForAppLaunch
+        ) {
+            // Shade expansion finished (or user started a fresh drag) after app launch completed.
             Log.d(TAG, "appLaunchTransitionIsInProgress is now false from shade expansion event")
             appLaunchTransitionIsInProgress = false
         }
@@ -597,17 +646,41 @@ constructor(
         // has ended, we need to disable it manually, or the opening window itself will be blurred
         // for a few frames due to relative ordering. We do this towards the end, so that the
         // window is already covering the background and the unblur is not visible.
-        if (progress >= TRANSITION_THRESHOLD && shadeAnimation.radius > 0) {
+        // Under Yasvara Kaca, `shadeAnimation.radius` may be bypassed in favor of direct pull
+        // tracking, so also check `YasKacaState.shadeBlurRadius` / `lastAppliedBlur` and give
+        // `BackgroundBlurDrawable.Aggregator` ~6 frames (0.90) to flush BlurRegions cleanly.
+        val threshold = if (YasKacaState.isKacaActive) KACA_TRANSITION_THRESHOLD else TRANSITION_THRESHOLD
+        if (
+            progress >= threshold &&
+                (shadeAnimation.radius > 0 ||
+                    YasKacaState.shadeBlurRadius > 0 ||
+                    lastAppliedBlur > 0)
+        ) {
             blursDisabledForAppLaunch = true
         }
     }
 
     fun onTransitionAnimationEnd(transaction: SurfaceControl.Transaction) {
         if (!Flags.notificationShadeBlur()) return
+        if (shadeExpansion > 0f) {
+            // Keep appLaunchTransitionIsInProgress armed until instantCollapseShade() zeroes
+            // shadeExpansion so clearing blursDisabledForAppLaunch cannot re-apply shade blur.
+            appLaunchTransitionIsInProgress = true
+        }
         blursDisabledForAppLaunch = false
+        YasKacaState.shadeBlurRadius = 0
+        YasKacaState.setSuppressShadeGlass(areBlursDisabledForAppLaunch || blursDisabledForUnlock)
         val surface = root.viewRootImpl?.surfaceControl
         if (surface?.isValid == true) {
             transaction.setBackgroundBlurRadius(surface, 0)
+            transaction.setBackgroundBlurScale(surface, 1.0f)
+            // Atomically clear all QS & notification BlurRegions in the exact same SF commit that
+            // un-reparents the launching activity below NotificationShade (eliminates 2-frame
+            // stamped Liquid Glass pill shadows over Settings / launched apps!).
+            transaction.setBlurRegions(surface, EMPTY_BLUR_REGIONS)
+        }
+        if (Flags.bouncerUiRevamp() || Flags.glanceableHubBlurredBackground()) {
+            windowRootViewBlurInteractor.requestBlurForShade(0, 1.0f)
         }
     }
 
@@ -677,6 +750,7 @@ constructor(
 
     private fun scheduleUpdate() {
         val (blur, zoomOutFromShadeRadius) = computeBlurAndZoomOut()
+        YasKacaState.shadeBlurRadius = blur
         zoomOutCalculatedFromShadeRadius = zoomOutFromShadeRadius
 
         // Do not blur or zoom out the wallpaper if the blurred wallpaper is not supported.

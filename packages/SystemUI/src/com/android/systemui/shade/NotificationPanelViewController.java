@@ -158,6 +158,8 @@ import com.android.systemui.statusbar.CommandQueue;
 import com.android.systemui.statusbar.GestureRecorder;
 import com.android.systemui.statusbar.KeyguardIndicationController;
 import com.android.systemui.statusbar.LockscreenShadeTransitionController;
+import com.android.systemui.yasvara.theme.YasKacaState;
+import com.android.systemui.yasvara.theme.YasQsConfig;
 import com.android.systemui.statusbar.NotificationShadeDepthController;
 import com.android.systemui.statusbar.NotificationShadeWindowController;
 import com.android.systemui.statusbar.PulseExpansionHandler;
@@ -1399,6 +1401,8 @@ public final class NotificationPanelViewController implements
 
     @Override
     public void expandToNotifications() {
+        YasKacaState.setPullingControlCenter(false);
+        YasKacaState.setHorizontalSwitching(false);
         if (mSplitShadeEnabled && (isShadeFullyExpanded() || isExpandingOrCollapsing())) {
             return;
         }
@@ -3776,6 +3780,10 @@ public final class NotificationPanelViewController implements
 
         if (state == STATE_OPEN && mCurrentPanelState != state) {
             mQsController.setExpandImmediate(false);
+            if (!mQsController.getExpanded()) {
+                YasKacaState.setPullingControlCenter(false);
+                YasKacaState.setHorizontalSwitching(false);
+            }
             mView.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
         }
         if (state == STATE_OPENING) {
@@ -3791,6 +3799,8 @@ public final class NotificationPanelViewController implements
         }
         if (state == STATE_CLOSED) {
             mQsController.setExpandImmediate(false);
+            YasKacaState.setPullingControlCenter(false);
+            YasKacaState.setHorizontalSwitching(false);
             // Close the status bar in the next frame so we can show the end of the animation.
             mView.post(mMaybeHideExpandedRunnable);
         }
@@ -3863,6 +3873,10 @@ public final class NotificationPanelViewController implements
                     && mPulseExpansionHandler.onInterceptTouchEvent(event)) {
                 mShadeLog.v("NotificationPanelViewController MotionEvent intercepted: "
                         + "PulseExpansionHandler");
+                return true;
+            }
+
+            if (!isFullyCollapsed() && handleYasSplitHorizontalSwitch(event)) {
                 return true;
             }
 
@@ -4090,6 +4104,9 @@ public final class NotificationPanelViewController implements
                 }
                 return true;
             }
+            if (handleYasSplitHorizontalSwitch(event)) {
+                return true;
+            }
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN && isFullyCollapsed()) {
                 mMetricsLogger.count(COUNTER_PANEL_OPEN, 1);
                 handled = true;
@@ -4102,6 +4119,146 @@ public final class NotificationPanelViewController implements
 
             handled |= handleTouch(event);
             return !mDozing || handled;
+        }
+
+        private float mYasSplitSwitchStartX;
+        private float mYasSplitSwitchStartY;
+        private long mYasSplitSwitchDownTime;
+        // 0 = inactive, 1 = Notification Shade -> Control Center, 2 = Control Center -> Notification Shade
+        private int mYasSplitSwitchMode;
+        private boolean mYasSplitSwitchTriggered;
+        private float mYasSplitSwitchProgress;
+        private VelocityTracker mYasSplitVelocityTracker;
+
+        private boolean handleYasSplitHorizontalSwitch(MotionEvent event) {
+            final YasQsConfig qsCfg = YasKacaState.qsConfig;
+            if (!qsCfg.isSplitSwipeEffective() || mSplitShadeEnabled) {
+                return false;
+            }
+            final int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (event.getDownTime() == mYasSplitSwitchDownTime) {
+                    return false;
+                }
+                mYasSplitSwitchDownTime = event.getDownTime();
+                mYasSplitSwitchTriggered = false;
+                mYasSplitSwitchMode = 0;
+                YasKacaState.setHorizontalSwitching(false);
+                mYasSplitSwitchStartX = event.getX();
+                mYasSplitSwitchStartY = event.getY();
+                if (mYasSplitVelocityTracker != null) {
+                    mYasSplitVelocityTracker.recycle();
+                    mYasSplitVelocityTracker = null;
+                }
+                if (isFullyExpanded() && mBarState == StatusBarState.SHADE
+                        && !mNotificationStackScrollLayoutController.isLongPressInProgress()
+                        && !mQsController.isCustomizing()) {
+                    if (!mQsController.getExpanded()) {
+                        final ExpandableView child =
+                                mNotificationStackScrollLayoutController.getChildAtRawPosition(
+                                        event.getRawX(), event.getRawY());
+                        final boolean onDismissibleNotif =
+                                child instanceof ExpandableNotificationRow;
+                        final float w = mView.getWidth();
+                        final boolean inEdgeZone = w > 0f
+                                && (mView.isLayoutRtl()
+                                        ? event.getX() < w * 0.16f
+                                        : event.getX() > w * 0.84f);
+                        if (!onDismissibleNotif || inEdgeZone) {
+                            mYasSplitSwitchMode = 1;
+                            mYasSplitSwitchProgress = 0f;
+                            mYasSplitVelocityTracker = VelocityTracker.obtain();
+                            mYasSplitVelocityTracker.addMovement(event);
+                        }
+                    } else {
+                        // In ColorOS 16 paged QS grid: when on Page 1+ and touching the lower tile
+                        // pager area, yield right-swipe so HorizontalPager pages back (Page 1 -> 0).
+                        // On Page 0 (or anywhere in top fixed half), right-swipe switches CC -> Notif!
+                        final boolean onSecondaryTilePage = YasKacaState.ccTilePage > 0
+                                && mView.getHeight() > 0
+                                && event.getY() > mView.getHeight() * 0.45f;
+                        if (!onSecondaryTilePage) {
+                            mYasSplitSwitchMode = 2;
+                            mYasSplitSwitchProgress = 1f;
+                            mYasSplitVelocityTracker = VelocityTracker.obtain();
+                            mYasSplitVelocityTracker.addMovement(event);
+                        }
+                    }
+                }
+                return false;
+            }
+            if (mYasSplitSwitchMode == 0) {
+                return false;
+            }
+            if (mYasSplitVelocityTracker != null) {
+                mYasSplitVelocityTracker.addMovement(event);
+            }
+            final boolean isRtl = mView.isLayoutRtl();
+            final boolean notifToCcNegativeX = qsCfg.getSwapSplitSides() == isRtl;
+            final float w = Math.max(mView.getWidth(), 1f);
+            final float switchDist = w * 0.48f;
+
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                final boolean consumed = mYasSplitSwitchTriggered;
+                if (consumed) {
+                    float vx = 0f;
+                    if (mYasSplitVelocityTracker != null) {
+                        mYasSplitVelocityTracker.computeCurrentVelocity(1000);
+                        vx = mYasSplitVelocityTracker.getXVelocity();
+                    }
+                    // Exact HyperOS 4 ShadeSwitchControllerImpl commit: |vx| > 1000 px/s or p >= 0.5
+                    final float directedVx = notifToCcNegativeX ? -vx : vx;
+                    final boolean openCc;
+                    if (Math.abs(directedVx) > 1000f) {
+                        openCc = directedVx > 0f;
+                    } else {
+                        openCc = mYasSplitSwitchProgress >= 0.50f;
+                    }
+                    mQsController.flingQs(0, openCc ? FLING_EXPAND : FLING_COLLAPSE);
+                }
+                if (mYasSplitVelocityTracker != null) {
+                    mYasSplitVelocityTracker.recycle();
+                    mYasSplitVelocityTracker = null;
+                }
+                mYasSplitSwitchMode = 0;
+                mYasSplitSwitchTriggered = false;
+                return consumed;
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                if (YasKacaState.isSliderDragging) {
+                    return false;
+                }
+                final float dx = event.getX() - mYasSplitSwitchStartX;
+                final float dy = event.getY() - mYasSplitSwitchStartY;
+                if (!mYasSplitSwitchTriggered) {
+                    final float directedDx =
+                            (mYasSplitSwitchMode == 1)
+                                    ? (notifToCcNegativeX ? -dx : dx)
+                                    : (notifToCcNegativeX ? dx : -dx);
+                    final float slopMult = (mYasSplitSwitchMode == 2) ? 1.5f : 1.5f;
+                    final float angleRatio = (mYasSplitSwitchMode == 2) ? 1.35f : 1.15f;
+                    if (directedDx > mTouchSlop * slopMult
+                            && Math.abs(dx) > Math.abs(dy) * angleRatio) {
+                        mYasSplitSwitchTriggered = true;
+                        YasKacaState.setHorizontalSwitching(true);
+                        YasKacaState.setPullingControlCenter(false);
+                        mYasSplitSwitchStartX = event.getX();
+                        mQsController.cancelExpansionAnimation();
+                    }
+                }
+                if (mYasSplitSwitchTriggered) {
+                    final float dragDx = event.getX() - mYasSplitSwitchStartX;
+                    final float signedDelta = (notifToCcNegativeX ? -dragDx : dragDx) / switchDist;
+                    final float base = (mYasSplitSwitchMode == 1) ? 0f : 1f;
+                    final float progress = Math.max(0f, Math.min(1f, base + signedDelta));
+                    mYasSplitSwitchProgress = progress;
+                    final float minH = mQsController.getMinExpansionHeight();
+                    final float maxH = mQsController.getMaxExpansionHeight();
+                    mQsController.setExpansionHeight(minH + progress * (maxH - minH));
+                    return true;
+                }
+            }
+            return mYasSplitSwitchTriggered;
         }
 
         private boolean isLockedShadeHomeGestureEvent(MotionEvent event) {

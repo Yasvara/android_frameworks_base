@@ -101,6 +101,9 @@ import com.android.systemui.qs.footer.ui.viewmodel.FooterActionsButtonViewModel
 import com.android.systemui.qs.footer.ui.viewmodel.FooterActionsForegroundServicesButtonViewModel
 import com.android.systemui.qs.footer.ui.viewmodel.FooterActionsSecurityButtonViewModel
 import com.android.systemui.qs.footer.ui.viewmodel.FooterActionsViewModel
+import com.android.systemui.yasvara.qs.LocalYasBlurRegionCollector
+import com.android.systemui.yasvara.qs.LocalYasGlassFooterAlpha
+import com.android.systemui.yasvara.qs.yasGlassRegion
 import com.android.systemui.qs.footer.ui.viewmodel.FooterTextButtonViewModel
 import com.android.systemui.qs.panels.ui.viewmodel.TextFeedbackViewModel
 import com.android.systemui.qs.shared.ui.QuickSettings
@@ -147,8 +150,13 @@ fun FooterActions(viewModel: FooterActionsViewModel, modifier: Modifier = Modifi
     val context = LocalContext.current
 
     // Collect alphas as soon as we are composed, even when not visible.
-    val alpha by viewModel.alpha.collectAsStateWithLifecycle()
+    val alphaState = viewModel.alpha.collectAsStateWithLifecycle()
     val backgroundAlpha = viewModel.backgroundAlpha.collectAsStateWithLifecycle()
+    val parentFooterAlpha = LocalYasGlassFooterAlpha.current
+    val effectiveFooterAlpha =
+        remember(parentFooterAlpha, alphaState) {
+            { parentFooterAlpha() * alphaState.value }
+        }
 
     var security by remember { mutableStateOf<FooterActionsSecurityButtonViewModel?>(null) }
     var foregroundServices by remember {
@@ -202,7 +210,7 @@ fun FooterActions(viewModel: FooterActionsViewModel, modifier: Modifier = Modifi
     Row(
         modifier
             .fillMaxWidth()
-            .graphicsLayer { this.alpha = alpha }
+            .graphicsLayer { this.alpha = alphaState.value }
             .then(backgroundModifier)
             .padding(
                 top = dimensionResource(R.dimen.qs_footer_actions_top_padding),
@@ -231,7 +239,10 @@ fun FooterActions(viewModel: FooterActionsViewModel, modifier: Modifier = Modifi
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CompositionLocalProvider(LocalContentColor provides contentColor) {
+        CompositionLocalProvider(
+            LocalContentColor provides contentColor,
+            LocalYasGlassFooterAlpha provides effectiveFooterAlpha,
+        ) {
             val useModifierBasedExpandable = true
 
             // The viewModel to show, in order of priority:
@@ -282,7 +293,8 @@ private fun AnimatedFooterTextButton(
 ) {
     val transition = updateTransition(textViewModel?.model)
     val scaleY by transition.animateFloat { if (it == null) FOOTER_TEXT_MINIMUM_SCALE_Y else 1f }
-    val alpha by transition.animateFloat { if (it == null) 0f else 1f }
+    val alphaState = transition.animateFloat { if (it == null) 0f else 1f }
+    val glassAlpha = remember(alphaState) { { alphaState.value } }
     val onClick: ((Expandable) -> Unit)? =
         textViewModel?.onClick?.let { onClick ->
             val context = LocalContext.current
@@ -294,7 +306,7 @@ private fun AnimatedFooterTextButton(
             .height(FooterButtonHeight)
             .animatedScaledHeight { scaleY }
             .animatedWidth()
-            .graphicsLayer { this.alpha = alpha }
+            .graphicsLayer { this.alpha = alphaState.value }
     ) {
         val colors = textButtonColors()
         CircleExpandable(
@@ -303,6 +315,7 @@ private fun AnimatedFooterTextButton(
             borderStroke = colors.border,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             onClick = onClick,
+            glassAlpha = glassAlpha,
             useModifierBasedImplementation = useModifierBasedExpandable,
         ) {
             transition.AnimatedContent(
@@ -349,7 +362,8 @@ private fun ForegroundServicesNumberButton(
     useModifierBasedExpandable: Boolean,
 ) {
     val transition = updateTransition(model())
-    val alpha by transition.animateFloat { if (it == null) 0f else 1f }
+    val alphaState = transition.animateFloat { if (it == null) 0f else 1f }
+    val glassAlpha = remember(alphaState) { { alphaState.value } }
     (transition.currentState ?: transition.targetState)?.let {
         val onClick: (Expandable) -> Unit =
             it.onClick.let { onClick ->
@@ -363,7 +377,8 @@ private fun ForegroundServicesNumberButton(
             showNewDot = it.model.hasNewChanges,
             onClick = onClick,
             useModifierBasedExpandable,
-            modifier = Modifier.graphicsLayer { this.alpha = alpha },
+            modifier = Modifier.graphicsLayer { this.alpha = alphaState.value },
+            glassAlpha = glassAlpha,
         )
     }
 }
@@ -418,6 +433,7 @@ private fun NumberButton(
     onClick: (Expandable) -> Unit,
     useModifierBasedExpandable: Boolean,
     modifier: Modifier = Modifier,
+    glassAlpha: () -> Float = { 1f },
 ) {
     // By default Expandable will show a ripple above its content when clicked, and clip the content
     // with the shape of the expandable. In this case we also want to show a "new changes dot"
@@ -432,6 +448,7 @@ private fun NumberButton(
         onClick = onClick,
         interactionSource = interactionSource,
         modifier = modifier,
+        glassAlpha = glassAlpha,
         useModifierBasedImplementation = useModifierBasedExpandable,
     ) {
         Box(Modifier.size(FooterButtonHeight)) {
@@ -469,21 +486,46 @@ private fun CircleExpandable(
     borderStroke: BorderStroke? = null,
     onClick: ((Expandable) -> Unit)? = null,
     interactionSource: MutableInteractionSource? = null,
+    glassAlpha: () -> Float = { 1f },
     useModifierBasedImplementation: Boolean,
     content: @Composable (Expandable) -> Unit,
 ) {
+    val hasGlassSurface = LocalYasBlurRegionCollector.current != null
+    val footerAlpha = LocalYasGlassFooterAlpha.current
+    val combinedGlassAlpha =
+        remember(footerAlpha, glassAlpha) { { footerAlpha() * glassAlpha() } }
+    val effectiveColor =
+        if (hasGlassSurface) {
+            // Preserve accent prominence on active primary button (Power), subtle glass tint on others.
+            val targetAlpha = if (color == MaterialTheme.colorScheme.primary) 0.65f else 0.08f
+            color.copy(alpha = targetAlpha)
+        } else {
+            color
+        }
+    val glassModifier =
+        if (hasGlassSurface) {
+            Modifier.yasGlassRegion(
+                cornerRadius = 24.dp,
+                visible = { combinedGlassAlpha() > 0.01f },
+                alpha = combinedGlassAlpha,
+            )
+        } else {
+            Modifier
+        }
     Expandable(
-        color = color,
+        color = effectiveColor,
         contentColor = contentColor,
         borderStroke = borderStroke,
         shape = CircleShape,
         onClick = onClick,
         interactionSource = interactionSource,
         modifier =
-            modifier.borderOnFocus(
-                color = MaterialTheme.colorScheme.secondary,
-                cornerSize = CornerSize(percent = 50),
-            ),
+            modifier
+                .borderOnFocus(
+                    color = MaterialTheme.colorScheme.secondary,
+                    cornerSize = CornerSize(percent = 50),
+                )
+                .then(glassModifier),
         useModifierBasedImplementation = useModifierBasedImplementation,
         content = content,
     )

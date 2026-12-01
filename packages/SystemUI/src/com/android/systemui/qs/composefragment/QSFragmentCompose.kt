@@ -118,6 +118,14 @@ import com.android.systemui.Flags.notificationShadeBlur
 import com.android.systemui.brightness.ui.compose.BrightnessSliderContainer
 import com.android.systemui.brightness.ui.compose.ContainerColors
 import com.android.systemui.compose.modifiers.sysUiResTagContainer
+import com.android.systemui.yasvara.qs.LocalYasGlassFooterAlpha
+import com.android.systemui.yasvara.qs.LocalYasGlassRevealAlpha
+import com.android.systemui.yasvara.qs.LocalYasGlassSceneVisible
+import com.android.systemui.yasvara.qs.LocalYasGlassSharedTileVisible
+import com.android.systemui.yasvara.qs.YasBlurRegionHost
+import com.android.systemui.yasvara.skin.YasQsRenderer
+import com.android.systemui.yasvara.theme.YasKacaState
+import javax.inject.Provider
 import com.android.systemui.compose.modifiers.sysuiResTag
 import com.android.systemui.dagger.qualifiers.Background
 import com.android.systemui.dump.DumpManager
@@ -187,6 +195,7 @@ constructor(
     private val dumpManager: DumpManager,
     @Background private val backgroundDispatcher: CoroutineDispatcher,
     @ShadeDisplayAware private val configurationController: ConfigurationController,
+    private val yasQsRenderers: Map<String, @JvmSuppressWildcards Provider<YasQsRenderer>>,
 ) : LifecycleFragment(), QS, Dumpable {
 
     private val scrollListener = MutableStateFlow<QS.ScrollListener?>(null)
@@ -278,8 +287,15 @@ constructor(
 
     @Composable
     private fun Content(modifier: Modifier = Modifier) {
+        val isGlassSurface by YasKacaState.isGlassSurfaceFlow.collectAsStateWithLifecycle()
+        val qsConfig by YasKacaState.qsConfigFlow.collectAsStateWithLifecycle()
         PlatformTheme(isDarkTheme = if (notificationShadeBlur()) isSystemInDarkTheme() else true) {
-            ProvideShortcutHelperIndication(interactionsConfig = interactionsConfig()) {
+            YasBlurRegionHost(
+                enabled = isGlassSurface,
+                visible = { viewModel.isQsVisibleAndAnyShadeExpanded },
+                hostAlpha = { viewModel.viewAlpha },
+            ) {
+                ProvideShortcutHelperIndication(interactionsConfig = interactionsConfig()) {
                 Box(
                     modifier =
                         modifier
@@ -293,7 +309,7 @@ constructor(
                                 }
                             }
                             .graphicsLayer { alpha = viewModel.viewAlpha }
-                            .thenIf(!Flags.notificationShadeBlur()) {
+                            .thenIf(!Flags.notificationShadeBlur() && !qsConfig.isCustomSkinActive) {
                                 Modifier.offset {
                                     IntOffset(
                                         x = 0,
@@ -307,8 +323,22 @@ constructor(
                             // by the composables.
                             .thenIf(viewModel.showingMirror) { Modifier.gesturesDisabled() }
                 ) {
-                    CollapsableQuickSettingsSTL()
+                    val customRendererProvider = yasQsRenderers[qsConfig.style]
+                    if (customRendererProvider != null) {
+                        val renderer = remember(qsConfig.style) { customRendererProvider.get() }
+                        renderer.Render(
+                            viewModel = viewModel,
+                            qsConfig = qsConfig,
+                            scrollState = scrollState,
+                            bottomContentPaddingPx = bottomContentPadding,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        // `aosp` performs a null lookup -> untouched stock STL (0 allocations, 0 overhead).
+                        CollapsableQuickSettingsSTL()
+                    }
                 }
+            }
             }
         }
     }
@@ -390,14 +420,89 @@ constructor(
         ) {
             scene(QuickSettings, alwaysCompose = true) {
                 LaunchedEffect(Unit) { viewModel.onQSOpen() }
-                Element(QuickSettings.rootElementKey, Modifier) { QuickSettingsElement() }
+                // Because `QuickQuickSettings` is declared AFTER `QuickSettings` in this STL,
+                // `QuickQuickSettings` has higher `globalZIndex` -> `HighestZIndexContentPicker`
+                // places the 4 shared tiles in `QuickQuickSettings` for the ENTIRE transition
+                // (`0 < progress < 1`), handing them off to `QuickSettings` ONLY at
+                // `Idle(QuickSettings)`. Non-shared QS elements (Brightness slider + extra tiles)
+                // live in `QuickSettings` and fade with `Elements.QuickSettingsContent` (0.43..1).
+                val qsGlassVisible =
+                    remember(viewModel, sceneState) {
+                        {
+                            val ts = sceneState.transitionState
+                            val isQqsIdle =
+                                ts is TransitionState.Idle && ts.currentScene == QuickQuickSettings
+                            val isEdit =
+                                viewModel.isEditing ||
+                                    (ts is TransitionState.Idle &&
+                                        ts.currentScene == SceneKeys.EditMode)
+                            viewModel.isQsVisibleAndAnyShadeExpanded && !isQqsIdle && !isEdit
+                        }
+                    }
+                val qsSharedTileVisible =
+                    remember(viewModel, sceneState) {
+                        {
+                            val ts = sceneState.transitionState
+                            ts is TransitionState.Idle && ts.currentScene == QuickSettings
+                        }
+                    }
+                val qsExtraRevealAlpha =
+                    remember(viewModel) {
+                        {
+                            ((viewModel.expansionState.progress - 0.43f) / 0.57f).coerceIn(0f, 1f)
+                        }
+                    }
+                val qsFooterRevealAlpha =
+                    remember(viewModel) {
+                        {
+                            ((viewModel.expansionState.progress - 0.90f) / 0.10f).coerceIn(0f, 1f)
+                        }
+                    }
+                CompositionLocalProvider(
+                    LocalYasGlassSceneVisible provides qsGlassVisible,
+                    LocalYasGlassSharedTileVisible provides qsSharedTileVisible,
+                    LocalYasGlassRevealAlpha provides qsExtraRevealAlpha,
+                    LocalYasGlassFooterAlpha provides qsFooterRevealAlpha,
+                ) {
+                    Element(QuickSettings.rootElementKey, Modifier) { QuickSettingsElement() }
+                }
             }
 
             scene(QuickQuickSettings, alwaysCompose = true) {
                 LaunchedEffect(Unit) { viewModel.onQQSOpen() }
+                val qqsGlassVisible =
+                    remember(viewModel, sceneState) {
+                        {
+                            val ts = sceneState.transitionState
+                            val isQsIdle =
+                                ts is TransitionState.Idle && ts.currentScene == QuickSettings
+                            val isEdit =
+                                viewModel.isEditing ||
+                                    (ts is TransitionState.Idle &&
+                                        ts.currentScene == SceneKeys.EditMode)
+                            viewModel.isQsVisibleAndAnyShadeExpanded && !isQsIdle && !isEdit
+                        }
+                    }
+                val qqsRevealAlpha =
+                    remember(viewModel) {
+                        {
+                            if (viewModel.animateTilesExpansion) {
+                                1f
+                            } else {
+                                ((0.5f - viewModel.expansionState.progress) / 0.5f).coerceIn(0f, 1f)
+                            }
+                        }
+                    }
                 // Cannot pass the element modifier in because the top element has a `testTag`
                 // and this would overwrite it.
-                Element(QuickQuickSettings.rootElementKey, Modifier) { QuickQuickSettingsElement() }
+                CompositionLocalProvider(
+                    LocalYasGlassSceneVisible provides qqsGlassVisible,
+                    LocalYasGlassRevealAlpha provides qqsRevealAlpha,
+                ) {
+                    Element(QuickQuickSettings.rootElementKey, Modifier) {
+                        QuickQuickSettingsElement()
+                    }
+                }
             }
 
             scene(SceneKeys.EditMode) {
@@ -436,6 +541,14 @@ constructor(
     }
 
     override fun getQsMinExpansionHeight(): Int {
+        if (YasKacaState.qsConfig.isSplitSwipeEffective && !viewModel.isInSplitShade) {
+            val density = view?.resources?.displayMetrics?.density ?: 3f
+            // Below-cutout Notification Header: COS16 ends at 110dp (+12dp gap=122dp),
+            // HOS4 ends at 114dp (+12dp gap=126dp).
+            val isColorOs = YasKacaState.qsConfig.style == "coloros"
+            val notifHeaderPx = ((if (isColorOs) 122f else 126f) * density).toInt()
+            return maxOf(viewModel.qqsHeaderHeight, notifHeaderPx)
+        }
         return if (viewModel.isInSplitShade) {
             getQsMinExpansionHeightForSplitShade()
         } else {
@@ -567,8 +680,17 @@ constructor(
         visible: Boolean,
         fullWidth: Boolean,
     ) {
+        // In side-by-side split-swipe mode (HyperOS 4 / ColorOS 16), Notifications NEVER share
+        // the screen vertically below Control Center — disable AOSP's NotificationScrim cutout
+        // hole so Media, Sliders, and all QS tiles render completely unclipped!
+        val effectiveVisible =
+            if (YasKacaState.qsConfig.isSplitSwipeEffective && !viewModel.isInSplitShade) {
+                false
+            } else {
+                visible
+            }
         containerView?.clipData =
-            visible to
+            effectiveVisible to
                 NotificationScrimClipParams(
                     top,
                     bottom,

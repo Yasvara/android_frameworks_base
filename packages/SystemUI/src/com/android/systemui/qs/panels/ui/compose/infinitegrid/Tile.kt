@@ -70,6 +70,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.trace
 import com.android.app.tracing.coroutines.launchTraced as launch
 import com.android.compose.animation.Expandable
@@ -110,6 +111,9 @@ import com.android.systemui.qs.tileimpl.QSTileImpl
 import com.android.systemui.qs.ui.composable.QuickSettingsShade
 import com.android.systemui.qs.ui.compose.borderOnFocus
 import com.android.systemui.res.R
+import com.android.systemui.yasvara.qs.LocalYasBlurRegionCollector
+import com.android.systemui.yasvara.qs.LocalYasGlassRevealAlpha
+import com.android.systemui.yasvara.qs.yasGlassRegion
 import kotlinx.coroutines.CoroutineScope
 import platform.test.motion.compose.values.MotionTestValueKey
 import platform.test.motion.compose.values.motionTestValues
@@ -151,6 +155,8 @@ fun ContentScope.Tile(
     requestToggleTextFeedback: (TileSpec) -> Unit = {},
     detailsViewModel: DetailsViewModel?,
     enableRevealEffect: Boolean = false,
+    glassVisible: () -> Boolean = { true },
+    glassAlpha: () -> Float = { 1f },
 ) {
     trace(tile.traceName) {
         val currentBounceableInfo by rememberUpdatedState(bounceableInfo)
@@ -180,7 +186,31 @@ fun ContentScope.Tile(
 
         // TODO(b/361789146): Draw the shapes instead of clipping
         val tileShape by TileDefaults.animateTileShapeAsState(uiState)
-        val animatedColor by animateColorAsState(colors.background, label = "QSTileBackgroundColor")
+        val hasGlassSurface = LocalYasBlurRegionCollector.current != null
+        val targetBackgroundColor =
+            if (hasGlassSurface) {
+                when (uiState.visualState) {
+                    STATE_ACTIVE ->
+                        if (uiState.handlesToggleClick && !iconOnly) {
+                            colors.background.copy(alpha = 0.10f)
+                        } else {
+                            colors.background.copy(alpha = 0.65f)
+                        }
+                    STATE_INACTIVE -> colors.background.copy(alpha = 0.08f)
+                    else -> colors.background.copy(alpha = 0.05f)
+                }
+            } else {
+                colors.background
+            }
+        val glassCornerRadius =
+            if (hasGlassSurface) {
+                animateDpAsState(TileDefaults.tileRadius(uiState), label = "QSTileGlassRadius")
+                    .value
+            } else {
+                0.dp
+            }
+        val animatedColor by
+            animateColorAsState(targetBackgroundColor, label = "QSTileBackgroundColor")
         val isDualTarget = uiState.handlesToggleClick
         val interactionSource = remember { MutableInteractionSource() }
 
@@ -227,6 +257,10 @@ fun ContentScope.Tile(
                 shape = tileShape,
                 squishiness = squishiness,
                 hapticsViewModel = hapticsViewModel,
+                enableGlass = hasGlassSurface,
+                glassCornerRadius = glassCornerRadius,
+                glassVisible = glassVisible,
+                glassAlpha = glassAlpha,
                 modifier =
                     modifier
                         .then(surfaceRevealModifier)
@@ -363,9 +397,26 @@ private fun TileExpandable(
     shape: Shape,
     squishiness: () -> Float,
     hapticsViewModel: TileHapticsViewModel?,
+    enableGlass: Boolean = false,
+    glassCornerRadius: Dp = 0.dp,
+    glassVisible: () -> Boolean = { true },
+    glassAlpha: () -> Float = { 1f },
     modifier: Modifier = Modifier,
     content: @Composable (Expandable) -> Unit,
 ) {
+    // Do NOT gate glass on `isListening` (which turns false during stack-scroller overscroll &
+    // early drag even while tiles are visible on screen); `LocalYasGlassSceneVisible` +
+    // `glassVisible` + `boundsInWindow(clipBounds = true)` handle deterministic visibility cleanly.
+    val glassModifier =
+        if (enableGlass) {
+            Modifier.yasGlassRegion(
+                cornerRadius = glassCornerRadius,
+                visible = glassVisible,
+                alpha = glassAlpha,
+            )
+        } else {
+            Modifier
+        }
     Expandable(
         expandable = expandable,
         controller = rememberExpandableController(color = color, shape = shape),
@@ -373,7 +424,8 @@ private fun TileExpandable(
             modifier
                 .clip(shape)
                 .motionTestValues { squishiness() exportAs TileMotionTestKeys.Squishness }
-                .verticalSquish(squishiness),
+                .verticalSquish(squishiness)
+                .then(glassModifier),
         useModifierBasedImplementation = true,
     ) {
         content(hapticsViewModel?.createStateAwareExpandable(it) ?: it)

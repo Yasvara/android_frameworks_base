@@ -1,0 +1,1026 @@
+/*
+ * SPDX-FileCopyrightText: The Yasvara Project
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package com.android.systemui.yasvara.volume
+
+import android.app.NotificationManager
+import android.graphics.Rect
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect as ComposeRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.android.systemui.plugins.VolumeDialogController
+import com.android.systemui.yasvara.qs.LocalYasBlurRegionCollector
+import com.android.systemui.yasvara.qs.YasBlurRegionHost
+import com.android.systemui.yasvara.qs.yasGlassRegion
+import com.android.systemui.yasvara.skin.DEFAULT_HYPEROS4_TOKENS
+import com.android.systemui.yasvara.skin.LocalYasSkinTokens
+import com.android.systemui.yasvara.skin.YasVolumeRenderer
+import com.android.systemui.yasvara.theme.YasKacaState
+import javax.inject.Inject
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Lazy-bound 1:1 HyperOS 4 Volume Dialog renderer (zero-relayout fixed MATCH_PARENT host). */
+class HyperOs4VolumeRenderer @Inject constructor() : YasVolumeRenderer {
+    @Composable
+    override fun Render(
+        controller: VolumeDialogController,
+        visible: Boolean,
+        onLeft: Boolean,
+        onUserInteraction: () -> Unit,
+        onOpenSettingsAndDismiss: () -> Unit,
+        onDismissRequest: () -> Unit,
+        onTouchableBoundsChanged: (Rect?) -> Unit,
+        modifier: Modifier,
+    ) {
+        CompositionLocalProvider(LocalYasSkinTokens provides DEFAULT_HYPEROS4_TOKENS) {
+            HyperOs4VolumeDialogScreen(
+                controller = controller,
+                visible = visible,
+                onLeft = onLeft,
+                onUserInteraction = onUserInteraction,
+                onDismissRequest = onDismissRequest,
+                onTouchableBoundsChanged = onTouchableBoundsChanged,
+                modifier = modifier,
+            )
+        }
+    }
+}
+
+@Immutable
+data class VolumeStreamSnapshot(
+    val stream: Int,
+    val level: Int,
+    val min: Int,
+    val max: Int,
+    val muted: Boolean,
+    val routedToBluetooth: Boolean = false,
+) {
+    val fraction: Float
+        get() {
+            val span = (max - min).coerceAtLeast(1)
+            return ((level - min).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+        }
+}
+
+@Immutable
+private data class HyperVolumeDialogSnapshot(
+    val activeStream: Int = AudioManager.STREAM_MUSIC,
+    val music: VolumeStreamSnapshot = VolumeStreamSnapshot(AudioManager.STREAM_MUSIC, 7, 0, 15, false),
+    val ring: VolumeStreamSnapshot = VolumeStreamSnapshot(AudioManager.STREAM_RING, 4, 0, 7, false),
+    val alarm: VolumeStreamSnapshot = VolumeStreamSnapshot(AudioManager.STREAM_ALARM, 5, 0, 7, false),
+    val call: VolumeStreamSnapshot? = null,
+    val ringerMode: Int = AudioManager.RINGER_MODE_NORMAL,
+    val zenMode: Int = Settings.Global.ZEN_MODE_OFF,
+) {
+    val primaryStream: VolumeStreamSnapshot
+        get() =
+            when (activeStream) {
+                AudioManager.STREAM_RING -> ring
+                AudioManager.STREAM_ALARM -> alarm
+                AudioManager.STREAM_VOICE_CALL -> call ?: music
+                else -> music
+            }
+}
+
+private object HyperVolTokens {
+    // Clean-room metrics from OS4.0.4.0.XOLCNXM (`deep-re-gestures-dialogs-templates.md`)
+    val ColumnWidth = 58.dp
+    val ColumnHeight = 172.dp
+    val ColumnHeightExpanded = 170.dp
+    val ColumnCorner = 20.dp
+    val PanelCorner = 32.dp
+    val ExpandPillWidth = 58.dp
+    val ExpandPillHeight = 41.dp
+    val SidePillWidth = 54.dp
+    val SidePillHeight = 36.dp
+    val RowButtonSize = 56.dp
+    val IconSize = 26.dp
+
+    val AccentBlue = Color(0xFF2672FF)
+    val AccentRing = Color(0xFF2672FF)
+    val AccentAlarm = Color(0xFF2672FF)
+    val AccentMuted = Color(0xFFFF4F3F)
+    val AccentDnd = Color(0xFF7767F9)
+
+    val TrackGlass = Color(0x36000000)
+    val TrackSolid = Color(0xCC1C2028)
+    val FillWhite = Color(0xF5FFFFFF)
+    val PanelGlass = Color(0x4012151C)
+    val PanelSolid = Color(0xEB151820)
+    val RowSurface = Color(0x30000000)
+    val Border = Color(0x52FFFFFF)
+    val ActiveBorder = Color(0x88FFFFFF)
+
+    // Exact HyperOS 4 Folme spring equivalents: (0.95, 0.25) -> k=631.7, (0.95, 0.15) -> k=1754.6
+    val EnterXSpring = spring<Float>(dampingRatio = 0.95f, stiffness = 631.7f)
+    val ExitXSpring = spring<Float>(dampingRatio = 0.95f, stiffness = 438.6f)
+    val EnterScaleSpring = spring<Float>(dampingRatio = 0.95f, stiffness = 1754.6f)
+    val ExpandSpring = spring<Float>(dampingRatio = 0.82f, stiffness = 246.7f)
+    val CollapseSpring = spring<Float>(dampingRatio = 0.90f, stiffness = 438.6f)
+}
+
+private val TIMER_PRESETS = listOf("Slide to set timer", "30 min", "1 hour", "2 hours", "8 hours")
+
+@Composable
+fun HyperOs4VolumeDialogScreen(
+    controller: VolumeDialogController,
+    visible: Boolean,
+    onLeft: Boolean,
+    onUserInteraction: () -> Unit,
+    onDismissRequest: () -> Unit,
+    onTouchableBoundsChanged: (Rect?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var snapshot by remember { mutableStateOf(HyperVolumeDialogSnapshot()) }
+    var expanded by remember { mutableStateOf(false) }
+    var collapsedCapsuleBounds by remember { mutableStateOf<ComposeRect?>(null) }
+    var expandedSheetBounds by remember { mutableStateOf<ComposeRect?>(null) }
+    var silentTimerIdx by remember { mutableIntStateOf(0) }
+    var dndTimerIdx by remember { mutableIntStateOf(0) }
+
+    // True capsule -> centered sheet Folme morph (`VolumeExpandCollapsedAnimator`):
+    // SIZE spring(0.82, 0.40) -> k=246.7; POS spring(0.90, 0.30) -> k=438.6
+    val expandSizeProgress = remember { Animatable(0f) }
+    val expandPosProgress = remember { Animatable(0f) }
+
+    val notificationManager = remember(context) {
+        context.getSystemService(NotificationManager::class.java)
+    }
+
+    DisposableEffect(controller) {
+        val callback =
+            object : VolumeDialogController.Callbacks {
+                override fun onStateChanged(state: VolumeDialogController.State?) {
+                    if (state != null) {
+                        snapshot = state.toSnapshot()
+                    }
+                }
+
+                override fun onShowRequested(
+                    reason: Int,
+                    keyguardLocked: Boolean,
+                    lockTaskModeState: Int,
+                ) {}
+
+                override fun onDismissRequested(reason: Int) {}
+                override fun onLayoutDirectionChanged(layoutDirection: Int) {}
+                override fun onConfigurationChanged() {}
+                override fun onShowVibrateHint() {}
+                override fun onShowSilentHint() {}
+                override fun onScreenOff() {}
+                override fun onShowSafetyWarning(flags: Int) {}
+                override fun onAccessibilityModeChanged(showA11yStream: Boolean?) {}
+                override fun onCaptionComponentStateChanged(
+                    isComponentEnabled: Boolean?,
+                    fromTooltip: Boolean?,
+                ) {}
+                override fun onCaptionEnabledStateChanged(
+                    isEnabled: Boolean?,
+                    checkBeforeSwitch: Boolean?,
+                ) {}
+                override fun onShowCsdWarning(csdWarning: Int, durationMs: Int) {}
+                override fun onVolumeChangedFromKey() {}
+            }
+        controller.addCallback(callback, mainHandler)
+        controller.getState()
+        onDispose { controller.removeCallback(callback) }
+    }
+
+    // Zero-relayout Folme entrance/exit + staggered bottom pills (30ms / 50ms)
+    val slideProgress = remember { Animatable(0f) }
+    val scaleProgress = remember { Animatable(0.84f) }
+    val silentBtnProgress = remember { Animatable(0f) }
+    val dndBtnProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            launch { slideProgress.animateTo(1f, HyperVolTokens.EnterXSpring) }
+            launch { scaleProgress.animateTo(1f, HyperVolTokens.EnterScaleSpring) }
+            launch {
+                delay(30L)
+                silentBtnProgress.animateTo(1f, HyperVolTokens.EnterXSpring)
+            }
+            launch {
+                delay(50L)
+                dndBtnProgress.animateTo(1f, HyperVolTokens.EnterXSpring)
+            }
+        } else {
+            expanded = false
+            launch { expandSizeProgress.snapTo(0f) }
+            launch { expandPosProgress.snapTo(0f) }
+            launch { slideProgress.animateTo(0f, HyperVolTokens.ExitXSpring) }
+            launch { scaleProgress.animateTo(0.86f, HyperVolTokens.ExitXSpring) }
+            launch { silentBtnProgress.animateTo(0f, HyperVolTokens.ExitXSpring) }
+            launch { dndBtnProgress.animateTo(0f, HyperVolTokens.ExitXSpring) }
+        }
+    }
+
+    // Drive capsule -> centered sheet Folme morph when `expanded` toggles.
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            onTouchableBoundsChanged(null)
+            launch { expandSizeProgress.animateTo(1f, HyperVolTokens.ExpandSpring) }
+            launch { expandPosProgress.animateTo(1f, HyperVolTokens.CollapseSpring) }
+        } else {
+            launch { expandSizeProgress.animateTo(0f, HyperVolTokens.CollapseSpring) }
+            launch { expandPosProgress.animateTo(0f, HyperVolTokens.CollapseSpring) }
+        }
+    }
+
+    val scrimAlpha by
+        animateFloatAsState(
+            targetValue = if (expanded && visible) 0.28f else 0f,
+            animationSpec = tween(200),
+            label = "HyperVolScrim",
+        )
+
+    val isGlass = YasKacaState.isGlassSurface
+    val standaloneRadiusPx = with(density) { 44.dp.roundToPx() }
+    val slideOffsetPx = with(density) { 94.dp.toPx() } * if (onLeft) -1f else 1f
+
+    fun setStreamFraction(stream: VolumeStreamSnapshot, fraction: Float) {
+        val level =
+            (stream.min + (stream.max - stream.min) * fraction.coerceIn(0f, 1f))
+                .roundToInt()
+                .coerceIn(stream.min, stream.max)
+        controller.setActiveStream(stream.stream, false)
+        controller.setStreamVolume(stream.stream, level, false)
+        onUserInteraction()
+    }
+
+    fun toggleSilentMode() {
+        val next =
+            if (snapshot.ringerMode == AudioManager.RINGER_MODE_SILENT) {
+                AudioManager.RINGER_MODE_NORMAL
+            } else {
+                AudioManager.RINGER_MODE_SILENT
+            }
+        controller.setRingerMode(next, false)
+        if (next == AudioManager.RINGER_MODE_NORMAL) silentTimerIdx = 0
+        onUserInteraction()
+    }
+
+    fun toggleDndMode() {
+        val isDnd = snapshot.zenMode != Settings.Global.ZEN_MODE_OFF
+        val target =
+            if (isDnd) {
+                NotificationManager.INTERRUPTION_FILTER_ALL
+            } else {
+                NotificationManager.INTERRUPTION_FILTER_PRIORITY
+            }
+        runCatching { notificationManager?.setInterruptionFilter(target) }
+        val newZen = if (isDnd) Settings.Global.ZEN_MODE_OFF else Settings.Global.ZEN_MODE_IMPORTANT_INTERRUPTIONS
+        snapshot = snapshot.copy(zenMode = newZen)
+        if (isDnd) dndTimerIdx = 0
+        onUserInteraction()
+    }
+
+    YasBlurRegionHost(
+        enabled = isGlass,
+        visible = { slideProgress.value > 0.02f },
+        hostAlpha = { slideProgress.value },
+        standaloneRadiusPx = standaloneRadiusPx,
+    ) {
+        val hasGlass = LocalYasBlurRegionCollector.current != null
+
+        Box(
+            modifier =
+                modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .then(
+                        if (expanded) {
+                            Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    scope.launch {
+                                        launch {
+                                            expandSizeProgress.animateTo(
+                                                0f,
+                                                HyperVolTokens.CollapseSpring,
+                                            )
+                                        }
+                                        expandPosProgress.animateTo(
+                                            0f,
+                                            HyperVolTokens.CollapseSpring,
+                                        )
+                                        expanded = false
+                                        onDismissRequest()
+                                    }
+                                },
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+        ) {
+            if (!expanded) {
+                // Un-translated outer anchor computes steady-state touchable Rect ONCE (0 relayouts
+                // during 120 Hz Folme slide/scale animation!).
+                Box(
+                    modifier =
+                        Modifier.align(if (onLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                            .padding(horizontal = 14.dp)
+                            .onGloballyPositioned { coords ->
+                                if (!expanded) {
+                                    val b = coords.boundsInWindow()
+                                    if (b.width > 1f && b.height > 1f) {
+                                        onTouchableBoundsChanged(
+                                            Rect(
+                                                b.left.toInt() - 12,
+                                                b.top.toInt() - 12,
+                                                b.right.toInt() + 12,
+                                                b.bottom.toInt() + 12,
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier =
+                            Modifier.graphicsLayer {
+                                alpha = slideProgress.value.coerceIn(0f, 1f)
+                                translationX = (1f - slideProgress.value) * slideOffsetPx
+                                val s = scaleProgress.value.coerceIn(0.8f, 1.05f)
+                                scaleX = s
+                                scaleY = s
+                            },
+                    ) {
+                        // Top "..." Expand pill (`58×41dp`, expands inline)
+                        VolumeGlassPillButton(
+                            icon = Icons.Rounded.MoreHoriz,
+                            contentDescription = "Expand volume panel",
+                            width = HyperVolTokens.ExpandPillWidth,
+                            height = HyperVolTokens.ExpandPillHeight,
+                            tint = Color.White,
+                            active = false,
+                            hasGlass = hasGlass,
+                            onClick = {
+                                expanded = true
+                                onUserInteraction()
+                            },
+                        )
+
+                        // Active stream frosted vertical capsule (`58×172dp`, `r=20dp`)
+                        val primary = snapshot.primaryStream
+                        HyperVolumeCapsuleSlider(
+                            stream = primary,
+                            width = HyperVolTokens.ColumnWidth,
+                            height = HyperVolTokens.ColumnHeight,
+                            hasGlass = hasGlass,
+                            onFractionChange = { f -> setStreamFraction(primary, f) },
+                            onInteraction = onUserInteraction,
+                            modifier =
+                                Modifier.onGloballyPositioned { coords ->
+                                    if (!expanded && coords.size.width > 0 && coords.size.height > 0) {
+                                        collapsedCapsuleBounds = coords.boundsInRoot()
+                                    }
+                                },
+                        )
+
+                        // Stacked Silent pill (`54×36dp`, 30ms staggered Folme enter)
+                        val isSilent = snapshot.ringerMode == AudioManager.RINGER_MODE_SILENT
+                        val isVibrate = snapshot.ringerMode == AudioManager.RINGER_MODE_VIBRATE
+                        VolumeGlassPillButton(
+                            icon =
+                                when {
+                                    isSilent -> Icons.Rounded.NotificationsOff
+                                    isVibrate -> Icons.Rounded.Vibration
+                                    else -> Icons.Rounded.NotificationsActive
+                                },
+                            contentDescription = "Silent mode",
+                            width = HyperVolTokens.SidePillWidth,
+                            height = HyperVolTokens.SidePillHeight,
+                            tint = if (isSilent) HyperVolTokens.AccentMuted else Color.White,
+                            active = isSilent,
+                            hasGlass = hasGlass,
+                            onClick = { toggleSilentMode() },
+                            modifier =
+                                Modifier.graphicsLayer {
+                                    val p = silentBtnProgress.value.coerceIn(0f, 1f)
+                                    alpha = p
+                                    translationX = (1f - p) * slideOffsetPx * 0.45f
+                                },
+                        )
+
+                        // Stacked DND pill (`54×36dp`, 50ms staggered Folme enter)
+                        val isDnd = snapshot.zenMode != Settings.Global.ZEN_MODE_OFF
+                        VolumeGlassPillButton(
+                            icon = Icons.Rounded.Bedtime,
+                            contentDescription = "Do Not Disturb",
+                            width = HyperVolTokens.SidePillWidth,
+                            height = HyperVolTokens.SidePillHeight,
+                            tint = if (isDnd) HyperVolTokens.AccentDnd else Color.White,
+                            active = isDnd,
+                            hasGlass = hasGlass,
+                            onClick = { toggleDndMode() },
+                            modifier =
+                                Modifier.graphicsLayer {
+                                    val p = dndBtnProgress.value.coerceIn(0f, 1f)
+                                    alpha = p
+                                    translationX = (1f - p) * slideOffsetPx * 0.45f
+                                },
+                        )
+                    }
+                }
+            } else {
+                // Expanded 1:1 HyperOS 4 Sheet (centered, 252dp/306dp, r=32dp — Photo 3 right!)
+                val streams =
+                    buildList {
+                        add(snapshot.music)
+                        add(snapshot.ring)
+                        add(snapshot.alarm)
+                        if (snapshot.activeStream == AudioManager.STREAM_VOICE_CALL &&
+                            snapshot.call != null
+                        ) {
+                            add(snapshot.call!!)
+                        }
+                    }
+                Box(
+                    modifier =
+                        Modifier.align(Alignment.Center)
+                            .onGloballyPositioned { coords ->
+                                if (expandedSheetBounds == null &&
+                                    coords.size.width > 0 &&
+                                    coords.size.height > 0
+                                ) {
+                                    expandedSheetBounds = coords.boundsInRoot()
+                                }
+                            }
+                            .graphicsLayer {
+                                val sp = expandSizeProgress.value.coerceIn(0f, 1.08f)
+                                val pp = expandPosProgress.value.coerceIn(0f, 1f)
+                                val from = collapsedCapsuleBounds
+                                val to = expandedSheetBounds
+                                if (from != null && to != null && to.width > 1f && to.height > 1f) {
+                                    val startSx = (from.width / to.width).coerceIn(0.20f, 1f)
+                                    val startSy = (from.height / to.height).coerceIn(0.32f, 1f)
+                                    scaleX = startSx + (1f - startSx) * sp
+                                    scaleY = startSy + (1f - startSy) * sp
+                                    translationX = (from.center.x - to.center.x) * (1f - pp)
+                                    translationY = (from.center.y - to.center.y) * (1f - pp)
+                                } else {
+                                    val s = 0.80f + 0.20f * sp
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                alpha = (pp * 2.2f).coerceIn(0f, 1f)
+                            }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            )
+                ) {
+                    HyperOs4VolumeExpandedSheet(
+                        streams = streams,
+                        isSilent = snapshot.ringerMode == AudioManager.RINGER_MODE_SILENT,
+                        isDnd = snapshot.zenMode != Settings.Global.ZEN_MODE_OFF,
+                        silentTimerIdx = silentTimerIdx,
+                        dndTimerIdx = dndTimerIdx,
+                        hasGlass = hasGlass,
+                        expandProgress = { expandSizeProgress.value },
+                        onStreamChange = { st, f -> setStreamFraction(st, f) },
+                        onToggleSilent = { toggleSilentMode() },
+                        onSilentTimerChange = { idx ->
+                            silentTimerIdx = idx
+                            if (idx > 0 && snapshot.ringerMode != AudioManager.RINGER_MODE_SILENT) {
+                                controller.setRingerMode(AudioManager.RINGER_MODE_SILENT, false)
+                            } else if (idx == 0 && snapshot.ringerMode == AudioManager.RINGER_MODE_SILENT) {
+                                controller.setRingerMode(AudioManager.RINGER_MODE_NORMAL, false)
+                            }
+                            onUserInteraction()
+                        },
+                        onToggleDnd = { toggleDndMode() },
+                        onDndTimerChange = { idx ->
+                            dndTimerIdx = idx
+                            val target =
+                                if (idx > 0) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                                else NotificationManager.INTERRUPTION_FILTER_ALL
+                            runCatching { notificationManager?.setInterruptionFilter(target) }
+                            snapshot =
+                                snapshot.copy(
+                                    zenMode =
+                                        if (idx > 0) Settings.Global.ZEN_MODE_IMPORTANT_INTERRUPTIONS
+                                        else Settings.Global.ZEN_MODE_OFF
+                                )
+                            onUserInteraction()
+                        },
+                        onInteraction = onUserInteraction,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 1:1 HyperOS 4 Expanded Volume Sheet (`252dp` 3-stream / `306dp` 4-stream, `r=32dp`).
+ * Shared between VolumeDialog expanded state AND Control Center Volume Secondary Panel!
+ */
+@Composable
+fun HyperOs4VolumeExpandedSheet(
+    streams: List<VolumeStreamSnapshot>,
+    isSilent: Boolean,
+    isDnd: Boolean,
+    silentTimerIdx: Int,
+    dndTimerIdx: Int,
+    hasGlass: Boolean,
+    onStreamChange: (VolumeStreamSnapshot, Float) -> Unit,
+    onToggleSilent: () -> Unit,
+    onSilentTimerChange: (Int) -> Unit,
+    onToggleDnd: () -> Unit,
+    onDndTimerChange: (Int) -> Unit,
+    onInteraction: () -> Unit,
+    expandProgress: () -> Float = { 1f },
+    modifier: Modifier = Modifier,
+) {
+    val sheetWidth = if (streams.size >= 4) 306.dp else 258.dp
+    val colWidth = if (streams.size >= 4) 58.dp else 66.dp
+    val panelShape = RoundedCornerShape(HyperVolTokens.PanelCorner)
+    val panelBg = if (hasGlass) HyperVolTokens.PanelGlass else HyperVolTokens.PanelSolid
+
+    Column(
+        modifier =
+            modifier
+                .width(sheetWidth)
+                .yasGlassRegion(cornerRadius = HyperVolTokens.PanelCorner)
+                .clip(panelShape)
+                .background(panelBg)
+                .border(1.dp, HyperVolTokens.Border, panelShape)
+                .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Multi-stream vertical frosted capsules (Media, Ring, Alarm, [Call]):
+        // Exact HyperOS 4 `VolumePanelAnimator` per-column reveal:
+        // col 0 solid immediately; col 1/2/3 reveal at progress node = 0.30, 0.50, 0.60 with
+        // scale = 0.60 + 0.40 * alpha_i!
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            streams.forEachIndexed { idx, st ->
+                val node =
+                    when (idx) {
+                        0 -> 0f
+                        1 -> 0.30f
+                        2 -> 0.50f
+                        else -> (0.60f + (idx - 3) * 0.10f).coerceAtMost(0.80f)
+                    }
+                HyperVolumeCapsuleSlider(
+                    stream = st,
+                    width = colWidth,
+                    height = HyperVolTokens.ColumnHeightExpanded,
+                    hasGlass = hasGlass,
+                    onFractionChange = { f -> onStreamChange(st, f) },
+                    onInteraction = onInteraction,
+                    modifier =
+                        Modifier.graphicsLayer {
+                            val p = expandProgress().coerceIn(0f, 1f)
+                            if (idx == 0) {
+                                val s = 0.94f + 0.06f * p
+                                scaleX = s
+                                scaleY = s
+                            } else {
+                                val a = ((p - node) / (1f - node)).coerceIn(0f, 1f)
+                                alpha = a
+                                val s = 0.60f + 0.40f * a
+                                scaleX = s
+                                scaleY = s
+                            }
+                        },
+                )
+            }
+        }
+
+        // Row 1: Silent button (`56dp` circle) + "Slide to set timer" pill (`56dp` tall, `r=18dp`)
+        HyperTimerToggleRow(
+            icon = if (isSilent) Icons.Rounded.NotificationsOff else Icons.Rounded.NotificationsActive,
+            contentDescription = "Silent mode",
+            active = isSilent,
+            activeTint = HyperVolTokens.AccentMuted,
+            timerIndex = silentTimerIdx,
+            onToggle = onToggleSilent,
+            onTimerIndexChange = onSilentTimerChange,
+            modifier =
+                Modifier.graphicsLayer {
+                    val a = ((expandProgress() - 0.18f) * 1.22f).coerceIn(0f, 1f)
+                    alpha = a
+                    scaleY = 0.85f + 0.15f * a
+                },
+        )
+
+        // Row 2: DND Moon button (`56dp` circle) + "Slide to set timer" pill (`56dp` tall, `r=18dp`)
+        HyperTimerToggleRow(
+            icon = Icons.Rounded.Bedtime,
+            contentDescription = "Do Not Disturb",
+            active = isDnd,
+            activeTint = HyperVolTokens.AccentDnd,
+            timerIndex = dndTimerIdx,
+            onToggle = onToggleDnd,
+            onTimerIndexChange = onDndTimerChange,
+            modifier =
+                Modifier.graphicsLayer {
+                    val a = ((expandProgress() - 0.28f) * 1.38f).coerceIn(0f, 1f)
+                    alpha = a
+                    scaleY = 0.85f + 0.15f * a
+                },
+        )
+    }
+}
+
+@Composable
+private fun HyperTimerToggleRow(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    activeTint: Color,
+    timerIndex: Int,
+    onToggle: () -> Unit,
+    onTimerIndexChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptic = LocalHapticFeedback.current
+    val pillShape = RoundedCornerShape(18.dp)
+    var dragAccum by remember { mutableFloatStateOf(0f) }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier =
+                Modifier.size(HyperVolTokens.RowButtonSize)
+                    .clip(CircleShape)
+                    .background(if (active) HyperVolTokens.FillWhite else HyperVolTokens.RowSurface)
+                    .border(
+                        0.75.dp,
+                        if (active) HyperVolTokens.ActiveBorder else HyperVolTokens.Border,
+                        CircleShape,
+                    )
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggle()
+                    },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) activeTint else Color.White,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+
+        // Scrubbable / tappable "Slide to set timer" segmented pill
+        val progress = timerIndex.toFloat() / (TIMER_PRESETS.size - 1).toFloat()
+        Box(
+            modifier =
+                Modifier.weight(1f)
+                    .height(HyperVolTokens.RowButtonSize)
+                    .clip(pillShape)
+                    .background(HyperVolTokens.RowSurface)
+                    .border(0.75.dp, HyperVolTokens.Border, pillShape)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTimerIndexChange((timerIndex + 1) % TIMER_PRESETS.size)
+                    }
+                    .pointerInput(timerIndex) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragAccum = 0f },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                dragAccum += dragAmount
+                                val stepPx = 42.dp.toPx()
+                                if (abs(dragAccum) >= stepPx) {
+                                    val delta = if (dragAccum > 0f) 1 else -1
+                                    dragAccum = 0f
+                                    val next = (timerIndex + delta).coerceIn(0, TIMER_PRESETS.lastIndex)
+                                    if (next != timerIndex) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onTimerIndexChange(next)
+                                    }
+                                }
+                            },
+                        )
+                    },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (progress > 0f) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawRect(
+                        color = Color(0x45FFFFFF),
+                        size = Size(size.width * progress, size.height),
+                    )
+                }
+            }
+            Text(
+                text = TIMER_PRESETS[timerIndex.coerceIn(0, TIMER_PRESETS.lastIndex)],
+                color = if (timerIndex > 0) Color.White else Color(0xCCFFFFFF),
+                fontSize = 13.5.sp,
+                fontWeight = if (timerIndex > 0) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HyperVolumeCapsuleSlider(
+    stream: VolumeStreamSnapshot,
+    width: Dp,
+    height: Dp,
+    hasGlass: Boolean,
+    onFractionChange: (Float) -> Unit,
+    onInteraction: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val shape = RoundedCornerShape(HyperVolTokens.ColumnCorner)
+    val trackColor = if (hasGlass) HyperVolTokens.TrackGlass else HyperVolTokens.TrackSolid
+
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember(stream.stream) { mutableFloatStateOf(stream.fraction) }
+    val overDragScaleY = remember { Animatable(1f) }
+    val overDragOffsetY = remember { Animatable(0f) }
+
+    LaunchedEffect(stream.fraction, isDragging) {
+        if (!isDragging) dragFraction = stream.fraction
+    }
+
+    val isMuted = stream.muted || dragFraction <= 0.01f
+    val icon = streamIconFor(stream, isMuted)
+    val accent =
+        when {
+            isMuted -> HyperVolTokens.AccentMuted
+            stream.stream == AudioManager.STREAM_RING -> HyperVolTokens.AccentRing
+            stream.stream == AudioManager.STREAM_ALARM -> HyperVolTokens.AccentAlarm
+            else -> HyperVolTokens.AccentBlue
+        }
+
+    Box(
+        modifier =
+            modifier
+                .width(width)
+                .height(height)
+                .graphicsLayer {
+                    scaleY = overDragScaleY.value
+                    translationY = overDragOffsetY.value
+                }
+                .yasGlassRegion(cornerRadius = HyperVolTokens.ColumnCorner)
+                .clip(shape)
+                .background(trackColor)
+                .border(1.dp, HyperVolTokens.Border, shape)
+                .pointerInput(stream.stream, stream.min, stream.max) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        onInteraction()
+                        val hPx = size.height.toFloat().coerceAtLeast(1f)
+                        val startFrac = (1f - down.position.y / hPx).coerceIn(0f, 1f)
+                        val drag = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ ->
+                            change.consume()
+                        }
+                        if (drag == null) {
+                            dragFraction = startFrac
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onFractionChange(startFrac)
+                            return@awaitEachGesture
+                        }
+                        isDragging = true
+                        var pointerId = drag.id
+                        var lastStep = (dragFraction * 20f).roundToInt()
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            if (!change.pressed) break
+                            val dy = change.positionChange().y
+                            if (abs(dy) > 0.1f) {
+                                change.consume()
+                                val raw = dragFraction - dy / hPx
+                                val clamped = raw.coerceIn(0f, 1f)
+                                dragFraction = clamped
+                                val step = (clamped * 20f).roundToInt()
+                                if (step != lastStep) {
+                                    lastStep = step
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onFractionChange(clamped)
+                                }
+                                if (raw > 1f || raw < 0f) {
+                                    val excess = if (raw > 1f) raw - 1f else raw
+                                    scope.launch {
+                                        overDragScaleY.snapTo(1f + abs(excess).coerceAtMost(0.18f) * 0.28f)
+                                        overDragOffsetY.snapTo((-excess).coerceIn(-0.18f, 0.18f) * 32f)
+                                    }
+                                }
+                            }
+                        }
+                        isDragging = false
+                        onFractionChange(dragFraction)
+                        scope.launch {
+                            overDragScaleY.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 420f))
+                        }
+                        scope.launch {
+                            overDragOffsetY.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f))
+                        }
+                    }
+                }
+    ) {
+        // Pure Draw-phase white bottom-to-top fill (0 recompositions during scrubbing!)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val fillH = size.height * dragFraction.coerceIn(0f, 1f)
+            if (fillH > 0.5f) {
+                drawRect(
+                    color = HyperVolTokens.FillWhite,
+                    topLeft = Offset(0f, size.height - fillH),
+                    size = Size(size.width, fillH),
+                )
+            }
+        }
+
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (dragFraction < 0.22f) Color.White.copy(alpha = 0.9f) else accent,
+            modifier =
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = 14.dp)
+                    .size(HyperVolTokens.IconSize),
+        )
+    }
+}
+
+@Composable
+private fun VolumeGlassPillButton(
+    icon: ImageVector,
+    contentDescription: String,
+    width: Dp,
+    height: Dp,
+    tint: Color,
+    active: Boolean,
+    hasGlass: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(height / 2)
+    val bg =
+        when {
+            active -> HyperVolTokens.FillWhite
+            hasGlass -> HyperVolTokens.TrackGlass
+            else -> HyperVolTokens.TrackSolid
+        }
+    Box(
+        modifier =
+            modifier
+                .width(width)
+                .height(height)
+                .yasGlassRegion(cornerRadius = height / 2)
+                .clip(shape)
+                .background(bg)
+                .border(0.75.dp, if (active) HyperVolTokens.ActiveBorder else HyperVolTokens.Border, shape)
+                .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+private fun streamIconFor(stream: VolumeStreamSnapshot, muted: Boolean): ImageVector {
+    if (muted) return Icons.AutoMirrored.Rounded.VolumeOff
+    return when (stream.stream) {
+        AudioManager.STREAM_RING -> Icons.Rounded.NotificationsActive
+        AudioManager.STREAM_ALARM -> Icons.Rounded.Alarm
+        AudioManager.STREAM_VOICE_CALL -> Icons.Rounded.Call
+        else ->
+            if (stream.routedToBluetooth) Icons.Rounded.BluetoothAudio
+            else Icons.AutoMirrored.Rounded.VolumeUp
+    }
+}
+
+private fun VolumeDialogController.State.toSnapshot(): HyperVolumeDialogSnapshot {
+    fun readStream(stream: Int, defMax: Int): VolumeStreamSnapshot {
+        val s = states.get(stream)
+        return VolumeStreamSnapshot(
+            stream = stream,
+            level = s?.level ?: 0,
+            min = s?.levelMin ?: 0,
+            max = (s?.levelMax ?: defMax).coerceAtLeast(1),
+            muted = s?.muted == true || (s?.level ?: 0) <= (s?.levelMin ?: 0),
+            routedToBluetooth = s?.routedToBluetooth == true,
+        )
+    }
+    val callRaw = states.get(AudioManager.STREAM_VOICE_CALL)
+    val resolvedActive =
+        when (activeStream) {
+            AudioManager.STREAM_RING,
+            AudioManager.STREAM_ALARM,
+            AudioManager.STREAM_VOICE_CALL,
+            AudioManager.STREAM_MUSIC -> activeStream
+            else -> AudioManager.STREAM_MUSIC
+        }
+    return HyperVolumeDialogSnapshot(
+        activeStream = resolvedActive,
+        music = readStream(AudioManager.STREAM_MUSIC, 15),
+        ring = readStream(AudioManager.STREAM_RING, 7),
+        alarm = readStream(AudioManager.STREAM_ALARM, 7),
+        call = callRaw?.let { readStream(AudioManager.STREAM_VOICE_CALL, 7) },
+        ringerMode = ringerModeInternal,
+        zenMode = zenMode,
+    )
+}

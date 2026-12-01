@@ -41,6 +41,7 @@ import com.android.systemui.dagger.qualifiers.Main
 import com.android.systemui.dump.DumpManager
 import com.android.systemui.keyguard.ui.transitions.BlurConfig
 import com.android.systemui.res.R
+import com.android.systemui.yasvara.theme.YasKacaState
 import java.io.PrintWriter
 import javax.inject.Inject
 
@@ -249,7 +250,8 @@ constructor(
     private fun supportsBlursOnWindowsBase(): Boolean {
         return CROSS_WINDOW_BLUR_SUPPORTED &&
             ActivityManager.isHighEndGfx() &&
-            !SystemProperties.getBoolean("persist.sysui.disableBlur", false)
+            !SystemProperties.getBoolean("persist.sysui.disableBlur", false) &&
+            !YasKacaState.blurDisabled
     }
 
     override fun dump(pw: PrintWriter, args: Array<out String>) {
@@ -261,6 +263,7 @@ constructor(
             it.println("supportsBlursOnWindows: ${supportsBlursOnWindows()}")
             it.println("CROSS_WINDOW_BLUR_SUPPORTED: $CROSS_WINDOW_BLUR_SUPPORTED")
             it.println("isHighEndGfx: ${ActivityManager.isHighEndGfx()}")
+            it.println("yasvaraKacaBlurDisabled: ${YasKacaState.blurDisabled}")
         }
     }
 

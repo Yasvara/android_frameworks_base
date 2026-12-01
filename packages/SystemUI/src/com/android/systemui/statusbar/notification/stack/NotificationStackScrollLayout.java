@@ -103,6 +103,7 @@ import com.android.systemui.shade.QSHeaderBoundsProvider;
 import com.android.systemui.shade.TouchLogger;
 import com.android.systemui.statusbar.NotificationShelf;
 import com.android.systemui.statusbar.StatusBarState;
+import com.android.systemui.yasvara.theme.YasKacaState;
 import com.android.systemui.statusbar.notification.ColorUpdateLogger;
 import com.android.systemui.statusbar.notification.FakeShadowView;
 import com.android.systemui.statusbar.notification.LaunchAnimationParameters;
@@ -1471,12 +1472,146 @@ public class NotificationStackScrollLayout
             startAnimationToState();
         }
         avoidNotificationOverlaps();
+        applyYasNotificationTransforms();
         Trace.endSection();
     }
 
     private void onPreDrawDuringAnimation() {
         mShelf.updateAppearance();
         avoidNotificationOverlaps();
+        applyYasNotificationTransforms();
+    }
+
+    private float mYasNotifPullFraction = 1f;
+    private float mYasHorizontalSwitchFraction = 0f;
+    private float mYasHorizontalSwitchDir = -1f;
+    private boolean mYasTransformsActive = false;
+
+    /**
+     * Driven by {@code QuickSettingsControllerImpl#updateExpansion} during split-swipe horizontal
+     * Notification Shade <-> Control Center switches for per-card liquid horizontal stagger.
+     */
+    public void setYasHorizontalSwitch(float fraction, float dir) {
+        final float clamped = MathUtils.constrain(fraction, 0f, 1f);
+        if (mYasHorizontalSwitchFraction != clamped || mYasHorizontalSwitchDir != dir) {
+            mYasHorizontalSwitchFraction = clamped;
+            mYasHorizontalSwitchDir = dir;
+            applyYasNotificationTransforms();
+        }
+    }
+
+    /**
+     * 1:1 HyperOS 4 (`MiuiPanelAnimValueObjectImpl`: top-left origin per-card scale 0.50->1.0,
+     * fromX = W/2 - w/4 -> W/2, d_i = i/10) & ColorOS 16 (`OplusNotificationRowShowAnimationExImpl`:
+     * center-top cascade scale 0.85 - 0.08*i -> 1.0) pull-down & horizontal cascade transforms.
+     * Zero overhead when style == "aosp", on keyguard, or at rest.
+     */
+    private void applyYasNotificationTransforms() {
+        final boolean customActive = YasKacaState.qsConfig.isCustomSkinActive()
+                && !mShouldUseSplitNotificationShade
+                && !onKeyguard();
+        if (!customActive) {
+            if (mYasTransformsActive) {
+                resetYasNotificationTransforms();
+            }
+            return;
+        }
+        final float pullP = mYasNotifPullFraction;
+        final float horizP = mYasHorizontalSwitchFraction;
+        if (pullP >= 0.999f && horizP <= 0.001f) {
+            if (mYasTransformsActive) {
+                resetYasNotificationTransforms();
+            }
+            return;
+        }
+
+        mYasTransformsActive = true;
+        final boolean isColorOs = "coloros".equals(YasKacaState.qsConfig.getStyle());
+        final boolean isRtl = isLayoutRtl();
+        final float density = getResources().getDisplayMetrics().density;
+        final int numChildren = getChildCount();
+        int visIdx = 0;
+
+        for (int i = 0; i < numChildren; i++) {
+            final ExpandableView child = getChildAtIndex(i);
+            if (child == null || child.getVisibility() != View.VISIBLE || child == mShelf) {
+                continue;
+            }
+            final float cw = child.getWidth() > 0 ? child.getWidth() : getWidth();
+            final float ch = child.getActualHeight() > 0 ? child.getActualHeight() : 190f;
+            child.setPivotX(cw * 0.5f);
+            child.setPivotY(ch * 0.5f);
+
+            float tx = 0f;
+            float scale = 1f;
+            float alpha = 1f;
+            float tyOffset = 0f;
+
+            if (pullP < 0.999f) {
+                if (isColorOs) {
+                    // ColorOS 16: center-top staggered cascade (scale 0.85 - 0.08*i -> 1.0)
+                    final float stagger = Math.min(visIdx * 0.045f, 0.36f);
+                    final float raw = MathUtils.constrain(
+                            (pullP - stagger) / Math.max(0.01f, 1f - stagger), 0f, 1f);
+                    final float inv = 1f - raw;
+                    final float eased = 1f - inv * inv * inv;
+                    final float startScale = Math.max(0.55f, 0.85f - 0.08f * visIdx);
+                    scale = startScale + (1f - startScale) * eased;
+                    tyOffset = (1f - eased) * (-(visIdx + 1) * 28f * density);
+                    alpha = Math.min(1f, raw * 1.45f);
+                } else {
+                    // HyperOS 4: top-left origin morph (scale 0.50 -> 1.0, tx -w/4 -> 0, d_i=i/10)
+                    final float d = Math.min(visIdx / 10f, 0.55f);
+                    final float stagger = d * 0.30f;
+                    final float raw = MathUtils.constrain(
+                            (pullP - stagger) / Math.max(0.01f, 1f - stagger), 0f, 1f);
+                    final float inv = 1f - raw;
+                    final float eased = 1f - inv * inv * inv;
+                    scale = 0.50f + 0.50f * eased;
+                    tx = (1f - eased) * (-cw * 0.25f * (isRtl ? -1f : 1f));
+                    final float baseY = child.getViewState() != null
+                            ? child.getViewState().getYTranslation() : 0f;
+                    tyOffset = (1f - eased) * (-(baseY * 0.32f + (visIdx + 1) * 16f * density));
+                    alpha = Math.min(1f, raw * 1.45f);
+                }
+            }
+
+            if (horizP > 0.001f) {
+                // Per-card horizontal cascade stagger during Notif <-> CC switch
+                final float perCardPx = (isColorOs ? 24f : 34f) * density * visIdx;
+                tx += mYasHorizontalSwitchDir * horizP * perCardPx;
+            }
+
+            child.setScaleX(scale);
+            child.setScaleY(scale);
+            child.setTranslationX(tx);
+            // Keep StackStateAnimator Y intact when animating; only add pull offset when steady.
+            if (pullP < 0.999f && !isCurrentlyAnimating() && child.getViewState() != null) {
+                child.setTranslationY(child.getViewState().getYTranslation() + tyOffset);
+            }
+            if (pullP < 0.999f) {
+                child.setAlpha(alpha);
+            }
+            visIdx++;
+        }
+    }
+
+    private void resetYasNotificationTransforms() {
+        mYasTransformsActive = false;
+        final int numChildren = getChildCount();
+        for (int i = 0; i < numChildren; i++) {
+            final ExpandableView child = getChildAtIndex(i);
+            if (child == null) continue;
+            if (child.getScaleX() != 1f) child.setScaleX(1f);
+            if (child.getScaleY() != 1f) child.setScaleY(1f);
+            if (child.getTranslationX() != 0f) child.setTranslationX(0f);
+            if (child.getViewState() != null) {
+                child.setTranslationY(child.getViewState().getYTranslation());
+                child.setAlpha(child.getViewState().getAlpha());
+            } else if (child.getAlpha() != 1f) {
+                child.setAlpha(1f);
+            }
+        }
     }
 
     /**
@@ -1964,11 +2099,21 @@ public class NotificationStackScrollLayout
 
         updateStackPosition();
 
+        final boolean useYasPullMorph = YasKacaState.qsConfig.isCustomSkinActive()
+                && !mShouldUseSplitNotificationShade
+                && !onKeyguard()
+                && !mShouldShowShelfOnly
+                && !mQsFullScreen
+                && !YasKacaState.isPullingControlCenter
+                && !isHeadsUpTransition()
+                && getQsExpansionFraction() <= 0.02f
+                && mYasHorizontalSwitchFraction <= 0.01f;
+
         if (!skipHeightUpdate) {
             mExpandedHeight = height;
             setIsExpanded(height > 0);
             int minExpansionHeight = getMinExpansionHeight();
-            if (height < minExpansionHeight && !mShouldUseSplitNotificationShade) {
+            if (height < minExpansionHeight && !mShouldUseSplitNotificationShade && !useYasPullMorph) {
                 mClipRect.left = 0;
                 mClipRect.right = getWidth();
                 mClipRect.top = 0;
@@ -1982,45 +2127,59 @@ public class NotificationStackScrollLayout
         int stackHeight;
         float translationY;
         float appearFraction = 1.0f;
-        boolean appearing = calculateAppearFraction(height) < 1;
-        if (!appearing) {
-            translationY = 0;
-            if (mShouldShowShelfOnly) {
-                stackHeight = getTopPadding() + mShelf.getIntrinsicHeight();
-            } else if (mQsFullScreen) {
-                int stackStartPosition =
-                        getContentHeight() - getTopPadding() + getIntrinsicPadding();
-                int stackEndPosition = getMaxTopPadding() + mShelf.getIntrinsicHeight();
-                if (stackStartPosition <= stackEndPosition) {
-                    stackHeight = stackEndPosition;
-                } else {
-                    if (mShouldUseSplitNotificationShade) {
-                        // This prevents notifications from being collapsed when QS is expanded.
-                        stackHeight = (int) height;
+        if (useYasPullMorph) {
+            // 1:1 HyperOS 4 / ColorOS 16 Notification Shade pull-down: lay out all visible cards
+            // at full stack height with appearFraction=1.0 (disables AOSP's competing accordion
+            // squish!) and drive smooth per-card top-left / center-top morph in applyYasNotificationTransforms.
+            final float rawH = skipHeightUpdate ? mExpandedHeight : height;
+            final boolean isColorOs = "coloros".equals(YasKacaState.qsConfig.getStyle());
+            final float thresh = Math.max(getHeight() * (isColorOs ? 0.44f : 0.40f), 200f);
+            mYasNotifPullFraction = rawH <= 0f ? 0f : MathUtils.constrain(rawH / thresh, 0f, 1f);
+            translationY = 0f;
+            appearFraction = 1.0f;
+            stackHeight = rawH > 0f ? Math.max(getHeight(), getMinExpansionHeight()) : 0;
+        } else {
+            mYasNotifPullFraction = 1f;
+            boolean appearing = calculateAppearFraction(height) < 1;
+            if (!appearing) {
+                translationY = 0;
+                if (mShouldShowShelfOnly) {
+                    stackHeight = getTopPadding() + mShelf.getIntrinsicHeight();
+                } else if (mQsFullScreen) {
+                    int stackStartPosition =
+                            getContentHeight() - getTopPadding() + getIntrinsicPadding();
+                    int stackEndPosition = getMaxTopPadding() + mShelf.getIntrinsicHeight();
+                    if (stackStartPosition <= stackEndPosition) {
+                        stackHeight = stackEndPosition;
                     } else {
-                        stackHeight = (int) NotificationUtils.interpolate(stackStartPosition,
-                                stackEndPosition, getQsExpansionFraction());
+                        if (mShouldUseSplitNotificationShade) {
+                            // This prevents notifications from being collapsed when QS is expanded.
+                            stackHeight = (int) height;
+                        } else {
+                            stackHeight = (int) NotificationUtils.interpolate(stackStartPosition,
+                                    stackEndPosition, getQsExpansionFraction());
+                        }
                     }
+                } else {
+                    stackHeight = (int) (skipHeightUpdate ? mExpandedHeight : height);
                 }
             } else {
-                stackHeight = (int) (skipHeightUpdate ? mExpandedHeight : height);
-            }
-        } else {
-            appearFraction = calculateAppearFraction(height);
-            if (appearFraction >= 0) {
-                translationY = NotificationUtils.interpolate(getExpandTranslationStart(), 0,
-                        appearFraction);
-            } else {
-                // This may happen when pushing up a heads up. We linearly push it up from the
-                // start
-                translationY = height - getAppearStartPosition() + getExpandTranslationStart();
-            }
-            stackHeight = (int) (height - translationY);
-            if (isHeadsUpTransition() && appearFraction >= 0) {
-                int topSpacing = mShouldUseSplitNotificationShade
-                        ? mAmbientState.getStackTopMargin() : getTopPadding();
-                float startPos = mHeadsUpInset - topSpacing;
-                translationY = MathUtils.lerp(startPos, 0, appearFraction);
+                appearFraction = calculateAppearFraction(height);
+                if (appearFraction >= 0) {
+                    translationY = NotificationUtils.interpolate(getExpandTranslationStart(), 0,
+                            appearFraction);
+                } else {
+                    // This may happen when pushing up a heads up. We linearly push it up from the
+                    // start
+                    translationY = height - getAppearStartPosition() + getExpandTranslationStart();
+                }
+                stackHeight = (int) (height - translationY);
+                if (isHeadsUpTransition() && appearFraction >= 0) {
+                    int topSpacing = mShouldUseSplitNotificationShade
+                            ? mAmbientState.getStackTopMargin() : getTopPadding();
+                    float startPos = mHeadsUpInset - topSpacing;
+                    translationY = MathUtils.lerp(startPos, 0, appearFraction);
+                }
             }
         }
         mAmbientState.setAppearFraction(appearFraction);
@@ -2030,6 +2189,7 @@ public class NotificationStackScrollLayout
             requestChildrenUpdate();
         }
         setStackTranslation(translationY);
+        applyYasNotificationTransforms();
         notifyAppearChangedListeners();
     }
 

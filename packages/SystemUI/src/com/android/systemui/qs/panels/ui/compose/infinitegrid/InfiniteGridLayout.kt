@@ -52,6 +52,9 @@ import com.android.systemui.qs.pipeline.shared.TileSpec
 import com.android.systemui.qs.shared.ui.QuickSettings.Elements.toElementKey
 import com.android.systemui.res.R
 import com.android.systemui.shade.shared.flag.DualShadeFlag
+import com.android.systemui.yasvara.qs.LocalYasGlassIsFirstPage
+import com.android.systemui.yasvara.qs.LocalYasGlassRevealAlpha
+import com.android.systemui.yasvara.qs.LocalYasGlassSharedTileVisible
 import javax.inject.Inject
 import kotlinx.coroutines.launch
 
@@ -100,6 +103,9 @@ constructor(
         val bounceables =
             remember(sizedTiles) { List(sizedTiles.size) { BounceableTileViewModel() } }
         val spans by remember(sizedTiles) { derivedStateOf { sizedTiles.fastMap { it.width } } }
+        val isFirstPage = LocalYasGlassIsFirstPage.current
+        val sharedTileVisible = LocalYasGlassSharedTileVisible.current
+        val extraRevealAlpha = LocalYasGlassRevealAlpha.current
         VerticalSpannedGrid(
             columns = columns,
             columnSpacing = dimensionResource(R.dimen.qs_tile_margin_horizontal),
@@ -109,6 +115,7 @@ constructor(
             modifier = modifier,
         ) { spanIndex, column, isFirstInColumn, isLastInColumn ->
             val it = sizedTiles[spanIndex]
+            val isSharedWithQqs = isFirstPage && spanIndex < 4
 
             Element(it.tile.spec.toElementKey(), Modifier) {
                 Tile(
@@ -130,6 +137,8 @@ constructor(
                     isVisible = listening,
                     requestToggleTextFeedback = textFeedbackViewModel::requestShowFeedback,
                     enableRevealEffect = enableRevealEffect,
+                    glassVisible = if (isSharedWithQqs) sharedTileVisible else ({ true }),
+                    glassAlpha = if (isSharedWithQqs) ({ 1f }) else extraRevealAlpha,
                 )
             }
         }

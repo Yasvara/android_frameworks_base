@@ -6,6 +6,7 @@
 package com.android.systemui.yasvara.theme
 
 import com.android.systemui.CoreStartable
+import com.android.systemui.yasvara.skin.YasSkinModule
 import dagger.Binds
 import dagger.Module
 import dagger.multibindings.ClassKey
@@ -13,7 +14,7 @@ import dagger.multibindings.IntoMap
 import org.yasvara.monet.YasSchemeHook
 
 /** The colour and theme features. */
-@Module
+@Module(includes = [YasSkinModule::class])
 interface YasThemeModule {
     @Binds
     @IntoMap
@@ -29,6 +30,11 @@ interface YasThemeModule {
     @IntoMap
     @ClassKey(StatusIconSetsStarter::class)
     fun bindStatusIconSetsStarter(starter: StatusIconSetsStarter): CoreStartable
+
+    @Binds
+    @IntoMap
+    @ClassKey(YasKacaSyncStarter::class)
+    fun bindYasKacaSyncStarter(starter: YasKacaSyncStarter): CoreStartable
 
     @Binds fun bindSchemeHook(hook: YasColorHook): YasSchemeHook
 }

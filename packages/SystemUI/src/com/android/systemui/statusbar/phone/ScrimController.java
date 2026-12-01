@@ -560,6 +560,15 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
                     mWindowRootViewBlurInteractor.get().isBlurCurrentlySupported(),
                     this::handleBlurSupportedChanged);
         }
+        collectFlow(behindScrim,
+                com.android.systemui.yasvara.theme.YasKacaState.scrimAlphaScaleFlow,
+                this::handleYasKacaScaleChanged);
+    }
+
+    private void handleYasKacaScaleChanged(Float scale) {
+        if (mViewsAttached) {
+            applyAndDispatchState();
+        }
     }
 
     private boolean isBlurCurrentlySupported() {
@@ -1074,9 +1083,18 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
                     if (Flags.notificationShadeBlur() && isBlurCurrentlySupported()) {
                         // TODO (b/390730594): match any spec for controlling alpha based on shade
                         //  expansion fraction.
-                        mBehindAlpha = mState.getBehindAlpha() * mPanelExpansionFraction;
+                        float kacaScale =
+                                com.android.systemui.yasvara.theme.YasKacaState.scrimAlphaScale;
+                        if (com.android.systemui.yasvara.theme.YasKacaState.qsConfig
+                                .isCustomSkinActive()) {
+                            // Keep Liquid Glass wallpaper blur luminous in HyperOS 4 / ColorOS 16
+                            kacaScale = Math.min(kacaScale, 0.24f);
+                        }
+                        mBehindAlpha =
+                                mState.getBehindAlpha() * mPanelExpansionFraction * kacaScale;
                         mBehindTint = mState.getBehindTint();
-                        mNotificationsAlpha = mState.getNotifAlpha() * mPanelExpansionFraction;
+                        mNotificationsAlpha =
+                                mState.getNotifAlpha() * mPanelExpansionFraction * kacaScale;
                         mNotificationsTint = mState.getNotifTint();
                     } else {
                         mBehindAlpha = mLargeScreenShadeInterpolator.getBehindScrimAlpha(
@@ -1134,7 +1152,11 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
                 } else if (mState == ScrimState.SHADE_LOCKED) {
                     // going from KEYGUARD to SHADE_LOCKED state
                     if (Flags.notificationShadeBlur()) {
-                        mNotificationsAlpha = mState.getNotifAlpha() * getInterpolatedFraction();
+                        final float kacaScale = isBlurCurrentlySupported()
+                                ? com.android.systemui.yasvara.theme.YasKacaState.scrimAlphaScale
+                                : 1.0f;
+                        mNotificationsAlpha =
+                                mState.getNotifAlpha() * getInterpolatedFraction() * kacaScale;
                     } else {
                         mNotificationsAlpha = getInterpolatedFraction();
                     }

@@ -48,6 +48,7 @@ import android.util.MathUtils;
 import android.view.Display;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
+import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -118,6 +119,8 @@ import com.android.systemui.utils.windowmanager.WindowManagerProvider;
 
 import android.provider.Settings;
 import com.android.internal.yasvara.YasvaraSettings;
+import com.android.systemui.yasvara.theme.YasKacaState;
+import com.android.systemui.yasvara.theme.YasQsConfig;
 
 import dalvik.annotation.optimization.NeverCompile;
 
@@ -634,8 +637,41 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                         MotionEvent.BUTTON_SECONDARY) || event.isButtonPressed(
                         MotionEvent.BUTTON_TERTIARY));
 
-        final float w = mQs.getView().getMeasuredWidth();
+        float w = mPanelView != null ? mPanelView.getWidth() : 0f;
+        if (w <= 0f && mQs != null && mQs.getView() != null) {
+            w = mQs.getView().getMeasuredWidth();
+        }
+        if (w <= 0f) {
+            w = mCachedWindowWidth;
+        }
         final float x = event.getX();
+
+        // Yasvara HyperOS 4 split-swipe: decide Left (Notifications) vs Right (Control Center)
+        // strictly on ACTION_DOWN (locked for the whole pull-down gesture, never flipping mid-drag
+        // and working from Status Bar, Home Screen / Launcher3, AND Lockscreen).
+        final YasQsConfig qsCfg = YasKacaState.qsConfig;
+        if (qsCfg.isSplitSwipeEffective() && w > 0f) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                final boolean isTabletOrLarge = !mIsFullWidth || mSplitShadeEnabled;
+                final float ratio = isTabletOrLarge
+                        ? Math.min(qsCfg.getSplitRatio(), 0.25f)
+                        : qsCfg.getSplitRatio();
+                final float hotZone = w * ratio;
+                final boolean isRtl = mPanelView != null
+                        ? mPanelView.isLayoutRtl()
+                        : (mQs != null && mQs.getView() != null && mQs.getView().isLayoutRtl());
+                final boolean openFromRight = qsCfg.getSwapSplitSides() ? isRtl : !isRtl;
+                final boolean inControlCenterZone =
+                        openFromRight ? (x >= w - hotZone) : (x <= hotZone);
+                final boolean allowedState = mBarState == StatusBarState.SHADE
+                        || (mBarState == StatusBarState.KEYGUARD && qsCfg.getLockscreenExpand());
+                if (inControlCenterZone && allowedState) {
+                    return true;
+                }
+            }
+            return twoFingerDrag || stylusButtonClickDrag || mouseButtonClickDrag;
+        }
+
         float region = w * 1.f / 4.f; // TODO overlay region fraction?
         boolean showQsOverride = false;
 
@@ -740,6 +776,12 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         if (!isExpansionEnabled() || mCollapsedOnDown || (keyguardShowing
                 && mKeyguardBypassController.getBypassEnabled() && !Flags.expandQsBypassEnabled())
                 || mSplitShadeEnabled) {
+            return false;
+        }
+        // In HyperOS 4 split-swipe mode, Notifications live to the LEFT of Control Center (not
+        // below it): never vertically pull QS down from Notification Shade, and let swiping UP
+        // inside Control Center close the shade directly instead of dropping into Notifications.
+        if (YasKacaState.qsConfig.isSplitSwipeEffective() && !keyguardShowing) {
             return false;
         }
         int headerTop, headerBottom;
@@ -916,6 +958,10 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         if (isQsFragmentCreated()) {
             updateMinHeight();
             mMaxExpansionHeight = mQs.getDesiredHeight();
+            if (YasKacaState.qsConfig.isSplitSwipeEffective()
+                    && !mSplitShadeEnabled && mPanelView != null && mPanelView.getHeight() > 0) {
+                mMaxExpansionHeight = Math.max(mMaxExpansionHeight, mPanelView.getHeight());
+            }
             mNotificationStackScrollLayoutController.setMaxTopPadding(
                     getMaxExpansionHeight());
             mMediaHierarchyManager.onQsHeightUpdated();
@@ -1037,6 +1083,10 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
     }
 
     void setExpandImmediate(boolean expandImmediate) {
+        if (expandImmediate && !mSplitShadeEnabled) {
+            YasKacaState.setPullingControlCenter(true);
+            YasKacaState.setHorizontalSwitching(false);
+        }
         if (expandImmediate != isExpandImmediate()) {
             mShadeLog.logQsExpandImmediateChanged(expandImmediate);
             mShadeRepository.setLegacyExpandImmediate(expandImmediate);
@@ -1103,6 +1153,17 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                     .getNotificationSquishinessFraction();
         }
         final float qsExpansionFraction = computeExpansionFraction();
+        if (YasKacaState.isHorizontalSwitching
+                && (qsExpansionFraction <= 0.005f || qsExpansionFraction >= 0.995f)
+                && !mAnimating) {
+            YasKacaState.setHorizontalSwitching(false);
+        }
+        if (mShadeExpandedFraction <= 0.005f
+                && qsExpansionFraction <= 0.005f
+                && !isTracking()
+                && !isExpandImmediate()) {
+            YasKacaState.setPullingControlCenter(false);
+        }
         final float adjustedExpansionFraction = mSplitShadeEnabled
                 ? 1f : computeExpansionFraction();
         mQs.setQsExpansion(
@@ -1121,15 +1182,75 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         setClippingBounds();
 
         if (!SceneContainerFlag.isEnabled()) {
+            final View nssl = mNotificationStackScrollLayoutController.getView();
             if (mSplitShadeEnabled) {
                 // In split shade we want to pretend that QS are always collapsed so their
                 // behaviour and interactions don't influence notifications as they do in portrait.
                 // But we want to set 0 explicitly in case we're rotating from non-split shade with
                 // QS expansion of 1.
                 mNotificationStackScrollLayoutController.setQsExpansionFraction(0);
+                if (nssl != null) {
+                    if (nssl.getTranslationX() != 0f) nssl.setTranslationX(0f);
+                    if (nssl.getVisibility() != View.VISIBLE) nssl.setVisibility(View.VISIBLE);
+                }
+            } else if (YasKacaState.qsConfig.isSplitSwipeEffective()) {
+                // True side-by-side HyperOS 4 / ColorOS 16 split-swipe:
+                // - On Lockscreen (KEYGUARD) or direct right-side pull-down into CC
+                //   (`isExpandImmediate()`), fade NSSL & Lockscreen Media Player OUT IN PLACE
+                //   with translationX=0 so they NEVER slide sideways over Control Center!
+                // - During actual horizontal switch (`mShadeExpandedFraction >= 0.98f` in SHADE),
+                //   slide NSSL horizontally off-screen with per-card liquid cascade!
+                mNotificationStackScrollLayoutController.setQsExpansionFraction(0f);
+                if (nssl != null) {
+                    final boolean isHorizontalSwitch = mBarState == SHADE
+                            && mShadeExpandedFraction >= 0.98f
+                            && !isExpandImmediate();
+                    if (isHorizontalSwitch) {
+                        final float w = mPanelView != null && mPanelView.getWidth() > 0
+                                ? mPanelView.getWidth() : mCachedWindowWidth;
+                        final boolean isRtl = mPanelView != null && mPanelView.isLayoutRtl();
+                        final float dir = (YasKacaState.qsConfig.getSwapSplitSides() == isRtl)
+                                ? -1f : 1f;
+                        nssl.setTranslationX(dir * qsExpansionFraction * w);
+                        if (nssl instanceof NotificationStackScrollLayout) {
+                            ((NotificationStackScrollLayout) nssl)
+                                    .setYasHorizontalSwitch(qsExpansionFraction, dir);
+                        }
+                        final float notifAlpha = Math.max(0f, 1f - qsExpansionFraction * 1.45f);
+                        nssl.setAlpha(notifAlpha);
+                        final int targetVis = qsExpansionFraction >= 0.90f
+                                ? View.INVISIBLE : View.VISIBLE;
+                        if (nssl.getVisibility() != targetVis) {
+                            nssl.setVisibility(targetVis);
+                        }
+                    } else {
+                        if (nssl.getTranslationX() != 0f) nssl.setTranslationX(0f);
+                        if (nssl instanceof NotificationStackScrollLayout) {
+                            ((NotificationStackScrollLayout) nssl).setYasHorizontalSwitch(0f, -1f);
+                        }
+                        final boolean directCcPull = isExpandImmediate() && mBarState == SHADE;
+                        final float notifAlpha = directCcPull
+                                ? 0f
+                                : Math.max(0f, 1f - qsExpansionFraction * 2.6f);
+                        nssl.setAlpha(notifAlpha);
+                        final int targetVis = (directCcPull || qsExpansionFraction >= 0.35f)
+                                ? View.INVISIBLE : View.VISIBLE;
+                        if (nssl.getVisibility() != targetVis) {
+                            nssl.setVisibility(targetVis);
+                        }
+                    }
+                }
             } else {
                 mNotificationStackScrollLayoutController.setQsExpansionFraction(
                         qsExpansionFraction);
+                if (nssl != null) {
+                    if (nssl instanceof NotificationStackScrollLayout) {
+                        ((NotificationStackScrollLayout) nssl).setYasHorizontalSwitch(0f, -1f);
+                    }
+                    if (nssl.getTranslationX() != 0f) nssl.setTranslationX(0f);
+                    if (nssl.getAlpha() != 1f) nssl.setAlpha(1f);
+                    if (nssl.getVisibility() != View.VISIBLE) nssl.setVisibility(View.VISIBLE);
+                }
             }
         }
 
@@ -1143,7 +1264,10 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                 : mShadeExpandedFraction;
         mShadeHeaderController.setShadeExpandedFraction(shadeExpandedFraction);
         mShadeHeaderController.setQsExpandedFraction(qsExpansionFraction);
-        mShadeHeaderController.setQsVisible(mVisible);
+        final boolean showHeaderOnKeyguardCc = mBarState == KEYGUARD
+                && YasKacaState.qsConfig.isCustomSkinActive()
+                && qsExpansionFraction > 0.02f;
+        mShadeHeaderController.setQsVisible(mVisible || showHeaderOnKeyguardCc);
 
         // Update the light bar
         mLightBarController.setQsExpanded(mFullyExpanded);
@@ -1252,7 +1376,12 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         }
 
         final boolean qsVisible = qsExpansionFraction > 0;
-        final boolean qsOrQqsVisible = qqsVisible || qsVisible;
+        final boolean keepCustomNotifHeaderVisible =
+                YasKacaState.qsConfig.isSplitSwipeEffective()
+                        && !mSplitShadeEnabled
+                        && mBarState != KEYGUARD
+                        && mShadeExpandedFraction > 0f;
+        final boolean qsOrQqsVisible = qqsVisible || qsVisible || keepCustomNotifHeaderVisible;
 
         int bottom = calculateBottomClippingBound(top);
         int left = calculateLeftClippingBound();
@@ -1301,8 +1430,13 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                         mClippingAnimationEndBounds.right, fraction);
                 int animBottom = (int) MathUtils.lerp(startBottom,
                         mClippingAnimationEndBounds.bottom, fraction);
+                final boolean animQsVisible = qsVisible
+                        || (YasKacaState.qsConfig.isSplitSwipeEffective()
+                                && !mSplitShadeEnabled
+                                && mBarState != KEYGUARD
+                                && mShadeExpandedFraction > 0f);
                 applyClippingImmediately(animLeft, animTop, animRight, animBottom,
-                        qsVisible /* qsVisible */);
+                        animQsVisible /* qsVisible */);
             });
             mClippingAnimator.addListener(new AnimatorListenerAdapter() {
                 @Override
@@ -1489,6 +1623,10 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
             topPadding = MathUtils.lerp((float) keyguardNotificationStaticPadding,
                     (float) (getMaxExpansionHeight()), computeExpansionFraction());
             return topPadding;
+        } else if (YasKacaState.qsConfig.isSplitSwipeEffective()) {
+            // Side-by-side split-swipe (HyperOS 4 / ColorOS 16): NEVER move Notification Stack
+            // vertically as mExpansionHeight animates during horizontal Notif <-> CC switching!
+            return getMinExpansionHeight();
         } else {
             topPadding = Math.max(mQsFrameTranslateController.getNotificationsTopPadding(
                     mExpansionHeight, mNotificationStackScrollLayoutController),
@@ -1633,6 +1771,10 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
     @VisibleForTesting
     void onHeightChanged() {
         mMaxExpansionHeight = isQsFragmentCreated() ? mQs.getDesiredHeight() : 0;
+        if (YasKacaState.qsConfig.isSplitSwipeEffective()
+                && !mSplitShadeEnabled && mPanelView != null && mPanelView.getHeight() > 0) {
+            mMaxExpansionHeight = Math.max(mMaxExpansionHeight, mPanelView.getHeight());
+        }
         if (getExpanded() && mFullyExpanded) {
             mExpansionHeight = mMaxExpansionHeight;
             if (mExpansionHeightSetToMaxListener != null) {
@@ -1712,8 +1854,10 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
             mShadeLog.logQsExpansionNotEnabled(mExpansionEnabledPolicy, mExpansionEnabledAmbient,
                     mRemoteInputManager.isRemoteInputActive());
         }
+        final boolean splitSwipeEffective = YasKacaState.qsConfig.isSplitSwipeEffective();
         boolean expandedShadeCollapsedQs = mShadeExpandedFraction == 1f
-                && mBarState != KEYGUARD && collapsedQs && expansionEnabled;
+                && mBarState != KEYGUARD && collapsedQs && expansionEnabled
+                && !splitSwipeEffective;
         if (action == MotionEvent.ACTION_DOWN && expandedShadeCollapsedQs) {
             // Down in the empty area while fully expanded - go to QS.
             mShadeLog.logMotionEvent(event, "handleQsTouch: down action, QS tracking enabled");
@@ -1744,10 +1888,18 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
             mConflictingExpansionGesture = false;
             resetEarlyExpansion();
         }
-        if (action == MotionEvent.ACTION_DOWN && isFullyCollapsed && isExpansionEnabled()) {
+        if (action == MotionEvent.ACTION_DOWN && isExpansionEnabled()
+                && (isFullyCollapsed
+                        || (splitSwipeEffective && mBarState == KEYGUARD && isInStatusBar))) {
             mTwoFingerExpandPossible = true;
         }
-        if (mTwoFingerExpandPossible && isOpenQsEvent(event) && isInStatusBar) {
+        // In HyperOS 4 split-swipe mode, any single pull-down from closed shade (Status Bar OR
+        // Home Screen / Launcher3 swipe-down where y >= mStatusBarMinHeight) decides Left =
+        // Notifications vs Right = Control Center strictly on ACTION_DOWN.
+        final boolean allowSplitSwipeOpen = splitSwipeEffective
+                && (isFullyCollapsed || (mBarState == KEYGUARD && isInStatusBar));
+        if (mTwoFingerExpandPossible && isOpenQsEvent(event)
+                && (isInStatusBar || allowSplitSwipeOpen)) {
             mMetricsLogger.count(COUNTER_PANEL_OPEN_QS, 1);
             setExpandImmediate(true);
             mNotificationStackScrollLayoutController.setShouldShowShelfOnly(!mSplitShadeEnabled);
@@ -1758,6 +1910,15 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
             // Normally, we start listening when the panel is expanded, but here we need to start
             // earlier so the state is already up to date when dragging down.
             setListening(true);
+        } else if (splitSwipeEffective && action == MotionEvent.ACTION_DOWN
+                && (!getExpanded() || isFullyCollapsed
+                        || (mBarState == KEYGUARD && isInStatusBar))) {
+            // Left-side pull-down (even while a previous CC collapse is finishing): ensure
+            // Notification Shade shows full notifications & header, never stale CC state.
+            YasKacaState.setPullingControlCenter(false);
+            YasKacaState.setHorizontalSwitching(false);
+            setExpandImmediate(false);
+            mNotificationStackScrollLayoutController.setShouldShowShelfOnly(false);
         }
         return false;
     }
@@ -1973,7 +2134,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         flingQs(0 /* vel */, animateAway ? FLING_HIDE : FLING_COLLAPSE);
     }
 
-    private void cancelExpansionAnimation() {
+    void cancelExpansionAnimation() {
         if (mExpansionAnimator != null) {
             mExpansionAnimator.cancel();
         }
@@ -1998,6 +2159,10 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         float target;
         switch (type) {
             case FLING_EXPAND:
+                if (YasKacaState.qsConfig.isSplitSwipeEffective()) {
+                    mNotificationStackScrollLayoutController.setShouldShowShelfOnly(
+                            !mSplitShadeEnabled);
+                }
                 target = getMaxExpansionHeight();
                 break;
             case FLING_COLLAPSE:
@@ -2005,6 +2170,9 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                     Log.wtfStack(TAG, "FLING_COLLAPSE called in split shade");
                 }
                 setExpandImmediate(false);
+                if (YasKacaState.qsConfig.isSplitSwipeEffective()) {
+                    mNotificationStackScrollLayoutController.setShouldShowShelfOnly(false);
+                }
                 target = getMinExpansionHeight();
                 break;
             case FLING_HIDE:
@@ -2424,8 +2592,9 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
             NotificationStackScrollLayout.OnOverscrollTopChangedListener {
         @Override
         public void onOverscrollTopChanged(float amount, boolean isRubberbanded) {
-            // When in split shade, overscroll shouldn't carry through to QS
-            if (mSplitShadeEnabled) {
+            // When in split shade or Yasvara split-swipe mode (HyperOS 4 / ColorOS 16), vertical
+            // overscroll inside Notification Shade MUST NEVER carry through to QS expansion.
+            if (mSplitShadeEnabled || YasKacaState.qsConfig.isSplitSwipeEffective()) {
                 return;
             }
             cancelExpansionAnimation();
@@ -2442,8 +2611,10 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
 
         @Override
         public void flingTopOverscroll(float velocity, boolean open) {
-            // in split shade mode we want to expand/collapse QS only when touch happens within QS
-            if (isSplitShadeAndTouchXOutsideQs(mInitialTouchX)) {
+            // Block vertical overscroll fling-to-QS in split-swipe mode; horizontal swipe switches
+            // between Notification Shade and Control Center instead.
+            if (YasKacaState.qsConfig.isSplitSwipeEffective()
+                    || isSplitShadeAndTouchXOutsideQs(mInitialTouchX)) {
                 return;
             }
             mLastOverscroll = 0f;

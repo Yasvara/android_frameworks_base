@@ -17,14 +17,43 @@
 package com.android.systemui.statusbar.notification.row;
 
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Rect;
 import android.util.AttributeSet;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.view.ViewRootImpl;
+import android.view.ViewTreeObserver;
 
+import androidx.annotation.NonNull;
+
+import com.android.internal.graphics.drawable.BackgroundBlurDrawable;
+import com.android.systemui.res.R;
 import com.android.systemui.statusbar.AlphaOptimizedButton;
-import com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout;
+import com.android.systemui.yasvara.theme.YasKacaState;
 
 public class FooterViewButton extends AlphaOptimizedButton {
+
+    private BackgroundBlurDrawable mBlurDrawable;
+    private final Rect mVisibleRect = new Rect();
+    private final int mDefaultBlurRadius;
+    private final int mVerticalInsetPx;
+    private int mAppliedBlurRadius = -1;
+    private int mAppliedBlurAlpha = -1;
+    private boolean mAppliedBlurVisible = false;
+    private boolean mPreDrawAttached = false;
+
+    private final ViewTreeObserver.OnPreDrawListener mPreDrawListener = () -> {
+        syncBlurState();
+        return true;
+    };
+    private final Runnable mSuppressGlassListener = () -> {
+        if (mBlurDrawable != null && YasKacaState.suppressShadeGlass) {
+            applyBlurState(false, 0, 0);
+        }
+    };
 
     public FooterViewButton(Context context) {
         this(context, null);
@@ -41,6 +70,179 @@ public class FooterViewButton extends AlphaOptimizedButton {
     public FooterViewButton(Context context, AttributeSet attrs, int defStyleAttr,
             int defStyleRes) {
         super(context, attrs, defStyleAttr, defStyleRes);
+        mDefaultBlurRadius = getResources().getDimensionPixelSize(
+                R.dimen.notification_background_blur_radius);
+        // Matches notif_footer_btn_background.xml 4dp vertical inset.
+        mVerticalInsetPx = Math.round(4f * getResources().getDisplayMetrics().density);
+    }
+
+    private float computeEffectiveAlpha() {
+        float alpha = getAlpha();
+        if (alpha <= 0.01f) return 0f;
+        ViewParent p = getParent();
+        for (int depth = 0; depth < 5 && p instanceof View; depth++) {
+            final View pv = (View) p;
+            alpha *= pv.getAlpha();
+            if (alpha <= 0.01f) return 0f;
+            p = pv.getParent();
+        }
+        return Math.min(1f, alpha);
+    }
+
+    private void ensureBlurDrawable() {
+        if (mBlurDrawable != null || !isAttachedToWindow()) return;
+        final ViewRootImpl viewRoot = getViewRootImpl();
+        if (viewRoot == null) return;
+        attachPreDraw();
+        mBlurDrawable = viewRoot.createBackgroundBlurDrawable();
+        YasKacaState.INSTANCE.addSuppressShadeGlassListener(mSuppressGlassListener);
+        mBlurDrawable.setXfermode(null);
+        mBlurDrawable.setColor(Color.TRANSPARENT);
+        mBlurDrawable.setBlurRadius(0);
+        mBlurDrawable.setVisible(false, false);
+        mAppliedBlurRadius = 0;
+        mAppliedBlurAlpha = 255;
+        mAppliedBlurVisible = false;
+    }
+
+    private void teardownBlurDrawable() {
+        detachPreDraw();
+        YasKacaState.INSTANCE.removeSuppressShadeGlassListener(mSuppressGlassListener);
+        if (mBlurDrawable != null) {
+            applyBlurState(false, 0, 0);
+            mBlurDrawable = null;
+        }
+        mAppliedBlurRadius = -1;
+        mAppliedBlurAlpha = -1;
+        mAppliedBlurVisible = false;
+    }
+
+    private void syncBlurState() {
+        final boolean wantGlass = YasKacaState.isGlassSurface && !YasKacaState.blurDisabled;
+        if (!wantGlass) {
+            if (mBlurDrawable != null) {
+                teardownBlurDrawable();
+            }
+            return;
+        }
+        if (mBlurDrawable == null) {
+            ensureBlurDrawable();
+            if (mBlurDrawable == null) return;
+        }
+        if (!isAttachedToWindow() || !isShown() || YasKacaState.suppressShadeGlass) {
+            applyBlurState(false, 0, 0);
+            return;
+        }
+        final int w = getWidth();
+        final int h = getHeight() - 2 * mVerticalInsetPx;
+        final float effAlpha = (w > 4 && h > 4) ? computeEffectiveAlpha() : 0f;
+        final int alphaInt = Math.round(effAlpha * 255f);
+        final boolean onScreen = alphaInt > 2 && getGlobalVisibleRect(mVisibleRect)
+                && mVisibleRect.width() >= 8 && mVisibleRect.height() >= 8;
+        final int targetRadius;
+        if (!onScreen) {
+            targetRadius = 0;
+        } else if (YasKacaState.shadeBlurRadius > 0) {
+            targetRadius = YasKacaState.shadeBlurRadius;
+        } else if (YasKacaState.isBackdropActive && YasKacaState.isShadeExpanding) {
+            targetRadius = 0;
+        } else {
+            targetRadius = mDefaultBlurRadius;
+        }
+        applyBlurState(targetRadius > 0 && alphaInt > 2, targetRadius, alphaInt);
+    }
+
+    private void applyBlurState(boolean visible, int radius, int alphaInt) {
+        if (mBlurDrawable == null) return;
+        if (visible) {
+            if (mAppliedBlurRadius != radius) {
+                mBlurDrawable.setBlurRadius(radius);
+                mAppliedBlurRadius = radius;
+            }
+            if (mAppliedBlurAlpha != alphaInt) {
+                mBlurDrawable.setAlpha(alphaInt);
+                mAppliedBlurAlpha = alphaInt;
+            }
+            if (!mAppliedBlurVisible) {
+                mBlurDrawable.setVisible(true, false);
+                mAppliedBlurVisible = true;
+                invalidate();
+            }
+        } else {
+            if (mAppliedBlurVisible) {
+                mBlurDrawable.setVisible(false, false);
+                mAppliedBlurVisible = false;
+                invalidate();
+            }
+            if (mAppliedBlurRadius != 0) {
+                mBlurDrawable.setBlurRadius(0);
+                mAppliedBlurRadius = 0;
+            }
+        }
+    }
+
+    private void attachPreDraw() {
+        if (mPreDrawAttached) return;
+        final ViewTreeObserver vto = getViewTreeObserver();
+        if (vto.isAlive()) {
+            vto.addOnPreDrawListener(mPreDrawListener);
+            mPreDrawAttached = true;
+        }
+    }
+
+    private void detachPreDraw() {
+        if (!mPreDrawAttached) return;
+        final ViewTreeObserver vto = getViewTreeObserver();
+        if (vto.isAlive()) {
+            vto.removeOnPreDrawListener(mPreDrawListener);
+        }
+        mPreDrawAttached = false;
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (YasKacaState.isGlassSurface && !YasKacaState.blurDisabled) {
+            ensureBlurDrawable();
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        teardownBlurDrawable();
+        super.onDetachedFromWindow();
+    }
+
+    @Override
+    protected void onVisibilityChanged(@NonNull View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (mBlurDrawable != null && visibility != VISIBLE) {
+            applyBlurState(false, 0, 0);
+        }
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (mBlurDrawable != null && visibility != VISIBLE) {
+            applyBlurState(false, 0, 0);
+        }
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        syncBlurState();
+        if (mBlurDrawable != null && mAppliedBlurVisible && canvas.isHardwareAccelerated()) {
+            final int w = getWidth();
+            final int top = mVerticalInsetPx;
+            final int bottom = getHeight() - mVerticalInsetPx;
+            if (w > 4 && bottom - top > 4) {
+                mBlurDrawable.setBounds(0, top, w, bottom);
+                mBlurDrawable.setCornerRadius((bottom - top) * 0.5f);
+                mBlurDrawable.draw(canvas);
+            }
+        }
+        super.onDraw(canvas);
     }
 
     /**

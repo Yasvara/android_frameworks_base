@@ -170,6 +170,10 @@ constructor(
 
     val isQsFullyCollapsed by derivedStateOf { qsExpansion <= 0f }
 
+    /** Un-clamped QS expansion progress [0..1] (unlike [expansionState] which forces 1f on keyguard). */
+    val rawQsExpansion: Float
+        get() = qsExpansion.coerceIn(0f, 1f)
+
     var panelExpansionFraction by mutableFloatStateOf(0f)
 
     var squishinessFraction by mutableFloatStateOf(1f)

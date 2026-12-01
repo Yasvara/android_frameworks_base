@@ -18,6 +18,7 @@ package com.android.systemui.volume.dialog
 
 import android.content.Context
 import android.database.ContentObserver
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -27,19 +28,33 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.activity.ComponentDialog
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import com.android.app.tracing.coroutines.coroutineScopeTraced
+import com.android.compose.theme.PlatformTheme
 import com.android.systemui.dagger.qualifiers.Application
 import com.android.systemui.lifecycle.repeatWhenAttached
+import com.android.systemui.plugins.VolumeDialogController
 import com.android.systemui.res.R
 import com.android.systemui.volume.Events
 import com.android.systemui.volume.dialog.dagger.factory.VolumeDialogComponentFactory
 import com.android.systemui.volume.dialog.domain.interactor.VolumeDialogVisibilityInteractor
+import com.android.systemui.volume.dialog.shared.model.VolumeDialogVisibilityModel
+import com.android.systemui.yasvara.skin.YasVolumeRenderer
+import com.android.systemui.yasvara.theme.YasKacaState
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
+import javax.inject.Provider
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import android.provider.Settings
 import com.android.internal.yasvara.YasvaraSettings
 
@@ -49,6 +64,8 @@ constructor(
     @Application context: Context,
     private val componentFactory: VolumeDialogComponentFactory,
     private val visibilityInteractor: VolumeDialogVisibilityInteractor,
+    private val volumeDialogController: VolumeDialogController,
+    private val yasVolumeRenderers: Map<String, @JvmSuppressWildcards Provider<YasVolumeRenderer>>,
     @Assisted private val isVolumeDialogVertical: Boolean,
 ) : ComponentDialog(context, R.style.Theme_SystemUI_Dialog_Volume) {
 
@@ -57,7 +74,29 @@ constructor(
         fun create(isVolumeDialogVertical: Boolean): VolumeDialog
     }
 
+    private val customRendererProvider: Provider<YasVolumeRenderer>? =
+        yasVolumeRenderers[YasKacaState.volumeDialogConfig.style]
     private var volumePanelOnLeft: Boolean = false
+    private var customOnLeftState by mutableStateOf(false)
+    private var customVisibleState by mutableStateOf(true)
+    // Null when expanded (full-screen dim backdrop catches outside tap); exact capsule Rect when
+    // collapsed so touches outside the capsule pass cleanly through to the app underneath without
+    // EVER calling WindowManager.relayoutWindow().
+    private var customTouchableRect: Rect? = null
+    private val customInternalInsetsListener =
+        ViewTreeObserver.OnComputeInternalInsetsListener { inoutInfo ->
+            val rect = customTouchableRect
+            if (rect != null && !rect.isEmpty) {
+                inoutInfo.setTouchableInsets(
+                    ViewTreeObserver.InternalInsetsInfo.TOUCHABLE_INSETS_REGION
+                )
+                inoutInfo.touchableRegion.set(rect)
+            } else {
+                inoutInfo.setTouchableInsets(
+                    ViewTreeObserver.InternalInsetsInfo.TOUCHABLE_INSETS_FRAME
+                )
+            }
+        }
 
     private val volumePanelOnLeftObserver =
         object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -80,6 +119,22 @@ constructor(
     private fun applyLayoutAndGravity() {
         val win = window ?: return
         val side = if (volumePanelOnLeft) Gravity.LEFT else Gravity.RIGHT
+        customOnLeftState = volumePanelOnLeft
+        if (customRendererProvider != null) {
+            // Fixed MATCH_PARENT x MATCH_PARENT window (exact HyperOS 4 VolumePanelDialogController
+            // architecture): ZERO relayoutWindow() calls during slide-in, expand, collapse, or exit!
+            win.decorView.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            win.setLayout(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            win.setGravity(Gravity.TOP)
+            win.addFlags(
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            )
+            return
+        }
         val dialogView = win.decorView
 
         dialogView.layoutDirection =
@@ -126,6 +181,62 @@ constructor(
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val rendererProvider = customRendererProvider
+        if (rendererProvider != null) {
+            val renderer = rendererProvider.get()
+            val composeView =
+                ComposeView(context).apply {
+                    setViewCompositionStrategy(
+                        ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool
+                    )
+                    setContent {
+                        PlatformTheme(isDarkTheme = true) {
+                            renderer.Render(
+                                controller = volumeDialogController,
+                                visible = customVisibleState,
+                                onLeft = customOnLeftState,
+                                onUserInteraction = { visibilityInteractor.resetDismissTimeout() },
+                                onOpenSettingsAndDismiss = {
+                                    visibilityInteractor.dismissDialog(
+                                        Events.DISMISS_REASON_SETTINGS_CLICKED
+                                    )
+                                },
+                                onDismissRequest = {
+                                    visibilityInteractor.dismissDialog(
+                                        Events.DISMISS_REASON_TOUCH_OUTSIDE
+                                    )
+                                },
+                                onTouchableBoundsChanged = { rect ->
+                                    if (customTouchableRect != rect) {
+                                        customTouchableRect = rect
+                                        window?.decorView?.requestLayout()
+                                    }
+                                },
+                                modifier = androidx.compose.ui.Modifier,
+                            )
+                        }
+                    }
+                }
+            setContentView(composeView)
+            composeView.repeatWhenAttached {
+                visibilityInteractor.dialogVisibility.collectLatest { model ->
+                    when (model) {
+                        is VolumeDialogVisibilityModel.Visible -> {
+                            customVisibleState = true
+                        }
+                        is VolumeDialogVisibilityModel.Dismissed -> {
+                            customVisibleState = false
+                            delay(180L)
+                            if (isShowing) {
+                                dismiss()
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+            return
+        }
         if (isVolumeDialogVertical) {
             setContentView(R.layout.volume_dialog)
         } else {
@@ -156,10 +267,20 @@ constructor(
             0, UserHandle.USER_CURRENT
         ) != 0
         applyLayoutAndGravity()
+        if (customRendererProvider != null) {
+            window?.decorView?.viewTreeObserver?.addOnComputeInternalInsetsListener(
+                customInternalInsetsListener
+            )
+        }
     }
 
     override fun onStop() {
         super.onStop()
+        if (customRendererProvider != null) {
+            window?.decorView?.viewTreeObserver?.removeOnComputeInternalInsetsListener(
+                customInternalInsetsListener
+            )
+        }
         context.contentResolver.unregisterContentObserver(volumePanelOnLeftObserver)
     }
 

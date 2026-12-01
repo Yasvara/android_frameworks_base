@@ -17,18 +17,26 @@
 package com.android.systemui.globalactions;
 
 import android.content.Context;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
 import android.text.Layout;
 import android.text.TextUtils;
 import android.util.AttributeSet;
+import android.view.View;
+import android.view.ViewRootImpl;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.android.internal.R;
+import com.android.internal.graphics.drawable.BackgroundBlurDrawable;
+import com.android.systemui.yasvara.theme.YasKacaState;
 
 /**
  * Layout for GlobalActions items.
  */
 public class GlobalActionsItem extends LinearLayout {
+    private BackgroundBlurDrawable mGlassBlurDrawable;
+
     public GlobalActionsItem(Context context) {
         super(context);
     }
@@ -39,6 +47,47 @@ public class GlobalActionsItem extends LinearLayout {
 
     public GlobalActionsItem(Context context, AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (!YasKacaState.isGlassSurface || YasKacaState.blurDisabled) {
+            return;
+        }
+        final View icon = findViewById(R.id.icon);
+        final ViewRootImpl viewRoot = getViewRootImpl();
+        if (icon == null || viewRoot == null) {
+            return;
+        }
+        final Drawable existingBg = icon.getBackground();
+        if (existingBg == null || existingBg instanceof LayerDrawable) {
+            return;
+        }
+        final int blurRadius = getResources().getDimensionPixelSize(
+                com.android.systemui.res.R.dimen.global_actions_blur_radius);
+        final float cornerRadius = getResources().getDimensionPixelSize(
+                com.android.systemui.res.R.dimen.global_actions_button_size) * 0.5f;
+
+        final BackgroundBlurDrawable blurDrawable = viewRoot.createBackgroundBlurDrawable();
+        blurDrawable.setBlurRadius(blurRadius);
+        blurDrawable.setCornerRadius(cornerRadius);
+        blurDrawable.setVisible(true, false);
+        mGlassBlurDrawable = blurDrawable;
+
+        final Drawable translucentTint = existingBg.mutate();
+        translucentTint.setAlpha(42);
+        icon.setBackground(new LayerDrawable(new Drawable[] {blurDrawable, translucentTint}));
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (mGlassBlurDrawable != null) {
+            mGlassBlurDrawable.setVisible(false, false);
+            mGlassBlurDrawable.setBlurRadius(0);
+            mGlassBlurDrawable = null;
+        }
+        super.onDetachedFromWindow();
     }
 
     private TextView getTextView() {

@@ -35,6 +35,7 @@ import com.android.systemui.qs.panels.ui.viewmodel.BounceableTileViewModel
 import com.android.systemui.qs.panels.ui.viewmodel.QuickQuickSettingsViewModel
 import com.android.systemui.qs.shared.ui.QuickSettings.Elements.toElementKey
 import com.android.systemui.res.R
+import com.android.systemui.yasvara.qs.LocalYasGlassRevealAlpha
 
 @Composable
 fun ContentScope.QuickQuickSettings(
@@ -54,6 +55,7 @@ fun ContentScope.QuickQuickSettings(
         val bounceables =
             remember(sizedTiles) { List(sizedTiles.size) { BounceableTileViewModel() } }
         val spans by remember(sizedTiles) { derivedStateOf { sizedTiles.fastMap { it.width } } }
+        val qqsRevealAlpha = LocalYasGlassRevealAlpha.current
         VerticalSpannedGrid(
             columns = columns,
             columnSpacing = dimensionResource(R.dimen.qs_tile_margin_horizontal),
@@ -82,6 +84,7 @@ fun ContentScope.QuickQuickSettings(
                     // There should be no QuickQuickSettings when the details view is enabled.
                     detailsViewModel = null,
                     isVisible = listening,
+                    glassAlpha = qqsRevealAlpha,
                 )
             }
         }

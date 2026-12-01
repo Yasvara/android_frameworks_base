@@ -36,6 +36,7 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.annotation.Nullable;
 import android.app.ActivityManager;
+import android.app.AlarmManager;
 import android.app.Dialog;
 import android.app.IActivityManager;
 import android.app.UiModeManager;
@@ -83,6 +84,7 @@ import android.telecom.TelecomManager;
 import android.telephony.ServiceState;
 import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyManager;
+import android.text.format.DateFormat;
 import android.util.Log;
 import android.util.ArraySet;
 import android.view.ContextThemeWrapper;
@@ -148,6 +150,10 @@ import com.android.systemui.display.shared.model.DisplayWindowProperties;
 import com.android.systemui.globalactions.domain.interactor.GlobalActionsInteractor;
 import com.android.systemui.globalactions.shared.model.GlobalActionType;
 import com.android.systemui.globalactions.shared.model.GlobalActionsEvent;
+import com.android.systemui.yasvara.powermenu.YasPowerMenuCallbacks;
+import com.android.systemui.yasvara.powermenu.YasPowerMenuHost;
+import com.android.systemui.yasvara.theme.YasKacaState;
+import com.android.systemui.yasvara.theme.YasPowerMenuConfig;
 import com.android.systemui.plugins.ActivityStarter;
 import com.android.systemui.deviceentry.domain.interactor.DeviceEntryInteractor;
 import com.android.systemui.plugins.GlobalActions.GlobalActionsManager;
@@ -666,7 +672,16 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
         WindowManager.LayoutParams attrs = dialog.getWindow().getAttributes();
         attrs.setTitle("GlobalActionsDialogLite");
         attrs.layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        if (isVolumeAndPowerBlurEnabled() && mTranslucentPowerMenu) {
+        final boolean customPowerMenu =
+                YasPowerMenuHost.isCustomStyle(YasKacaState.powerMenuConfig.getStyle());
+        if (customPowerMenu) {
+            attrs.dimAmount = 0f;
+            if (!YasKacaState.blurDisabled) {
+                attrs.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
+                attrs.setBlurBehindRadius(mContext.getResources().getDimensionPixelSize(
+                        com.android.systemui.res.R.dimen.global_actions_blur_radius));
+            }
+        } else if (isVolumeAndPowerBlurEnabled() && mTranslucentPowerMenu) {
             attrs.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
             attrs.setBlurBehindRadius(mContext.getResources().getDimensionPixelSize(
                     com.android.systemui.res.R.dimen.global_actions_blur_radius));
@@ -970,12 +985,84 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
                 this::onRefresh,
                 () -> rescheduleBurnInTimeout(mGlobalActionDialogTimeout)
         );
+        final YasPowerMenuConfig pmCfg = YasKacaState.powerMenuConfig;
+        if (YasPowerMenuHost.isCustomStyle(pmCfg.getStyle())) {
+            mDelegate.setYasPowerMenu(pmCfg.getStyle(), buildYasPowerMenuCallbacks(pmCfg));
+        }
         SystemUIDialog dialog = mDelegate.createDialog();
 
         dialog.setOnDismissListener(this);
         dialog.setOnShowListener(this);
 
         return dialog;
+    }
+
+    @NonNull
+    private YasPowerMenuCallbacks buildYasPowerMenuCallbacks(@NonNull YasPowerMenuConfig pmCfg) {
+        final boolean advReboot = pmCfg.getShowAdvancedReboot() && shouldShowRestartSubmenu();
+        final boolean showEmergency = pmCfg.getShowEmergency() && shouldDisplayEmergency();
+        final boolean showLockdown = shouldDisplayLockdown(mUserTracker.getUserInfo());
+
+        String nextAlarmLabel = null;
+        try {
+            final AlarmManager am = mContext.getSystemService(AlarmManager.class);
+            final AlarmManager.AlarmClockInfo alarm = am != null ? am.getNextAlarmClock() : null;
+            if (alarm != null && alarm.getTriggerTime() > 0L) {
+                final String pattern = DateFormat.is24HourFormat(mContext) ? "EEE HH:mm" : "EEE h:mm a";
+                nextAlarmLabel = "Next alarm: " + DateFormat.format(pattern, alarm.getTriggerTime());
+            }
+        } catch (RuntimeException ignored) {
+        }
+
+        return new YasPowerMenuCallbacks(
+                () -> {
+                    if (!ActivityManager.isUserAMonkey()) {
+                        mUiEventLogger.log(GlobalActionsEvent.GA_SHUTDOWN_PRESS);
+                        mWindowManagerFuncs.shutdown();
+                    }
+                    return kotlin.Unit.INSTANCE;
+                },
+                () -> {
+                    if (!ActivityManager.isUserAMonkey()) {
+                        mUiEventLogger.log(GlobalActionsEvent.GA_REBOOT_PRESS);
+                        mWindowManagerFuncs.reboot(false, null);
+                    }
+                    return kotlin.Unit.INSTANCE;
+                },
+                advReboot ? () -> {
+                    if (!ActivityManager.isUserAMonkey()) {
+                        mWindowManagerFuncs.reboot(false, PowerManager.REBOOT_RECOVERY);
+                    }
+                    return kotlin.Unit.INSTANCE;
+                } : null,
+                advReboot ? () -> {
+                    if (!ActivityManager.isUserAMonkey()) {
+                        mWindowManagerFuncs.reboot(false, PowerManager.REBOOT_BOOTLOADER);
+                    }
+                    return kotlin.Unit.INSTANCE;
+                } : null,
+                advReboot ? () -> {
+                    if (!ActivityManager.isUserAMonkey()) {
+                        mWindowManagerFuncs.reboot(false, PowerManager.REBOOT_FASTBOOT);
+                    }
+                    return kotlin.Unit.INSTANCE;
+                } : null,
+                showEmergency ? () -> {
+                    new EmergencyDialerAction().onPress();
+                    return kotlin.Unit.INSTANCE;
+                } : null,
+                showLockdown ? () -> {
+                    new LockDownAction().onPress();
+                    return kotlin.Unit.INSTANCE;
+                } : null,
+                () -> {
+                    if (mDelegate != null) {
+                        mDelegate.dismiss();
+                    }
+                    return kotlin.Unit.INSTANCE;
+                },
+                nextAlarmLabel
+        );
     }
 
     void rescheduleBurnInTimeout(int timeout) {
@@ -2915,6 +3002,12 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
         SystemUIDialog mCurrentDialog;
         private GlobalActionsLayoutLite mGlobalActionsLayout;
         @Nullable
+        private String mYasPowerMenuStyle;
+        @Nullable
+        private YasPowerMenuCallbacks mYasPowerMenuCallbacks;
+        @Nullable
+        private View mYasPowerMenuView;
+        @Nullable
         private ScrimDrawable mBackgroundDrawable;
         @Nullable
         private Dialog mPowerOptionsDialog;
@@ -3027,13 +3120,20 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
             mDeviceEntryInteractor = deviceEntryInteractor;
             mOnBackInvokedCallback = () -> {
                 logOnBackInvocation();
-                if (mAdapter.isShowingRestartOptions()) {
+                if (mGlobalActionsLayout != null && mAdapter.isShowingRestartOptions()) {
                     mAdapter.setShowingRestartOptions(false);
                     mGlobalActionsLayout.updateList();
                 } else {
                     dismiss();
                 }
             };
+        }
+
+        void setYasPowerMenu(
+                @NonNull String style,
+                @NonNull YasPowerMenuCallbacks callbacks) {
+            mYasPowerMenuStyle = style;
+            mYasPowerMenuCallbacks = callbacks;
         }
 
         @NonNull
@@ -3114,6 +3214,7 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
         }
 
         public void showRestartOptionsMenu() {
+            if (mGlobalActionsLayout == null) return;
             mAdapter.setShowingRestartOptions(true);
             mGlobalActionsLayout.updateList();
         }
@@ -3129,6 +3230,20 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
         }
 
         private void initializeLayout(@NonNull SystemUIDialog dialog) {
+            if (mYasPowerMenuStyle != null && mYasPowerMenuCallbacks != null) {
+                mYasPowerMenuView = YasPowerMenuHost.createRootView(
+                        dialog.getContext(), mYasPowerMenuStyle, mYasPowerMenuCallbacks);
+                dialog.setContentView(mYasPowerMenuView);
+                fixNavBarClipping(dialog);
+                if (mBackgroundDrawable == null) {
+                    mBackgroundDrawable = new ScrimDrawable();
+                }
+                int user = mSelectedUserInteractor.getSelectedUserId();
+                if (mKeyguardShowing && mKeyguardUpdateMonitor.getUserHasTrust(user)) {
+                    mLockPatternUtils.requireCredentialEntry(user);
+                }
+                return;
+            }
             dialog.setContentView(com.android.systemui.res.R.layout.global_actions_grid_lite);
             fixNavBarClipping(dialog);
 
@@ -3230,7 +3345,9 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
 
         @Override
         public void onStart(@NonNull SystemUIDialog dialog) {
-            mGlobalActionsLayout.updateList();
+            if (mGlobalActionsLayout != null) {
+                mGlobalActionsLayout.updateList();
+            }
             mLightBarController.setGlobalActionsVisible(true);
 
             mColorExtractor.addOnColorsChangedListener(this);
@@ -3251,8 +3368,10 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
          * @param initialValue The initial unlock status of the device.
          */
         private void dismissWhenUnlockStatusChanges(boolean initialValue) {
+            final View host = mYasPowerMenuView != null ? mYasPowerMenuView : mGlobalActionsLayout;
+            if (host == null) return;
             collectFlow(
-                    mGlobalActionsLayout,
+                    host,
                     mDeviceEntryInteractor.isUnlocked(),
                     newValue -> {
                         if (newValue != initialValue) {
@@ -3299,6 +3418,11 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
 
         public void show(@Nullable Expandable expandable) {
             if (mCurrentDialog == null) {
+                return;
+            }
+            if (mYasPowerMenuStyle != null) {
+                mCurrentDialog.show();
+                mTopUiController.setRequestTopUi(true, TAG);
                 return;
             }
             DialogTransitionAnimator.Controller controller =
@@ -3500,7 +3624,9 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
             dismissUsers();
 
             // Update the list as the max number of items per row has probably changed.
-            mGlobalActionsLayout.updateList();
+            if (mGlobalActionsLayout != null) {
+                mGlobalActionsLayout.updateList();
+            }
         }
 
         private void onRotate(int from, int to) {
