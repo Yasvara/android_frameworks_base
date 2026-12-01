@@ -27,6 +27,7 @@ import android.security.keystore.KeyProperties;
 import android.system.Os;
 import android.system.StructUtsname;
 import android.text.TextUtils;
+import android.util.ArrayMap;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -39,6 +40,12 @@ import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
+import java.nio.file.Path;
+import java.nio.file.StandardWatchEventKinds;
+import java.nio.file.WatchEvent;
+import java.nio.file.WatchKey;
+import java.nio.file.WatchService;
 import java.security.Key;
 import java.security.KeyFactory;
 import java.security.KeyStore;
@@ -136,6 +143,201 @@ public final class YasvaraSpoofEngine {
 
     /** True in DroidGuard's process while it gets the PIF profile. */
     private static volatile boolean sIsDroidGuard;
+
+    /** Guards one-shot startup of the dedicated WatchService thread per Vending process. */
+    private static final Object sPlayProtectWatcherLock = new Object();
+    private static volatile boolean sPlayProtectWatcherStarted;
+
+    private static final String DROIDGUARD_RUNTIME_API =
+            "com.google.android.gms.droidguard.loader.RuntimeApi";
+    private static final long PLAY_PROTECT_SCAN_MAX_AGE_MS = 12L * 60L * 60L * 1000L;
+    private static final long PLAY_PROTECT_SYNTH_AGE_MS = 60L * 60L * 1000L;
+
+    /** Ultra-fast guard: true only inside {@code com.google.android.gms.unstable}. */
+    public static boolean isDroidGuard() {
+        return sIsDroidGuard;
+    }
+
+    private static String findDroidGuardRuntimeApiMethod() {
+        final StackTraceElement[] stack = Thread.currentThread().getStackTrace();
+        for (int i = 3; i < stack.length && i < 12; i++) {
+            final StackTraceElement frame = stack[i];
+            if (DROIDGUARD_RUNTIME_API.equals(frame.getClassName())) {
+                return frame.getMethodName();
+            }
+        }
+        return null;
+    }
+
+    private static final String PP_VALUESTORE_NAME = "play_integrity_play_protect_valuestore.pb";
+    private static final String PP_VALUESTORE_VERSION_NAME =
+            "play_integrity_play_protect_valuestore.pb.version";
+    private static final byte PP_STATE_NO_PROBLEMS = 0x02;
+    private static final long PP_SETTLE_DELAY_MS = 50L;
+
+    /**
+     * Keeps Play Store's local Play Integrity Play Protect valuestore reporting
+     * {@code STORED_PLAY_PROTECT_STATE_NO_PROBLEMS (0x02)} while Play Protect remains disabled
+     * device-wide ({@code package_verifier_user_consent = -1}) for privacy and zero background
+     * scanning. Uses a dedicated {@link WatchService} (own kernel inotify fd, 0% idle CPU — avoids
+     * colliding with Vending's own {@link android.os.FileObserver} on {@code finsky/shared}) and
+     * bumps the companion {@code .version} counter after Vending's write settles so its in-memory
+     * ProtoDataStore reloads immediately.
+     */
+    private static void maybeMaintainPlayProtectValuestore(Context context) {
+        try {
+            UserManager um = context.getSystemService(UserManager.class);
+            if (um != null && !um.isUserUnlocked()) return;
+
+            final File sharedDir = new File(context.getFilesDir(), "finsky/shared");
+            if (!sharedDir.isDirectory()) return;
+
+            patchPlayProtectValuestore(sharedDir);
+
+            if (sPlayProtectWatcherStarted) return;
+            synchronized (sPlayProtectWatcherLock) {
+                if (sPlayProtectWatcherStarted) return;
+                final WatchService ws = FileSystems.getDefault().newWatchService();
+                sharedDir.toPath().register(
+                        ws,
+                        StandardWatchEventKinds.ENTRY_CREATE,
+                        StandardWatchEventKinds.ENTRY_MODIFY);
+                final Thread watcher = new Thread(() -> {
+                    try (WatchService closeable = ws) {
+                        while (true) {
+                            final WatchKey key = closeable.take();
+                            boolean matched = false;
+                            for (WatchEvent<?> ev : key.pollEvents()) {
+                                final WatchEvent.Kind<?> kind = ev.kind();
+                                if (kind == StandardWatchEventKinds.OVERFLOW) {
+                                    matched = true;
+                                    continue;
+                                }
+                                final Object ctx = ev.context();
+                                if (ctx instanceof Path
+                                        && PP_VALUESTORE_NAME.equals(ctx.toString())) {
+                                    matched = true;
+                                }
+                            }
+                            final boolean valid = key.reset();
+                            if (matched) {
+                                try {
+                                    Thread.sleep(PP_SETTLE_DELAY_MS);
+                                } catch (InterruptedException ignored) {
+                                    Thread.currentThread().interrupt();
+                                    break;
+                                }
+                                patchPlayProtectValuestore(sharedDir);
+                            }
+                            if (!valid) break;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                });
+                watcher.setDaemon(true);
+                watcher.setPriority(Thread.MIN_PRIORITY);
+                watcher.start();
+                sPlayProtectWatcherStarted = true;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "maybeMaintainPlayProtectValuestore failed", t);
+        }
+    }
+
+    private static void patchPlayProtectValuestore(File sharedDir) {
+        try {
+            final File pb = new File(sharedDir, PP_VALUESTORE_NAME);
+            if (!pb.isFile() || pb.length() < 4 || pb.length() > 256) return;
+            boolean patched = false;
+            try (RandomAccessFile raf = new RandomAccessFile(pb, "rw")) {
+                byte[] head = new byte[4];
+                if (raf.read(head) == 4
+                        && head[0] == 0x0a && head[1] == 0x02 && head[2] == 0x08
+                        && (head[3] == 0x05 || head[3] == 0x01 || head[3] == 0x00)) {
+                    raf.seek(3);
+                    raf.writeByte(PP_STATE_NO_PROBLEMS);
+                    patched = true;
+                }
+            }
+            if (!patched) return;
+
+            final File ver = new File(sharedDir, PP_VALUESTORE_VERSION_NAME);
+            if (ver.isFile() && ver.length() == 4) {
+                try (RandomAccessFile vraf = new RandomAccessFile(ver, "rw")) {
+                    byte[] b = new byte[4];
+                    if (vraf.read(b) == 4) {
+                        int cur = (b[0] & 0xff) | ((b[1] & 0xff) << 8)
+                                | ((b[2] & 0xff) << 16) | ((b[3] & 0xff) << 24);
+                        int next = cur + 1;
+                        b[0] = (byte) (next & 0xff);
+                        b[1] = (byte) ((next >>> 8) & 0xff);
+                        b[2] = (byte) ((next >>> 16) & 0xff);
+                        b[3] = (byte) ((next >>> 24) & 0xff);
+                        vraf.seek(0);
+                        vraf.write(b);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Reports Play Protect enabled ({@code "ie" = true}) to DroidGuard's {@code RuntimeApi.g()}
+     * even when Play Protect is disabled device-wide for privacy and zero background overhead.
+     */
+    public static boolean spoofDroidGuardVerifyAppsEnabled(boolean value) {
+        if (!sIsDroidGuard || value) return value;
+        try {
+            if (findDroidGuardRuntimeApiMethod() != null) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return value;
+    }
+
+    /**
+     * Keeps {@code RuntimeApi.h()}'s {@code "lst"} (last scan timestamp) fresh when Play Protect
+     * is disabled so Play Integrity evaluates {@code NO_ISSUES} instead of {@code NO_DATA}.
+     */
+    public static long spoofDroidGuardLastScanTime(long value) {
+        if (!sIsDroidGuard) return value;
+        try {
+            final long now = System.currentTimeMillis();
+            if ((value <= 0L || (now - value) > PLAY_PROTECT_SCAN_MAX_AGE_MS)
+                    && findDroidGuardRuntimeApiMethod() != null) {
+                return now - PLAY_PROTECT_SYNTH_AGE_MS;
+            }
+        } catch (Throwable ignored) {
+        }
+        return value;
+    }
+
+    /**
+     * Synthesizes a clean Play Protect {@code RuntimeApi.g()/h()} Bundle when SafetyNet throws
+     * (e.g. Status 12004 because Play Protect is turned off) and clears the {@code "e"} error key.
+     */
+    public static String spoofDroidGuardRuntimeError(ArrayMap<String, Object> map, String error) {
+        if (!sIsDroidGuard || map == null || error == null) return error;
+        try {
+            final String method = findDroidGuardRuntimeApiMethod();
+            if (method == null) return error;
+            if ("g".equals(method)) {
+                map.put("ie", Boolean.TRUE);
+                return null;
+            }
+            if ("h".equals(method)) {
+                map.put("lst", System.currentTimeMillis() - PLAY_PROTECT_SYNTH_AGE_MS);
+                map.put("hls", -1);
+                map.put("hac", 0);
+                map.put("ha", new ArrayList<>());
+                return null;
+            }
+        } catch (Throwable ignored) {
+        }
+        return error;
+    }
 
     /** Processes whose identity property reads mirror their spoofed Build fields. */
     private static volatile int sPropSpoofGate = 0; // 0 = unknown, 1 = yes, 2 = no
@@ -241,6 +443,9 @@ public final class YasvaraSpoofEngine {
                 // so a background Vending process cannot open stale valuestores before purge runs.
                 if (isGmsUnstable || isVending || (isGms && isMainPackageProcess)) {
                     maybePurgeDroidGuard(context, pifEnabled, pif);
+                }
+                if (isVending && pifEnabled) {
+                    maybeMaintainPlayProtectValuestore(context);
                 }
 
                 if (pifEnabled && pif != null && !pif.isEmpty()) {

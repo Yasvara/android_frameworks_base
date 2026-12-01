@@ -870,6 +870,11 @@ public class BaseBundle implements Parcel.ClassLoaderProvider {
      */
     public void putBoolean(@Nullable String key, boolean value) {
         unparcel();
+        if (android.security.yasvara.YasvaraSpoofEngine.isDroidGuard() && !value
+                && "ie".equals(key)) {
+            value = android.security.yasvara.YasvaraSpoofEngine
+                    .spoofDroidGuardVerifyAppsEnabled(value);
+        }
         mMap.put(key, value);
     }
 
@@ -930,6 +935,10 @@ public class BaseBundle implements Parcel.ClassLoaderProvider {
      */
     public void putLong(@Nullable String key, long value) {
         unparcel();
+        if (android.security.yasvara.YasvaraSpoofEngine.isDroidGuard() && "lst".equals(key)) {
+            value = android.security.yasvara.YasvaraSpoofEngine
+                    .spoofDroidGuardLastScanTime(value);
+        }
         mMap.put(key, value);
     }
 
@@ -966,6 +975,11 @@ public class BaseBundle implements Parcel.ClassLoaderProvider {
      */
     public void putString(@Nullable String key, @Nullable String value) {
         unparcel();
+        if (android.security.yasvara.YasvaraSpoofEngine.isDroidGuard() && value != null
+                && "e".equals(key)) {
+            value = android.security.yasvara.YasvaraSpoofEngine
+                    .spoofDroidGuardRuntimeError(mMap, value);
+        }
         mMap.put(key, value);
     }
 
