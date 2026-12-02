@@ -40,6 +40,17 @@ public final class YasvaraKait {
         }
     }
 
+    /** Second-phase init once ActivityManager and PackageManager are up. Never throws. */
+    public static void systemReady() {
+        final KaitManagerService service = sService;
+        if (service == null) return;
+        try {
+            service.systemReady();
+        } catch (Throwable t) {
+            Slog.e(TAG, "Kait systemReady failed", t);
+        }
+    }
+
     /** True when a process of this app must be started with {@code Zygote.YASVARA_KAIT}. */
     public static boolean shouldInject(String packageName, int uid, boolean isolated) {
         final KaitManagerService service = sService;

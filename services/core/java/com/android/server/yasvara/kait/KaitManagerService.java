@@ -100,14 +100,24 @@ final class KaitManagerService extends IYasvaraKait.Stub {
     private final Object mCrashLock = new Object();
     private final ArrayMap<String, ArrayDeque<Long>> mRapidDeaths = new ArrayMap<>();
     private final ArraySet<String> mCrashBypassed = new ArraySet<>();
+    private volatile int mCrashBypassedCount;
 
     KaitManagerService(Context context) {
         mContext = context;
         syncHideSwitch();
-        registerLifecycleReceivers();
     }
 
-    private void registerLifecycleReceivers() {
+    /** Needs ActivityManager and PackageManager, so it runs at systemReady, not in start(). */
+    void systemReady() {
+        try {
+            registerPackageReceiver();
+        } catch (Throwable t) {
+            Slog.w(TAG, "package receiver registration failed", t);
+        }
+        mHandler.post(this::pruneUninstalledModules);
+    }
+
+    private void registerPackageReceiver() {
         final IntentFilter pkgFilter = new IntentFilter();
         pkgFilter.addAction(Intent.ACTION_PACKAGE_REMOVED);
         pkgFilter.addAction(Intent.ACTION_PACKAGE_FULLY_REMOVED);
@@ -135,17 +145,6 @@ final class KaitManagerService extends IYasvaraKait.Stub {
                 }
             }
         }, UserHandle.ALL, pkgFilter, null, mHandler);
-
-        mContext.registerReceiverAsUser(new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context context, Intent intent) {
-                try {
-                    mContext.unregisterReceiver(this);
-                } catch (IllegalArgumentException ignored) {
-                }
-                pruneUninstalledModules();
-            }
-        }, UserHandle.SYSTEM, new IntentFilter(Intent.ACTION_LOCKED_BOOT_COMPLETED), null, mHandler);
     }
 
     private boolean isInstalledInAnyUser(String pkg) {
@@ -164,6 +163,7 @@ final class KaitManagerService extends IYasvaraKait.Stub {
     }
 
     private void onPackageReplaced(String pkg, int userId) {
+        if (!mConfig.knownModules().contains(pkg)) return;
         mLoader.pruneMissing();
         final ApplicationInfo info = moduleInfo(pkg, userId);
         if (info != null && info.sourceDir != null) {
@@ -261,6 +261,7 @@ final class KaitManagerService extends IYasvaraKait.Stub {
     }
 
     boolean isCrashBypassed(String packageName, int userId) {
+        if (mCrashBypassedCount == 0) return false;
         synchronized (mCrashLock) {
             return mCrashBypassed.contains(userPkgKey(userId, packageName));
         }
@@ -284,6 +285,7 @@ final class KaitManagerService extends IYasvaraKait.Stub {
             }
             q.addLast(now);
             if (q.size() >= CRASH_TRIP_COUNT && mCrashBypassed.add(key)) {
+                mCrashBypassedCount = mCrashBypassed.size();
                 Slog.w(TAG, "Crash circuit breaker tripped for " + service.mPackageName
                         + " (user " + userId + ") after " + q.size()
                         + " rapid exits; bypassing Kait until cleared.");
@@ -296,21 +298,21 @@ final class KaitManagerService extends IYasvaraKait.Stub {
         synchronized (mCrashLock) {
             mRapidDeaths.remove(key);
             mCrashBypassed.remove(key);
+            mCrashBypassedCount = mCrashBypassed.size();
         }
     }
 
     boolean shouldInject(String packageName, int uid, boolean isolated) {
-        if (isolated || packageName == null) return false;
-        if (isHardDenylisted(packageName)) return false;
+        final KaitConfig.InjectSnapshot snap = mConfig.snapshot();
+        if (snap.empty || isolated || packageName == null) return false;
         final int appId = UserHandle.getAppId(uid);
         if (appId < Process.FIRST_APPLICATION_UID || appId > Process.LAST_APPLICATION_UID) {
             return false;
         }
         final int userId = UserHandle.getUserId(uid);
-        if (isCrashBypassed(packageName, userId)) return false;
         // Self-injection for enabled modules (libxposed UI service + legacy isXposedEnabled).
-        if (mConfig.isEnabled(packageName)) return true;
-        return mConfig.isScoped(packageName, userId);
+        if (!snap.injects(packageName, userId)) return false;
+        return !isHardDenylisted(packageName) && !isCrashBypassed(packageName, userId);
     }
 
     boolean onRendezvous(int uid, int pid, String packageName, String processName,

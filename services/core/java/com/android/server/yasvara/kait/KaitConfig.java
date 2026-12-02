@@ -8,6 +8,7 @@ import android.util.ArrayMap;
 import android.util.ArraySet;
 import android.util.AtomicFile;
 import android.util.Slog;
+import android.util.SparseArray;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -44,6 +45,31 @@ final class KaitConfig {
     private final File mLegacyFile;
     private final ArrayMap<String, Module> mModules = new ArrayMap<>();
 
+    /** Immutable view read lock-free on every process start. */
+    static final class InjectSnapshot {
+        static final InjectSnapshot EMPTY =
+                new InjectSnapshot(new ArraySet<>(), new SparseArray<>());
+
+        final ArraySet<String> enabled;
+        final SparseArray<ArraySet<String>> scopedByUser;
+        final boolean empty;
+
+        InjectSnapshot(ArraySet<String> enabled, SparseArray<ArraySet<String>> scopedByUser) {
+            this.enabled = enabled;
+            this.scopedByUser = scopedByUser;
+            this.empty = enabled.isEmpty();
+        }
+
+        boolean injects(String pkg, int userId) {
+            if (empty) return false;
+            if (enabled.contains(pkg)) return true;
+            final ArraySet<String> pkgs = scopedByUser.get(userId);
+            return pkgs != null && pkgs.contains(pkg);
+        }
+    }
+
+    private volatile InjectSnapshot mSnapshot = InjectSnapshot.EMPTY;
+
     KaitConfig() {
         this(new File(DIR, "config.json"), LEGACY_CONFIG);
     }
@@ -78,31 +104,21 @@ final class KaitConfig {
         return out;
     }
 
+    InjectSnapshot snapshot() {
+        return mSnapshot;
+    }
+
     boolean isScoped(String pkg, int userId) {
-        final String k = key(userId, pkg);
-        synchronized (mLock) {
-            for (int i = 0; i < mModules.size(); i++) {
-                Module m = mModules.valueAt(i);
-                if (m.enabled && m.scope.contains(k)) return true;
-            }
-        }
-        return false;
+        final ArraySet<String> pkgs = mSnapshot.scopedByUser.get(userId);
+        return pkgs != null && pkgs.contains(pkg);
     }
 
     boolean isEnabled(String module) {
-        synchronized (mLock) {
-            Module m = mModules.get(module);
-            return m != null && m.enabled;
-        }
+        return mSnapshot.enabled.contains(module);
     }
 
     boolean anyEnabled() {
-        synchronized (mLock) {
-            for (int i = 0; i < mModules.size(); i++) {
-                if (mModules.valueAt(i).enabled) return true;
-            }
-        }
-        return false;
+        return !mSnapshot.empty;
     }
 
     void setEnabled(String module, boolean enabled) {
@@ -176,6 +192,7 @@ final class KaitConfig {
     private void load() {
         synchronized (mLock) {
             if (readIntoMemory(mFile)) {
+                publishLocked();
                 return;
             }
             // One-time transparent migration from legacy yasvara_xposed config.
@@ -185,7 +202,36 @@ final class KaitConfig {
                     save();
                 }
             }
+            publishLocked();
         }
+    }
+
+    private void publishLocked() {
+        final ArraySet<String> enabled = new ArraySet<>();
+        final SparseArray<ArraySet<String>> scoped = new SparseArray<>();
+        for (int i = 0; i < mModules.size(); i++) {
+            final Module m = mModules.valueAt(i);
+            if (!m.enabled) continue;
+            enabled.add(mModules.keyAt(i));
+            for (int j = 0; j < m.scope.size(); j++) {
+                final String k = m.scope.valueAt(j);
+                final int sep = k.indexOf(':');
+                if (sep <= 0) continue;
+                final int userId;
+                try {
+                    userId = Integer.parseInt(k, 0, sep, 10);
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                ArraySet<String> pkgs = scoped.get(userId);
+                if (pkgs == null) {
+                    pkgs = new ArraySet<>();
+                    scoped.put(userId, pkgs);
+                }
+                pkgs.add(k.substring(sep + 1));
+            }
+        }
+        mSnapshot = enabled.isEmpty() ? InjectSnapshot.EMPTY : new InjectSnapshot(enabled, scoped);
     }
 
     private boolean readIntoMemory(AtomicFile source) {
@@ -215,6 +261,7 @@ final class KaitConfig {
     }
 
     private void save() {
+        publishLocked();
         FileOutputStream out = null;
         try {
             JSONObject modules = new JSONObject();

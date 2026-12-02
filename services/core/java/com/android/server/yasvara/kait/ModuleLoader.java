@@ -22,7 +22,9 @@ import java.nio.channels.Channels;
 import java.nio.channels.ReadableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -71,7 +73,14 @@ public final class ModuleLoader {
         }
     }
 
-    private static final ArrayMap<String, ProbeEntry> sProbeCache = new ArrayMap<>();
+    /** Access-ordered LRU; evicts one entry instead of flushing every probe at the cap. */
+    private static final LinkedHashMap<String, ProbeEntry> sProbeCache =
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, ProbeEntry> eldest) {
+                    return size() > MAX_PROBE_CACHE;
+                }
+            };
 
     private final ArrayMap<String, Entry> mCache = new ArrayMap<>();
 
@@ -90,11 +99,7 @@ public final class ModuleLoader {
             }
         }
         synchronized (sProbeCache) {
-            for (int i = sProbeCache.size() - 1; i >= 0; i--) {
-                if (!new File(sProbeCache.keyAt(i)).isFile()) {
-                    sProbeCache.removeAt(i);
-                }
-            }
+            sProbeCache.keySet().removeIf(path -> !new File(path).isFile());
         }
     }
 
@@ -135,9 +140,6 @@ public final class ModuleLoader {
             found = false;
         }
         synchronized (sProbeCache) {
-            if (sProbeCache.size() >= MAX_PROBE_CACHE) {
-                sProbeCache.clear();
-            }
             sProbeCache.put(apkPath, new ProbeEntry(len, mtime, found));
         }
         return found;

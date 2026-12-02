@@ -3758,6 +3758,9 @@ public final class SystemServer implements Dumpable {
             t.traceBegin("StartActivityManagerReadyPhase");
             mSystemServiceManager.startBootPhase(t, SystemService.PHASE_ACTIVITY_MANAGER_READY);
             t.traceEnd();
+            t.traceBegin("YasvaraKaitSystemReady");
+            com.android.server.yasvara.kait.YasvaraKait.systemReady();
+            t.traceEnd();
             t.traceBegin("StartObservingNativeCrashes");
             try {
                 mActivityManagerService.startObservingNativeCrashes();
