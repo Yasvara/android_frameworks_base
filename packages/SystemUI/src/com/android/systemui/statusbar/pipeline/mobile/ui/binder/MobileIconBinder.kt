@@ -53,6 +53,9 @@ import com.android.systemui.util.kotlin.pairwiseBy
 import com.android.systemui.yasvara.preview.StatusBarPreviews
 import com.android.systemui.yasvara.statusbar.StatusIconSets
 import com.android.systemui.yasvara.statusbar.YasSignalIcon
+import com.android.systemui.yasvara.statusbar.YasStatusBarPolicy
+import com.android.systemui.yasvara.statusbar.YasVolteDrawable
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -131,10 +134,9 @@ object MobileIconBinder {
                         }
                     }
 
-                    // Yasvara: the icon set, and in a preview the signal its host simulates
-                    //
+                    // Yasvara: the icon set (with per-icon signal override), and in a preview the signal its host simulates
                     val preview = StatusBarPreviews.of(view)
-                    launch { StatusIconSets.forView(view).collect(yasSignal::setIconSet) }
+                    launch { StatusIconSets.forSignalView(view).collect(yasSignal::setIconSet) }
 
                     // Set the icon for the triangle
                     launch {
@@ -190,9 +192,15 @@ object MobileIconBinder {
                             MobileContentDescriptionViewBinder.bind(it, view)
                         }
                     }
-                    // Set the network type icon
+                    // Set the network type icon (respects Yasvara hideNetworkType live toggle)
                     launch {
-                        (preview?.networkType(viewModel.networkTypeIcon) ?: viewModel.networkTypeIcon)
+                        combine(
+                                (preview?.networkType(viewModel.networkTypeIcon)
+                                    ?: viewModel.networkTypeIcon),
+                                YasStatusBarPolicy.state,
+                            ) { dataTypeId, sbPro ->
+                                if (sbPro.hideNetworkType) null else dataTypeId
+                            }
                             .distinctUntilChanged()
                             .collect { dataTypeId ->
                                 viewModel.verboseLogger?.logBinderReceivedNetworkTypeIcon(
@@ -275,22 +283,31 @@ object MobileIconBinder {
                     }
 
                     launch {
-                        viewModel.volteId.distinctUntilChanged().collect { volteId ->
-                            val prevVisibility = volteView.visibility;
-                            if (volteId != 0 &&
-                                viewModel.location != StatusBarLocation.SHADE_CARRIER_GROUP) {
-                                volteView.visibility = VISIBLE
-                                volteView.setImageResource(volteId)
-                            } else {
-                                volteView.visibility = GONE
+                        combine(viewModel.volteId.distinctUntilChanged(), YasStatusBarPolicy.state) {
+                                volteId,
+                                sbPro ->
+                                volteId to sbPro.volteStyle
                             }
-                            if (prevVisibility != volteView.visibility) {
-                                view.requestLayout()
+                            .distinctUntilChanged()
+                            .collect { (volteId, volteStyle) ->
+                                val prevVisibility = volteView.visibility
+                                if (
+                                    volteId != 0 &&
+                                        volteStyle != "hidden" &&
+                                        viewModel.location != StatusBarLocation.SHADE_CARRIER_GROUP
+                                ) {
+                                    volteView.visibility = VISIBLE
+                                    volteView.setImageDrawable(
+                                        YasVolteDrawable(view.context, volteStyle)
+                                    )
+                                } else {
+                                    volteView.visibility = GONE
+                                }
+                                if (prevVisibility != volteView.visibility) {
+                                    view.requestLayout()
+                                }
                             }
-// QTI_BEGIN: 2023-04-01: Data: SystemUI: Readapt the Volte HD icon
-                        }
                     }
-// QTI_END: 2023-04-01: Data: SystemUI: Readapt the Volte HD icon
 
                     launch { viewModel.showSignalStrengthIcon.collect { iconView.isVisible = it } }
 

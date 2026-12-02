@@ -267,6 +267,10 @@ object DeviceEntryIconViewBinder {
                                 view.getIconState(viewModel.type, viewModel.useAodVariant),
                                 /* merge */ false,
                             )
+                            view.setYasUdfpsState(
+                                isFingerprint = viewModel.type == DeviceEntryIconView.IconType.FINGERPRINT,
+                                isAod = viewModel.useAodVariant,
+                            )
                             // Invalidate, just in case the padding changes just after icon changes
                             fgIconView.invalidate()
                         }

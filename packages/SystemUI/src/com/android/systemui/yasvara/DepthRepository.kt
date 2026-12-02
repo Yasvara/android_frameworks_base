@@ -6,8 +6,10 @@
 package com.android.systemui.yasvara
 
 import android.app.WallpaperManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
@@ -27,6 +29,7 @@ import android.os.UserHandle
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import android.view.WindowManager
 import com.android.systemui.dagger.SysUISingleton
 import com.android.systemui.dagger.qualifiers.Application
 import com.android.systemui.dagger.qualifiers.Background
@@ -124,6 +127,21 @@ constructor(
         val handler = Handler(Looper.getMainLooper())
         val listener = WallpaperManager.OnColorsChangedListener { _, _ -> trySend(Unit) }
         wallpaperManager.addOnColorsChangedListener(listener, handler, UserHandle.USER_ALL)
+        val wallpaperReceiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                // Re-cropping/panning the same wallpaper may keep identical colors, so
+                // ACTION_WALLPAPER_CHANGED is essential to re-cut the depth subject!
+                trySend(Unit)
+            }
+        }
+        context.registerReceiverAsUser(
+            wallpaperReceiver,
+            UserHandle.ALL,
+            IntentFilter(Intent.ACTION_WALLPAPER_CHANGED),
+            null,
+            handler,
+            Context.RECEIVER_EXPORTED,
+        )
         val users = object : UserTracker.Callback {
             override fun onUserChanged(newUser: Int, userContext: Context) {
                 trySend(Unit)
@@ -133,6 +151,7 @@ constructor(
         trySend(Unit)
         awaitClose {
             wallpaperManager.removeOnColorsChangedListener(listener)
+            runCatching { context.unregisterReceiver(wallpaperReceiver) }
             userTracker.removeCallback(users)
         }
     }
@@ -229,9 +248,14 @@ constructor(
     }
 
     private fun cutOut(picture: Picture, matte: DepthStore.Entry, manager: WallpaperManager, which: Int): Subject? {
-        val metrics = context.resources.displayMetrics
-        val width = minOf(metrics.widthPixels, metrics.heightPixels)
-        val height = maxOf(metrics.widthPixels, metrics.heightPixels)
+        // Use exact physical display bounds (matching WindowManager's WallpaperController and
+        // defaultDisplaySizes) instead of app displayMetrics (which can exclude system bars and
+        // push WallpaperCropper into getCropForExternalDisplay/noParallax!).
+        val maxBounds = context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds
+        val rawW = maxBounds?.width()?.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels
+        val rawH = maxBounds?.height()?.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
+        val width = minOf(rawW, rawH)
+        val height = maxOf(rawW, rawH)
         val frame = frame(manager, which, picture, width, height)
         // The matte covers the whole picture, at its proportions.
         val kx = matte.width / picture.width.toFloat()

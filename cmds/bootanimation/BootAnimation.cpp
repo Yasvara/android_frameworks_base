@@ -59,6 +59,10 @@
 #include <GLES2/gl2ext.h>
 #include <EGL/eglext.h>
 
+#include <fcntl.h>
+#include <poll.h>
+#include <log/log_read.h>
+#include "yasvara_liveboot_ffi.h"
 #include "BootAnimation.h"
 #include "BootAnimationShaders.h"
 
@@ -687,6 +691,7 @@ void BootAnimation::findBootAnimationFile() {
         android::base::GetProperty("ro.product.bootanim.file", playDarkAnim ?
         PRODUCT_BOOTANIMATION_DARK_FILE : PRODUCT_BOOTANIMATION_FILE);
     static const std::vector<std::string> bootFiles = {
+        "/data/system/yasvara_theme/bootanimation.zip",
         APEX_BOOTANIMATION_FILE, productBootanimationFile,
         OEM_BOOTANIMATION_FILE, SYSTEM_BOOTANIMATION_FILE
     };
@@ -781,9 +786,31 @@ bool BootAnimation::threadLoop() {
     bool result;
     initShaders();
 
-    // We have no bootanimation file, so we use the stock android logo
-    // animation.
-    if (mZipFileName.empty()) {
+    // Yasvara LiveBoot (`1:dmesg:logcat:color:minLevel:fontScale`):
+    // Read `/metadata/yasvara_boot/liveboot` FIRST because `/metadata` is mounted during
+    // first_stage_mount (available on frame 0 before `post-fs-data` loads persist props!).
+    std::string liveBootProp = "0";
+    if (!mShuttingDown) {
+        int cfgFd = open("/metadata/yasvara_boot/liveboot", O_RDONLY | O_CLOEXEC);
+        if (cfgFd >= 0) {
+            char buf[64];
+            ssize_t n = read(cfgFd, buf, sizeof(buf) - 1);
+            close(cfgFd);
+            if (n > 0) {
+                buf[n] = '\0';
+                while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ')) {
+                    buf[--n] = '\0';
+                }
+                if (n > 0) liveBootProp.assign(buf, static_cast<size_t>(n));
+            }
+        }
+        if (liveBootProp == "0") {
+            liveBootProp = android::base::GetProperty("persist.yasvara.liveboot", "0");
+        }
+    }
+    if (!liveBootProp.empty() && liveBootProp[0] == '1') {
+        result = liveBoot(mDisplays.front(), liveBootProp);
+    } else if (mZipFileName.empty()) {
         ALOGD("No animation file");
         result = android(mDisplays.front());
     } else {
@@ -802,6 +829,239 @@ bool BootAnimation::threadLoop() {
     eglReleaseThread();
     IPCThreadState::self()->stopProcess();
     return result;
+}
+
+static int logLevelRank(char c) {
+    switch (c) {
+        case 'V': case 'v': return ANDROID_LOG_VERBOSE;
+        case 'D': case 'd': return ANDROID_LOG_DEBUG;
+        case 'I': case 'i': return ANDROID_LOG_INFO;
+        case 'W': case 'w': return ANDROID_LOG_WARN;
+        case 'E': case 'e': return ANDROID_LOG_ERROR;
+        case 'F': case 'f': return ANDROID_LOG_FATAL;
+        default: return ANDROID_LOG_VERBOSE;
+    }
+}
+
+static char prioToChar(int prio) {
+    switch (prio) {
+        case ANDROID_LOG_VERBOSE: return 'V';
+        case ANDROID_LOG_DEBUG:   return 'D';
+        case ANDROID_LOG_INFO:    return 'I';
+        case ANDROID_LOG_WARN:    return 'W';
+        case ANDROID_LOG_ERROR:   return 'E';
+        case ANDROID_LOG_FATAL:   return 'F';
+        default:                  return 'I';
+    }
+}
+
+bool BootAnimation::liveBoot(const Display& display, const std::string& propSpec) {
+    ATRACE_CALL();
+    const bool readDmesg = propSpec.size() < 3 || propSpec[2] != '0';
+    const bool readLogcat = propSpec.size() < 5 || propSpec[4] != '0';
+    const bool colorCoded = propSpec.size() < 7 || propSpec[6] != '0';
+    const int minPrio = (propSpec.size() >= 9) ? logLevelRank(propSpec[8]) : ANDROID_LOG_VERBOSE;
+    const int fontMode = (propSpec.size() >= 11 && propSpec[10] >= '0' && propSpec[10] <= '2')
+            ? (propSpec[10] - '0') : 1;
+
+    std::vector<uint8_t> stateBuf(yas_liveboot_state_size(), 0);
+    yas_liveboot_init(stateBuf.data(), stateBuf.size(), colorCoded);
+
+    // Choose crisp console resolution & integer pixel font scale (0=Compact, 1=Medium, 2=Large).
+    uint32_t texW = 640;
+    uint32_t texH = 1386;
+    uint32_t glyphScale = 1;
+    if (fontMode == 0) {
+        texW = std::max<uint32_t>(480, std::min<uint32_t>(760, display.width * 3 / 5));
+        texH = std::max<uint32_t>(960, std::min<uint32_t>(1640, display.height * 3 / 5));
+        glyphScale = 1;
+    } else if (fontMode == 2) {
+        texW = std::max<uint32_t>(480, std::min<uint32_t>(720, display.width / 2));
+        texH = std::max<uint32_t>(960, std::min<uint32_t>(1440, display.height / 2));
+        glyphScale = 2;
+    } else {
+        texW = std::max<uint32_t>(440, std::min<uint32_t>(560, display.width * 7 / 16));
+        texH = std::max<uint32_t>(900, std::min<uint32_t>(1220, display.height * 7 / 16));
+        glyphScale = 1;
+    }
+    std::vector<uint8_t> rgba(static_cast<size_t>(texW) * texH * 4, 0);
+
+    GLuint texName = 0;
+    glGenTextures(1, &texName);
+    glBindTexture(GL_TEXTURE_2D, texName);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texW, texH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+
+    // Open `/dev/kmsg` starting at sequence 0 so kernel logs stream from t = 0.000s!
+    int kmsgFd = readDmesg ? open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1;
+    if (kmsgFd >= 0) {
+        lseek(kmsgFd, 0, SEEK_SET);
+    }
+
+    struct logger_list* logList = nullptr;
+    auto tryOpenLogcat = [&]() {
+        if (!readLogcat || logList != nullptr) return;
+        struct logger_list* list = android_logger_list_alloc(ANDROID_LOG_NONBLOCK, 0, 0);
+        if (list == nullptr) return;
+        bool any = false;
+        if (android_logger_open(list, LOG_ID_MAIN) != nullptr) any = true;
+        if (android_logger_open(list, LOG_ID_SYSTEM) != nullptr) any = true;
+        if (android_logger_open(list, LOG_ID_CRASH) != nullptr) any = true;
+        if (any) {
+            logList = list;
+        } else {
+            android_logger_list_free(list);
+        }
+    };
+    tryOpenLogcat();
+
+    char lineBuf[1024];
+    char fmtBuf[1024];
+    struct log_msg logMsg;
+    int tickCount = 0;
+    bool logcatAnnounced = false;
+
+    auto pushStatus = [&](const char* msg, bool isKernel) {
+        yas_liveboot_push_line(
+                stateBuf.data(), stateBuf.size(),
+                reinterpret_cast<const uint8_t*>(msg), strlen(msg), isKernel);
+    };
+    snprintf(fmtBuf, sizeof(fmtBuf),
+             "<6>[yasvara] liveboot t=0 · dmesg=%s logcat=%s min=%c",
+             (kmsgFd >= 0 ? "ok" : (readDmesg ? "err" : "off")),
+             (readLogcat ? "on" : "off"),
+             prioToChar(minPrio));
+    pushStatus(fmtBuf, true);
+
+    mCallbacks->init({});
+    glDisable(GL_DITHER);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+
+    do {
+        // 1. Drain kernel ring buffer (`/dev/kmsg`) smoothly with formatted `[sec.ms]` timestamps.
+        if (kmsgFd >= 0) {
+            for (int burst = 0; burst < 48; ++burst) {
+                ssize_t n = read(kmsgFd, lineBuf, sizeof(lineBuf) - 1);
+                if (n <= 0) {
+                    if (n < 0 && errno == EPIPE) {
+                        // Ring buffer wrapped; continue reading next record immediately.
+                        continue;
+                    }
+                    break;
+                }
+                lineBuf[n] = '\0';
+                // Parse `/dev/kmsg` CSV header: "prio,seq,usec,flags;message"
+                char* semi = strchr(lineBuf, ';');
+                if (semi != nullptr && semi[1] != '\0') {
+                    int prio = atoi(lineBuf) & 0x7;
+                    uint64_t usec = 0;
+                    char* c1 = strchr(lineBuf, ',');
+                    if (c1 != nullptr) {
+                        char* c2 = strchr(c1 + 1, ',');
+                        if (c2 != nullptr) usec = strtoull(c2 + 1, nullptr, 10);
+                    }
+                    char* msg = semi + 1;
+                    // Strip trailing newline/continuation lines for clean 1-line terminal rows
+                    char* nl = strchr(msg, '\n');
+                    if (nl != nullptr) *nl = '\0';
+                    int outLen = snprintf(fmtBuf, sizeof(fmtBuf), "<%d>[%3" PRIu64 ".%03" PRIu64 "] %s",
+                                          prio, usec / 1000000ULL, (usec / 1000ULL) % 1000ULL, msg);
+                    if (outLen > 0) {
+                        yas_liveboot_push_line(
+                                stateBuf.data(), stateBuf.size(),
+                                reinterpret_cast<const uint8_t*>(fmtBuf),
+                                static_cast<size_t>(std::min<int>(outLen, sizeof(fmtBuf) - 1)),
+                                true);
+                    }
+                } else {
+                    yas_liveboot_push_line(
+                            stateBuf.data(), stateBuf.size(),
+                            reinterpret_cast<const uint8_t*>(lineBuf),
+                            static_cast<size_t>(n), true);
+                }
+            }
+        }
+
+        // 2. Attach to `logd` as soon as socket comes online & stream live Android logcat!
+        if (readLogcat && logList == nullptr && (tickCount % 8) == 0) {
+            tryOpenLogcat();
+        }
+        if (logList != nullptr) {
+            if (!logcatAnnounced) {
+                logcatAnnounced = true;
+                pushStatus("<6>[yasvara] logd connected — streaming MAIN/SYSTEM/CRASH", true);
+            }
+            for (int burst = 0; burst < 64; ++burst) {
+                int ret = android_logger_list_read(logList, &logMsg);
+                if (ret <= 0) {
+                    if (ret < 0 && ret != -EAGAIN && ret != -EINTR) {
+                        android_logger_list_free(logList);
+                        logList = nullptr;
+                        logcatAnnounced = false;
+                    }
+                    break;
+                }
+                char* payload = logMsg.msg();
+                if (payload == nullptr || logMsg.entry.len < 2) continue;
+                int prio = static_cast<unsigned char>(payload[0]);
+                if (prio < minPrio) continue;
+                const char* tag = payload + 1;
+                size_t maxPayload = logMsg.entry.len;
+                size_t tagLen = strnlen(tag, maxPayload - 1);
+                const char* msgText = "";
+                int msgLen = 0;
+                if (1 + tagLen + 1 < maxPayload) {
+                    msgText = tag + tagLen + 1;
+                    msgLen = static_cast<int>(maxPayload - (1 + tagLen + 1));
+                    // Trim trailing NULs/newlines
+                    while (msgLen > 0 && (msgText[msgLen - 1] == '\0' || msgText[msgLen - 1] == '\n' || msgText[msgLen - 1] == '\r')) {
+                        msgLen--;
+                    }
+                }
+                int outLen = snprintf(fmtBuf, sizeof(fmtBuf), "%c/%.*s(%d): %.*s",
+                                      prioToChar(prio),
+                                      static_cast<int>(tagLen), tag,
+                                      logMsg.entry.pid,
+                                      msgLen, msgText);
+                if (outLen > 0) {
+                    yas_liveboot_push_line(
+                            stateBuf.data(), stateBuf.size(),
+                            reinterpret_cast<const uint8_t*>(fmtBuf),
+                            static_cast<size_t>(std::min<int>(outLen, sizeof(fmtBuf) - 1)),
+                            false);
+                }
+            }
+        }
+        tickCount++;
+
+        yas_liveboot_render_rgba(stateBuf.data(), stateBuf.size(), rgba.data(), texW, texH, glyphScale);
+
+        glUseProgram(mImageShader);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texName);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texW, texH, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        glUniform1i(mImageTextureLocation, 0);
+        glUniform1f(mImageFadeLocation, 0.0f);
+
+        glClearColor(0.02f, 0.03f, 0.04f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        drawTexturedQuad(0, 0, display.width, display.height, display);
+
+        if (eglSwapBuffers(mEgl, display.eglSurface) == EGL_FALSE) {
+            break;
+        }
+        usleep(16000); // Smooth ~60 Hz live console streaming
+        checkExit();
+    } while (!exitPending());
+
+    if (logList != nullptr) android_logger_list_free(logList);
+    if (kmsgFd >= 0) close(kmsgFd);
+    glDeleteTextures(1, &texName);
+    return false;
 }
 
 bool BootAnimation::android(const Display& display) {

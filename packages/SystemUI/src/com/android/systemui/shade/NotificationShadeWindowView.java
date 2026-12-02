@@ -57,6 +57,7 @@ import com.android.internal.view.FloatingActionMode;
 import com.android.internal.widget.floatingtoolbar.FloatingToolbar;
 import com.android.systemui.scene.ui.view.WindowRootView;
 import com.android.systemui.statusbar.phone.ConfigurationForwarder;
+import com.android.systemui.yasvara.effects.YasAodEdgeLightingView;
 
 /**
  * Combined keyguard and notification panel view. Also holding backdrop and scrims. This view can
@@ -79,6 +80,7 @@ public class NotificationShadeWindowView extends WindowRootView {
     private SafeCloseable mViewCaptureCloseable;
 
     private boolean mAnimatingContentLaunch = false;
+    @Nullable private YasAodEdgeLightingView mYasEdgeLightingView;
 
     public NotificationShadeWindowView(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -89,6 +91,15 @@ public class NotificationShadeWindowView extends WindowRootView {
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         setWillNotDraw(!DEBUG);
+        if (mYasEdgeLightingView == null) {
+            mYasEdgeLightingView = new YasAodEdgeLightingView(getContext());
+            mYasEdgeLightingView.setElevation(1000f);
+            addView(
+                    mYasEdgeLightingView,
+                    new ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+        }
         if (enableViewCaptureTracing()) {
             mViewCaptureCloseable = ViewCaptureFactory.getInstance(getContext())
                 .startCapture(getRootView(), ".NotificationShadeWindowView");

@@ -56,6 +56,7 @@ import com.android.systemui.statusbar.NotificationShadeWindowController;
 import com.android.systemui.statusbar.PulseExpansionHandler;
 import com.android.systemui.statusbar.StatusBarState;
 import com.android.systemui.statusbar.SysuiStatusBarStateController;
+import com.android.systemui.yasvara.effects.YasSystemEffectsPolicy;
 import com.android.systemui.statusbar.notification.NotificationWakeUpCoordinator;
 import com.android.systemui.statusbar.notification.collection.NotificationEntry;
 import com.android.systemui.statusbar.notification.headsup.HeadsUpManager;
@@ -331,11 +332,13 @@ public final class DozeServiceHost implements DozeHost {
                 callback.onPulseStarted(); // requestState(DozeMachine.State.DOZE_PULSING)
                 mCentralSurfaces.updateNotificationPanelTouchState();
                 setPulsing(true);
+                YasSystemEffectsPolicy.setEdgeLightingPulsing(true);
             }
 
             @Override
             public void onPulseFinished() {
                 mPulsing = false;
+                YasSystemEffectsPolicy.setEdgeLightingPulsing(false);
                 callback.onPulseFinished(); // requestState(DozeMachine.State.DOZE_PULSE_DONE)
                 mCentralSurfaces.updateNotificationPanelTouchState();
                 if (mScrimController != null) {

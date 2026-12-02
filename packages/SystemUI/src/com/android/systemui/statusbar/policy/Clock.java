@@ -298,10 +298,43 @@ public class Clock extends TextView implements
         updateClock(false);
     }
 
+    private boolean mYasClockSeconds = false;
+    private boolean mYasClockChip = false;
+
+    /** Live hot-reload hook from Yasvara Status Bar Pro policy (zero restart). */
+    public void setYasClockPro(boolean showSeconds, boolean chip) {
+        if (mYasClockSeconds != showSeconds) {
+            mYasClockSeconds = showSeconds;
+            mShowSeconds = showSeconds;
+            updateShowSeconds();
+        }
+        if (mYasClockChip != chip) {
+            mYasClockChip = chip;
+            applyYasClockChip();
+        }
+    }
+
+    private void applyYasClockChip() {
+        if (mYasClockChip) {
+            android.graphics.drawable.GradientDrawable bg =
+                    new android.graphics.drawable.GradientDrawable();
+            float d = mContext.getResources().getDisplayMetrics().density;
+            bg.setCornerRadius(12f * d);
+            bg.setColor((mNonAdaptedColor & 0x00FFFFFF) | 0x26000000);
+            setBackground(bg);
+            int hp = Math.round(7f * d);
+            int vp = Math.round(2f * d);
+            setPaddingRelative(hp, vp, hp, vp);
+        } else {
+            setBackground(null);
+            reloadDimens();
+        }
+    }
+
     @Override
     public void onTuningChanged(String key, String newValue) {
         if (CLOCK_SECONDS.equals(key)) {
-            mShowSeconds = TunerService.parseIntegerSwitch(newValue, false);
+            mShowSeconds = mYasClockSeconds || TunerService.parseIntegerSwitch(newValue, false);
             updateShowSeconds();
         }
     }
@@ -310,6 +343,9 @@ public class Clock extends TextView implements
     public void onDarkChanged(ArrayList<Rect> areas, float darkIntensity, int tint) {
         mNonAdaptedColor = DarkIconDispatcher.getTint(areas, this, tint);
         setTextColor(mNonAdaptedColor);
+        if (mYasClockChip) {
+            applyYasClockChip();
+        }
     }
 
     // Update text color based when shade scrim changes color.

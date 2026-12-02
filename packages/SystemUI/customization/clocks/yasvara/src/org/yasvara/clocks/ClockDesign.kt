@@ -25,6 +25,13 @@ class ClockFrame(
     val doze: Float,
     val isLarge: Boolean,
     val density: Float,
+    /** Continuous horizontal/vertical resize factors from Yasvara Lock Screen Studio. */
+    val dynamicScaleX: Float = 1f,
+    val dynamicScaleY: Float = 1f,
+    /** True when resize should reflow typography/dot grids natively instead of elastic stretch. */
+    val dynamicReflow: Boolean = false,
+    /** Active clock effect: solid, blend, overlap, gradient, or glass. */
+    val clockEffect: String = "solid",
 ) {
     val isDozing get() = doze >= 0.5f
 
@@ -43,7 +50,10 @@ class ClockFrame(
         this.color = color
         val look = this@ClockFrame.style
         val w = if (isDozing && look.aod == AodLook.THIN) weight.coerceAtMost(250f) else weight
-        fontVariationSettings = ClockFonts.variation(w, look.width ?: 100f, look.roundness)
+        val baseWidth = look.width ?: 100f
+        val effWidth =
+            if (dynamicReflow) (baseWidth * dynamicScaleX).coerceIn(25f, 151f) else baseWidth
+        fontVariationSettings = ClockFonts.variation(w, effWidth, look.roundness)
         stroke(this)
     }
 

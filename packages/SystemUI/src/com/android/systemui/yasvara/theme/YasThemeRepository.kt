@@ -13,7 +13,14 @@ import com.android.systemui.dagger.qualifiers.Background
 import com.android.systemui.user.domain.interactor.SelectedUserInteractor
 import com.android.systemui.util.settings.SecureSettings
 import com.android.systemui.util.settings.SettingsProxyExt.observerFlow
+import com.android.systemui.yasvara.effects.YasAodConfig
+import com.android.systemui.yasvara.effects.YasLiveBootConfig
+import com.android.systemui.yasvara.effects.YasNavbarConfig
+import com.android.systemui.yasvara.effects.YasSoundSuiteConfig
+import com.android.systemui.yasvara.effects.YasTransitionsConfig
+import com.android.systemui.yasvara.effects.YasUdfpsConfig
 import com.android.systemui.yasvara.statusbar.StatusIconSets
+import com.android.systemui.yasvara.statusbar.YasStatusBarPolicy
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -97,6 +104,69 @@ constructor(
             .map { it.volumeDialog }
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.Eagerly, YasVolumeDialogConfig.DEFAULT)
+
+    /** Status Bar & Notification Bar Pro customization snapshot (`yasvara_theme` v3). */
+    val statusBarPro: StateFlow<YasStatusBarProConfig> =
+        theme
+            .map { it.statusBarPro }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.Eagerly, YasStatusBarProConfig.DEFAULT)
+
+    /** Gesture Navbar geometry (`yasvara_theme` v3). */
+    val navbar: StateFlow<YasNavbarConfig> =
+        theme
+            .map { it.navbar }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.Eagerly, YasNavbarConfig.DEFAULT)
+
+    /** Screen Off/On morphs & AOD edge lighting (`yasvara_theme` v3). */
+    val transitions: StateFlow<YasTransitionsConfig> =
+        theme
+            .map { it.transitions }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.Eagerly, YasTransitionsConfig.DEFAULT)
+
+    /** Custom UDFPS icon & recognizing animation (`yasvara_theme` v3). */
+    val udfps: StateFlow<YasUdfpsConfig> =
+        theme
+            .map { it.udfps }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.Eagerly, YasUdfpsConfig.DEFAULT)
+
+    /** Full-Screen vs Partial-Screen AOD & AOD Clock Morph (`yasvara_theme` v3). */
+    val aod: StateFlow<YasAodConfig> =
+        theme
+            .map { it.aod }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.Eagerly, YasAodConfig.DEFAULT)
+
+    /** System Sound Effects Suite (`yasvara_theme` v3). */
+    val sounds: StateFlow<YasSoundSuiteConfig> =
+        theme
+            .map { it.sounds }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.Eagerly, YasSoundSuiteConfig.DEFAULT)
+
+    /** Native LiveBoot config (`yasvara_theme` v3). */
+    val liveBoot: StateFlow<YasLiveBootConfig> =
+        theme
+            .map { it.liveBoot }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.Eagerly, YasLiveBootConfig.DEFAULT)
+
+    /** Offline charging theme (`aosp`, `ring_watt`, `hyper_orb`, `minimal`). */
+    val chargerTheme: StateFlow<String> =
+        theme
+            .map { it.chargerTheme }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.Eagerly, "aosp")
+
+    /** Lock screen live charging indication/effect (`none`, `ring_watt`, `hyper_orb`, `minimal`). */
+    val lockChargingStyle: StateFlow<String> =
+        theme
+            .map { it.lockChargingStyle }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.Eagerly, "none")
 }
 
 /** Supported pluggable Quick Settings style identifiers (`aosp`, `hyperos4`, `coloros`). */
@@ -329,7 +399,100 @@ data class YasBlurConfig(
     }
 }
 
-/** The fields of `yasvara_theme` SystemUI applies (v1 and v2 backward-compatible). */
+/** Immutable Status Bar & Notification Bar Pro snapshot from `yasvara_theme` v3. */
+@Immutable
+data class YasStatusBarProConfig(
+    val syncWithQs: Boolean = false,
+    val signalSet: String? = null,
+    val wifiSet: String? = null,
+    val slotsSet: String? = null,
+    val volteStyle: String = "hyperos_hd",
+    val hideNetworkType: Boolean = false,
+    val hideNotifIcons: Boolean = false,
+    val trafficMode: String = "off",
+    val trafficDirection: String = "total",
+    val trafficUnit: String = "auto_bytes",
+    val trafficAutoHide: Boolean = false,
+    val trafficAutoHideKbps: Int = 0,
+    val trafficIntervalMs: Int = 1000,
+    val trafficShowArrows: Boolean = false,
+    val showChargingWatt: Boolean = false,
+    val brightnessSlide: Boolean = false,
+    val batteryBarDp: Int = 0,
+    val cutoutRing: Boolean = false,
+    val clockSeconds: Boolean = false,
+    val clockChip: Boolean = false,
+) {
+    companion object {
+        val DEFAULT = YasStatusBarProConfig()
+        private val VOLTE_STYLES =
+            setOf("hyperos_hd", "coloros_hd", "filled_hd", "volte_box", "hd_minimal", "hidden")
+        private val TRAFFIC_MODES = setOf("off", "compact_stack", "dual_stack", "single_line")
+        private val TRAFFIC_DIRECTIONS = setOf("total", "max", "download", "upload", "both")
+        private val TRAFFIC_UNITS = setOf("auto_bytes", "auto_bits", "kbps", "mbps", "mbits")
+
+        fun parse(obj: JSONObject?): YasStatusBarProConfig {
+            if (obj == null) return DEFAULT
+            val perIcon = obj.optJSONObject("perIconTheme")
+            fun optIconSet(key: String): String? =
+                perIcon?.optString(key)?.takeIf { it in StatusIconSets.IDS }
+            val rawVolte = obj.optString("volteStyle").trim().lowercase()
+            val volte =
+                when (rawVolte) {
+                    "pill_hd", "hyperos_hd" -> "hyperos_hd"
+                    "coloros_hd" -> "coloros_hd"
+                    "filled_hd" -> "filled_hd"
+                    "volte", "volte_box" -> "volte_box"
+                    "hd_minimal" -> "hd_minimal"
+                    "hidden", "off" -> "hidden"
+                    else -> DEFAULT.volteStyle
+                }
+            val rawTraffic = obj.optString("trafficMode").trim().lowercase()
+            val traffic =
+                when (rawTraffic) {
+                    "dynamic", "compact", "compact_stack" -> "compact_stack"
+                    "stacked", "dual", "dual_stack" -> "dual_stack"
+                    "single", "single_line" -> "single_line"
+                    "off", "" -> "off"
+                    else -> rawTraffic.takeIf { it in TRAFFIC_MODES } ?: DEFAULT.trafficMode
+                }
+            val trafficDir =
+                obj.optString("trafficDirection").trim().lowercase()
+                    .takeIf { it in TRAFFIC_DIRECTIONS } ?: DEFAULT.trafficDirection
+            val trafficUnit =
+                obj.optString("trafficUnit").trim().lowercase()
+                    .takeIf { it in TRAFFIC_UNITS } ?: DEFAULT.trafficUnit
+            val interval =
+                obj.optInt("trafficIntervalMs", DEFAULT.trafficIntervalMs)
+                    .let { if (it in listOf(500, 1000, 2000)) it else 1000 }
+            return YasStatusBarProConfig(
+                syncWithQs = obj.optBoolean("syncWithQs", DEFAULT.syncWithQs),
+                signalSet = optIconSet("signal"),
+                wifiSet = optIconSet("wifi"),
+                slotsSet = optIconSet("slots"),
+                volteStyle = volte,
+                hideNetworkType = obj.optBoolean("hideNetworkType", DEFAULT.hideNetworkType),
+                hideNotifIcons = obj.optBoolean("hideNotifIcons", DEFAULT.hideNotifIcons),
+                trafficMode = traffic,
+                trafficDirection = trafficDir,
+                trafficUnit = trafficUnit,
+                trafficAutoHide = obj.optBoolean("trafficAutoHide", DEFAULT.trafficAutoHide),
+                trafficAutoHideKbps =
+                    obj.optInt("trafficAutoHideKbps", DEFAULT.trafficAutoHideKbps).coerceIn(0, 1024),
+                trafficIntervalMs = interval,
+                trafficShowArrows = obj.optBoolean("trafficShowArrows", DEFAULT.trafficShowArrows),
+                showChargingWatt = obj.optBoolean("showChargingWatt", DEFAULT.showChargingWatt),
+                brightnessSlide = obj.optBoolean("brightnessSlide", DEFAULT.brightnessSlide),
+                batteryBarDp = obj.optInt("batteryBarDp", DEFAULT.batteryBarDp).coerceIn(0, 3),
+                cutoutRing = obj.optBoolean("cutoutRing", DEFAULT.cutoutRing),
+                clockSeconds = obj.optBoolean("clockSeconds", DEFAULT.clockSeconds),
+                clockChip = obj.optBoolean("clockChip", DEFAULT.clockChip),
+            )
+        }
+    }
+}
+
+/** The fields of `yasvara_theme` SystemUI applies (v1, v2, and v3 backward-compatible). */
 @Immutable
 data class YasTheme(
     val statusIcons: String,
@@ -337,8 +500,20 @@ data class YasTheme(
     val blur: YasBlurConfig = YasBlurConfig.DEFAULT,
     val powerMenu: YasPowerMenuConfig = YasPowerMenuConfig.DEFAULT,
     val volumeDialog: YasVolumeDialogConfig = YasVolumeDialogConfig.DEFAULT,
+    val statusBarPro: YasStatusBarProConfig = YasStatusBarProConfig.DEFAULT,
+    val navbar: YasNavbarConfig = YasNavbarConfig.DEFAULT,
+    val transitions: YasTransitionsConfig = YasTransitionsConfig.DEFAULT,
+    val udfps: YasUdfpsConfig = YasUdfpsConfig.DEFAULT,
+    val aod: YasAodConfig = YasAodConfig.DEFAULT,
+    val sounds: YasSoundSuiteConfig = YasSoundSuiteConfig.DEFAULT,
+    val liveBoot: YasLiveBootConfig = YasLiveBootConfig.DEFAULT,
+    val chargerTheme: String = "aosp",
+    val lockChargingStyle: String = "none",
 ) {
     companion object {
+        private val VALID_CHARGER_THEMES = setOf("aosp", "ring_watt", "hyper_orb", "minimal")
+        private val VALID_LOCK_CHARGING = setOf("none", "ring_watt", "hyper_orb", "minimal")
+
         val DEFAULT =
             YasTheme(
                 statusIcons = StatusIconSets.AOSP,
@@ -346,6 +521,15 @@ data class YasTheme(
                 blur = YasBlurConfig.DEFAULT,
                 powerMenu = YasPowerMenuConfig.DEFAULT,
                 volumeDialog = YasVolumeDialogConfig.DEFAULT,
+                statusBarPro = YasStatusBarProConfig.DEFAULT,
+                navbar = YasNavbarConfig.DEFAULT,
+                transitions = YasTransitionsConfig.DEFAULT,
+                udfps = YasUdfpsConfig.DEFAULT,
+                aod = YasAodConfig.DEFAULT,
+                sounds = YasSoundSuiteConfig.DEFAULT,
+                liveBoot = YasLiveBootConfig.DEFAULT,
+                chargerTheme = "aosp",
+                lockChargingStyle = "none",
             )
 
         fun parse(raw: String?): YasTheme {
@@ -356,6 +540,13 @@ data class YasTheme(
                 } catch (e: JSONException) {
                     return DEFAULT
                 }
+            val chargerObj = json.optJSONObject("charger")
+            val rawCharger =
+                chargerObj?.optString("style", "aosp")?.trim()?.lowercase()
+                    ?: "aosp"
+            val rawLockCharger =
+                chargerObj?.optString("lockStyle", "none")?.trim()?.lowercase()
+                    ?: "none"
             return YasTheme(
                 statusIcons =
                     json.optString("statusIcons").takeIf { it in StatusIconSets.IDS }
@@ -364,14 +555,23 @@ data class YasTheme(
                 blur = YasBlurConfig.parse(json.optJSONObject("blur")),
                 powerMenu = YasPowerMenuConfig.parse(json.optJSONObject("powerMenu")),
                 volumeDialog = YasVolumeDialogConfig.parse(json.optJSONObject("volumeDialog")),
+                statusBarPro = YasStatusBarProConfig.parse(json.optJSONObject("statusBarPro")),
+                navbar = YasNavbarConfig.parse(json.optJSONObject("navbar")),
+                transitions = YasTransitionsConfig.parse(json.optJSONObject("transitions")),
+                udfps = YasUdfpsConfig.parse(json.optJSONObject("udfps")),
+                aod = YasAodConfig.parse(json.optJSONObject("aod")),
+                sounds = YasSoundSuiteConfig.parse(json.optJSONObject("sounds")),
+                liveBoot = YasLiveBootConfig.parse(json.optJSONObject("liveboot")),
+                chargerTheme = rawCharger.takeIf { it in VALID_CHARGER_THEMES } ?: "aosp",
+                lockChargingStyle = rawLockCharger.takeIf { it in VALID_LOCK_CHARGING } ?: "none",
             )
         }
     }
 }
 
 /**
- * Hands the icon set to the status bar binders, which are static and outside Dagger's reach
- * ([StatusIconSets.current]).
+ * Hands the icon set & status bar pro policy to the status bar binders, which are static and
+ * outside Dagger's reach ([StatusIconSets.current], [YasStatusBarPolicy.state]).
  */
 @SysUISingleton
 class StatusIconSetsStarter
@@ -381,6 +581,29 @@ constructor(
     @Application private val scope: CoroutineScope,
 ) : CoreStartable {
     override fun start() {
-        scope.launch { repository.statusIcons.collect { StatusIconSets.current.value = it } }
+        scope.launch {
+            combine(repository.statusIcons, repository.qs, repository.statusBarPro) {
+                explicitIconSet,
+                qs,
+                sbPro ->
+                val effectiveBase =
+                    if (explicitIconSet == StatusIconSets.AOSP && sbPro.syncWithQs) {
+                        when (qs.style) {
+                            YasQsStyles.HYPEROS4 -> StatusIconSets.HYPEROS4
+                            YasQsStyles.COLOROS -> StatusIconSets.COLOROS16
+                            else -> StatusIconSets.AOSP
+                        }
+                    } else {
+                        explicitIconSet
+                    }
+                Triple(effectiveBase, sbPro, qs)
+            }.collect { (effectiveBase, sbPro, _) ->
+                StatusIconSets.current.value = effectiveBase
+                StatusIconSets.signalOverride.value = sbPro.signalSet
+                StatusIconSets.wifiOverride.value = sbPro.wifiSet
+                StatusIconSets.slotsOverride.value = sbPro.slotsSet
+                YasStatusBarPolicy.state.value = sbPro
+            }
+        }
     }
 }

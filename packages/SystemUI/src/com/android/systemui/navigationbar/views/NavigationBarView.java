@@ -89,6 +89,7 @@ import com.android.systemui.statusbar.phone.LightBarTransitionsController;
 import com.android.systemui.utils.windowmanager.WindowManagerUtils;
 import com.android.wm.shell.back.BackAnimation;
 import com.android.wm.shell.pip.Pip;
+import com.android.systemui.yasvara.effects.YasSystemEffectsPolicy;
 
 import java.io.PrintWriter;
 import java.util.Map;
@@ -617,10 +618,14 @@ public class NavigationBarView extends FrameLayout {
 
         updateRecentsIcon();
 
+        final boolean yasHideImeBar = isGesturalMode(mNavBarMode)
+                && YasSystemEffectsPolicy.getCurrentNavbar().getHideImeSpace();
+
         // Update IME switcher button visibility, a11y and rotate button always overrides
         // the appearance.
         final boolean isImeSwitcherButtonVisible =
-                (mNavbarFlags & NAVBAR_IME_SWITCHER_BUTTON_VISIBLE) != 0
+                !yasHideImeBar
+                        && (mNavbarFlags & NAVBAR_IME_SWITCHER_BUTTON_VISIBLE) != 0
                         && !isImeRenderingNavButtons();
         mContextualButtonGroup.setButtonVisibility(R.id.ime_switcher, isImeSwitcherButtonVisible);
 
@@ -632,12 +637,15 @@ public class NavigationBarView extends FrameLayout {
         // Always disable recents when alternate car mode UI is active and for secondary displays.
         boolean disableRecent = isRecentsButtonDisabled();
 
-        // Disable the home handle if both hone and recents are disabled
-        boolean disableHomeHandle = disableRecent
-                && ((mDisabledFlags & View.STATUS_BAR_DISABLE_HOME) != 0);
+        // Disable the home handle if both home and recents are disabled, or IME chin hidden.
+        boolean disableHomeHandle = (disableRecent
+                && ((mDisabledFlags & View.STATUS_BAR_DISABLE_HOME) != 0))
+                || (yasHideImeBar && (mNavbarFlags & NAVBAR_IME_VISIBLE) != 0);
 
-        boolean disableBack = !isBackDismissIme && (mEdgeBackGestureHandler.isHandlingGestures()
-                || ((mDisabledFlags & View.STATUS_BAR_DISABLE_BACK) != 0))
+        boolean disableBack = (!isBackDismissIme || yasHideImeBar)
+                && (mEdgeBackGestureHandler.isHandlingGestures()
+                || ((mDisabledFlags & View.STATUS_BAR_DISABLE_BACK) != 0)
+                || yasHideImeBar)
                 || isImeRenderingNavButtons();
 
         // When screen pinning, don't hide back and home when connected service or back and

@@ -354,11 +354,13 @@ fun Modifier.yasGlassRegion(
 ): Modifier {
     val collector = LocalYasBlurRegionCollector.current ?: return this
     val sceneVisible = LocalYasGlassSceneVisible.current
+    val revealAlpha = LocalYasGlassRevealAlpha.current
+    val combinedAlpha = remember(alpha, revealAlpha) { { alpha() * revealAlpha() } }
     val instanceKey = remember { Any() }
     val cornerRadiusPx = with(LocalDensity.current) { cornerRadius.toPx() }
     DisposableEffect(collector, instanceKey) { onDispose { collector.release(instanceKey) } }
     return this.onGloballyPositioned { coords ->
-            val entry = collector.acquireEntry(instanceKey, sceneVisible, visible, alpha)
+            val entry = collector.acquireEntry(instanceKey, sceneVisible, visible, combinedAlpha)
             val wasOnScreen = entry?.onScreen == true
             val onScreen =
                 if (coords.isAttached && coords.size.width >= 2 && coords.size.height >= 2) {
@@ -382,7 +384,7 @@ fun Modifier.yasGlassRegion(
             val nativeCanvas = drawContext.canvas.nativeCanvas
             if (!nativeCanvas.isHardwareAccelerated) return@drawBehind
             val entry =
-                collector.acquireEntry(instanceKey, sceneVisible, visible, alpha)
+                collector.acquireEntry(instanceKey, sceneVisible, visible, combinedAlpha)
                     ?: return@drawBehind
             // Subscribe ONLY the draw phase to visibility transitions (0 recompositions, 0 steady
             // frame invalidations) so Compose re-records `mRenderNode` whenever a tile appears/hides.

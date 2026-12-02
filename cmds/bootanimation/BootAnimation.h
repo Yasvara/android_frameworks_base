@@ -195,6 +195,7 @@ private:
     status_t initFont(Font* font, const char* fallback);
     void initShaders();
     bool android(const Display& display);
+    bool liveBoot(const Display& display, const std::string& propSpec);
     status_t initDisplaysAndSurfaces();
     bool movie();
     void drawText(const char* str, const Font& font, bool bold,

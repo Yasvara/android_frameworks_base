@@ -71,6 +71,9 @@ object YasSlotIcons {
             when (style) {
                 IconStyle.OUTLINE -> pair.first
                 IconStyle.THIN -> pair.second
+                IconStyle.HYPEROS4,
+                IconStyle.COLOROS16,
+                IconStyle.IOS -> pair.first
                 else -> return null
             }
         return view.context.getDrawable(res)
@@ -81,7 +84,7 @@ object YasSlotIcons {
     fun follow(view: StatusBarIconView) {
         view.repeatWhenAttached {
             lifecycleScope.launch {
-                StatusIconSets.forView(view).collect {
+                StatusIconSets.forSlotsView(view).collect {
                     view.updateDrawable()
                     // The sets' icons have their own intrinsic size.
                     view.maybeUpdateIconScaleDimens()

@@ -48,6 +48,7 @@ import androidx.constraintlayout.widget.ConstraintSet
 import androidx.constraintlayout.widget.ConstraintSet.PARENT_ID
 import androidx.constraintlayout.widget.ConstraintSet.START
 import androidx.constraintlayout.widget.ConstraintSet.TOP
+import androidx.lifecycle.lifecycleScope
 import com.android.app.tracing.coroutines.runBlockingTraced as runBlocking
 import com.android.keyguard.ClockEventController
 import com.android.systemui.Flags
@@ -58,6 +59,7 @@ import com.android.systemui.compose.ComposeInitializer
 import com.android.systemui.customization.clocks.R as clocksR
 import com.android.systemui.dagger.qualifiers.Application
 import com.android.systemui.dagger.qualifiers.Background
+import com.android.systemui.lifecycle.repeatWhenAttached
 import com.android.systemui.dagger.qualifiers.Main
 import com.android.systemui.dagger.qualifiers.MainImmediate
 import com.android.systemui.keyguard.shared.model.ClockSizeSetting
@@ -86,12 +88,17 @@ import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewC
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_YAS_BOUNDS
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.MESSAGE_ID_YAS_BOUNDS
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_CLOCK
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_DATE
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_END_SHORTCUT
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_START_SHORTCUT
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_UDFPS
 import com.android.systemui.statusbar.KeyguardIndicationController
 import com.android.systemui.statusbar.lockscreen.LockscreenSmartspaceController
 import com.android.systemui.statusbar.phone.KeyguardStatusBarPreviewBinder
 import com.android.systemui.util.kotlin.DisposableHandles
 import com.android.systemui.util.settings.SecureSettings
 import com.android.systemui.yasvara.ClockPlacement
+import com.android.systemui.yasvara.ClockTransform
 import com.android.systemui.yasvara.DepthRepository
 import com.android.systemui.yasvara.DepthSubjectView
 import com.android.systemui.yasvara.WallpaperParallax
@@ -156,6 +163,8 @@ constructor(
 ) {
     /** A clock placement the host is trying out, or null for the saved one. */
     private val draftClockPlacement = MutableStateFlow<ClockPlacement?>(null)
+    /** A live 8-point stretch & X/Y clock transform drafted by the host, or null for saved. */
+    private val draftClockTransform = MutableStateFlow<ClockTransform?>(null)
 
     private lateinit var host: SurfaceControlViewHost
 
@@ -295,6 +304,11 @@ constructor(
         draftClockPlacement.value = placement
     }
 
+    /** Previews the clock with live 8-point stretch & X/Y [transform], or saved when null. */
+    fun onClockTransformDraft(transform: ClockTransform?) {
+        draftClockTransform.value = transform
+    }
+
     /** Restyles the clock shown, for a draft that changes only its axes. */
     fun onClockAxesDraft(axes: ClockAxisStyle) {
         mainHandler.post {
@@ -307,7 +321,8 @@ constructor(
 
     fun onClockSizeSelected(clockSize: ClockSizeSetting) {
         when (clockSize) {
-            ClockSizeSetting.DYNAMIC -> {
+            ClockSizeSetting.DYNAMIC,
+            ClockSizeSetting.LARGE -> {
                 if (clockViewModel.shouldSmallDateWeatherBeBelowLargeClock()) {
                     largeDateView?.post {
                         smallDateView?.visibility = View.GONE
@@ -418,6 +433,9 @@ constructor(
                 combine(lockLayout.clockPlacement, draftClockPlacement) { saved, draft ->
                     (draft ?: saved).largeClockBias()
                 },
+                combine(lockLayout.clockTransform, draftClockTransform) { saved, draft ->
+                    draft ?: saved
+                },
             )
         }
     }
@@ -474,20 +492,59 @@ constructor(
         val bounds = Rect()
         var reportedTop = -1
         val reportedClock = Rect()
+        val reportedDate = Rect()
+        val reportedUdfps = Rect()
+        val reportedStart = Rect()
+        val reportedEnd = Rect()
+        fun viewRectInRoot(v: View?): Rect {
+            if (v == null || !v.isShown || v.width <= 0 || v.height <= 0 || v.parent == null) return Rect()
+            val r = Rect()
+            v.getDrawingRect(r)
+            rootView.offsetDescendantRectToMyCoords(v, r)
+            if (v.translationX != 0f || v.translationY != 0f) {
+                r.offset(v.translationX.toInt(), v.translationY.toInt())
+            }
+            return r
+        }
         val listener =
             ViewTreeObserver.OnGlobalLayoutListener {
                 val clock = visibleClockBounds(rootView)
-                if (clock != reportedClock) {
+                val dateView =
+                    rootView.findViewById<View>(R.id.keyguard_slice_view)
+                        ?: smallDateView
+                val dateRect = viewRectInRoot(dateView)
+                val udfpsRect =
+                    viewRectInRoot(rootView.findViewById(KeyguardPreviewClockViewBinder.lockViewId))
+                        .takeIf { !it.isEmpty }
+                        ?: Rect(udfpsOverlayInteractor.udfpsOverlayParams.value.sensorBounds)
+                val startRect = viewRectInRoot(rootView.findViewById(R.id.start_button))
+                val endRect = viewRectInRoot(rootView.findViewById(R.id.end_button))
+
+                if (
+                    clock != reportedClock ||
+                        dateRect != reportedDate ||
+                        udfpsRect != reportedUdfps ||
+                        startRect != reportedStart ||
+                        endRect != reportedEnd
+                ) {
                     reportedClock.set(clock)
-                    val elements = Bundle().apply { putParcelable(YAS_ELEMENT_CLOCK, clock) }
+                    reportedDate.set(dateRect)
+                    reportedUdfps.set(udfpsRect)
+                    reportedStart.set(startRect)
+                    reportedEnd.set(endRect)
+                    val elements =
+                        Bundle().apply {
+                            putParcelable(YAS_ELEMENT_CLOCK, Rect(clock))
+                            if (!dateRect.isEmpty) putParcelable(YAS_ELEMENT_DATE, Rect(dateRect))
+                            if (!udfpsRect.isEmpty) putParcelable(YAS_ELEMENT_UDFPS, Rect(udfpsRect))
+                            if (!startRect.isEmpty) putParcelable(YAS_ELEMENT_START_SHORTCUT, Rect(startRect))
+                            if (!endRect.isEmpty) putParcelable(YAS_ELEMENT_END_SHORTCUT, Rect(endRect))
+                        }
                     send(host, MESSAGE_ID_YAS_BOUNDS, Bundle().apply {
                         putBundle(KEY_YAS_BOUNDS, elements)
                     })
                 }
-                val date =
-                    rootView.findViewById<View>(R.id.keyguard_slice_view)
-                        ?: smallDateView
-                        ?: return@OnGlobalLayoutListener
+                val date = dateView ?: return@OnGlobalLayoutListener
                 date.getDrawingRect(bounds)
                 rootView.offsetDescendantRectToMyCoords(date, bounds)
                 val top = bounds.bottom + margin
@@ -516,9 +573,21 @@ constructor(
         val view = Rect()
         (clock.largeClock.layout.views + clock.smallClock.layout.views)
             .filter { it.isShown && it.width > 0 && it.parent != null }
-            .forEach {
-                it.getDrawingRect(view)
-                rootView.offsetDescendantRectToMyCoords(it, view)
+            .forEach { v ->
+                v.getDrawingRect(view)
+                rootView.offsetDescendantRectToMyCoords(v, view)
+                if (v.scaleX != 1f || v.scaleY != 1f || v.translationX != 0f || v.translationY != 0f) {
+                    val cx = view.exactCenterX()
+                    val cy = view.exactCenterY()
+                    val hw = view.width() * 0.5f * v.scaleX
+                    val hh = view.height() * 0.5f * v.scaleY
+                    view.set(
+                        (cx - hw + v.translationX).toInt(),
+                        (cy - hh + v.translationY).toInt(),
+                        (cx + hw + v.translationX).toInt(),
+                        (cy + hh + v.translationY).toInt(),
+                    )
+                }
                 union.union(view)
             }
         return union
@@ -569,9 +638,49 @@ constructor(
             LayoutInflater.from(previewContext)
                 .inflate(R.layout.udfps_keyguard_preview, parentView, false) as View
 
-        // Place the UDFPS view in the proper sensor location
+        // Place the UDFPS view in the proper sensor location and attach live YasUdfpsOverlayView
+        // so the Lock Screen preview renders the exact 1:1 sensor geometry, icon style & animation.
         val lockViewId = KeyguardPreviewClockViewBinder.lockViewId
         finger.id = lockViewId
+        parentView.clipChildren = false
+        parentView.clipToPadding = false
+        if (finger is ViewGroup) {
+            finger.clipChildren = false
+            finger.clipToPadding = false
+            val yasOverlay =
+                com.android.systemui.yasvara.effects.YasUdfpsOverlayView(previewContext).apply {
+                    setFingerprintState(isFingerprint = true, isAod = false)
+                    setPreviewLoop(true)
+                }
+            finger.addView(
+                yasOverlay,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            // Hide stock fingerprint glyph whenever a custom interior artwork or uploaded PNG is active
+            val fpLottie =
+                (0 until finger.childCount)
+                    .map { finger.getChildAt(it) }
+                    .firstOrNull { it is android.widget.ImageView } as? android.widget.ImageView
+            if (fpLottie != null) {
+                disposables +=
+                    finger.repeatWhenAttached {
+                        lifecycleScope.launch {
+                            com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.udfps.collect { cfg ->
+                                if (cfg.replacesStockGlyph) {
+                                    fpLottie.alpha = 0f
+                                    fpLottie.clearColorFilter()
+                                } else {
+                                    fpLottie.alpha = 1f
+                                    fpLottie.clearColorFilter()
+                                }
+                            }
+                        }
+                    }
+            }
+        }
         parentView.addView(finger)
         ConstraintSet().apply {
             clone(parentView as ConstraintLayout)
@@ -579,6 +688,53 @@ constructor(
             constrainHeight(lockViewId, sensorBounds.height())
             connect(lockViewId, TOP, PARENT_ID, TOP, sensorBounds.top)
             connect(lockViewId, START, PARENT_ID, START, sensorBounds.left)
+            applyTo(parentView)
+        }
+
+        // Realistic Lock Screen charging indication directly above UDFPS (matches real Lock Screen 1:1!)
+        val density = previewContext.resources.displayMetrics.density
+        val bm = previewContext.getSystemService(android.os.BatteryManager::class.java)
+        val pct = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } ?: 100
+        val chargingNow = bm?.isCharging ?: false
+        val baseLabel =
+            when {
+                pct >= 100 -> "Charged"
+                chargingNow -> "Charging · $pct%"
+                else -> "Charged · $pct%"
+            }
+        val chargeViewId = View.generateViewId()
+        val chargeTv =
+            android.widget.TextView(previewContext).apply {
+                id = chargeViewId
+                text = baseLabel
+                setTextColor(android.graphics.Color.WHITE)
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                gravity = android.view.Gravity.CENTER
+                setShadowLayer(4f * density, 0f, 1.5f * density, android.graphics.Color.argb(140, 0, 0, 0))
+            }
+        disposables +=
+            chargeTv.repeatWhenAttached {
+                lifecycleScope.launch {
+                    com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.lockChargingStyle.collect { style ->
+                        chargeTv.text =
+                            when (style) {
+                                "ring_watt" -> "⚡ $baseLabel · 33W Turbo"
+                                "hyper_orb" -> "✦ $baseLabel · Fast Charge"
+                                "minimal" -> "$pct%"
+                                else -> baseLabel
+                            }
+                    }
+                }
+            }
+        parentView.addView(chargeTv)
+        ConstraintSet().apply {
+            clone(parentView as ConstraintLayout)
+            constrainWidth(chargeViewId, ConstraintSet.WRAP_CONTENT)
+            constrainHeight(chargeViewId, ConstraintSet.WRAP_CONTENT)
+            connect(chargeViewId, ConstraintSet.START, PARENT_ID, ConstraintSet.START)
+            connect(chargeViewId, ConstraintSet.END, PARENT_ID, ConstraintSet.END)
+            connect(chargeViewId, ConstraintSet.BOTTOM, lockViewId, TOP, (18f * density).toInt())
             applyTo(parentView)
         }
     }

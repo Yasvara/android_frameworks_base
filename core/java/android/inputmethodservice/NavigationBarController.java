@@ -32,6 +32,7 @@ import android.graphics.Rect;
 import android.graphics.Region;
 import android.inputmethodservice.navigationbar.NavigationBarFrame;
 import android.inputmethodservice.navigationbar.NavigationBarView;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -373,8 +374,36 @@ final class NavigationBarController implements Window.DecorCallback,
         mDestroyed = true;
     }
 
+    /** Reads Yasvara `yasvara_theme.navbar.hideImeSpace` cleanly with zero allocation on stock. */
+    private boolean isYasHideImeSpaceEnabled() {
+        try {
+            final String raw = Settings.Secure.getString(
+                    mService.getContentResolver(), "yasvara_theme");
+            if (raw == null || !raw.contains("\"hideImeSpace\"")) return false;
+            final org.json.JSONObject root = new org.json.JSONObject(raw);
+            final org.json.JSONObject nav = root.optJSONObject("navbar");
+            return nav != null && nav.optBoolean("hideImeSpace", false);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     void onWindowShown() {
-        if (mDestroyed || !mImeDrawsImeNavBar || mNavigationBarFrame == null) {
+        if (mDestroyed) {
+            return;
+        }
+        if (isYasHideImeSpaceEnabled()) {
+            mImeDrawsImeNavBar = false;
+            if (mService.mWindow != null && mService.mWindow.getWindow() != null) {
+                final View decor = mService.mWindow.getWindow().peekDecorView();
+                if (decor != null && decor.getWindowInsetsController() != null) {
+                    decor.getWindowInsetsController().setImeCaptionBarInsetsHeight(0);
+                }
+            }
+            uninstallNavigationBarFrameIfNecessary();
+            return;
+        }
+        if (!mImeDrawsImeNavBar || mNavigationBarFrame == null) {
             return;
         }
         final Insets systemInsets = getSystemInsets();
@@ -413,12 +442,13 @@ final class NavigationBarController implements Window.DecorCallback,
         }
 
         final boolean prevShowImeSwitcherButtonInNavBar = showImeSwitcherButtonInNavBar();
-        mImeDrawsImeNavBar =
-                (navButtonFlags & InputMethodNavButtonFlags.IME_DRAWS_IME_NAV_BAR) != 0;
-        mShowImeSwitcherButton =
-                (navButtonFlags & InputMethodNavButtonFlags.SHOW_IME_SWITCHER_BUTTON) != 0;
-        mImeSwitcherButtonEnabled =
-                (navButtonFlags & InputMethodNavButtonFlags.IME_SWITCHER_BUTTON_ENABLED) != 0;
+        final boolean yasHideImeSpace = isYasHideImeSpaceEnabled();
+        mImeDrawsImeNavBar = !yasHideImeSpace
+                && (navButtonFlags & InputMethodNavButtonFlags.IME_DRAWS_IME_NAV_BAR) != 0;
+        mShowImeSwitcherButton = !yasHideImeSpace
+                && (navButtonFlags & InputMethodNavButtonFlags.SHOW_IME_SWITCHER_BUTTON) != 0;
+        mImeSwitcherButtonEnabled = !yasHideImeSpace
+                && (navButtonFlags & InputMethodNavButtonFlags.IME_SWITCHER_BUTTON_ENABLED) != 0;
 
         mService.mWindow.getWindow().getDecorView().getWindowInsetsController()
                 .setImeCaptionBarInsetsHeight(getImeCaptionBarHeight(mImeDrawsImeNavBar));

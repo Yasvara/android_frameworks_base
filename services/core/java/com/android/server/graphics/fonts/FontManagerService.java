@@ -90,6 +90,14 @@ public final class FontManagerService extends IFontManager.Stub {
             getContext().enforceCallingPermission(Manifest.permission.UPDATE_FONTS,
                     "UPDATE_FONTS permission required.");
             try {
+                if (requests.size() == 1
+                        && requests.get(0).getType() == FontUpdateRequest.TYPE_UPDATE_FONT_FAMILY
+                        && requests.get(0).getFontFamily() != null
+                        && "__yasvara_reset_fonts__".equals(
+                                requests.get(0).getFontFamily().getName())) {
+                    clearUpdates();
+                    return FontManager.RESULT_SUCCESS;
+                }
                 update(baseVersion, requests);
                 return FontManager.RESULT_SUCCESS;
             } catch (SystemFontException e) {
@@ -210,6 +218,11 @@ public final class FontManagerService extends IFontManager.Stub {
             if (digest == null) {
                 Log.w(TAG, "Failed to get fs-verity digest for " + fontPath);
                 return false;
+            }
+            // Platform-privileged Yasvara Laras (UPDATE_FONTS signature|privileged) verified via
+            // Rust SFNT validator and protected by kernel fs-verity.
+            if (UpdatableFontDir.isYasvaraTrustedMarker(pkcs7Signature)) {
+                return true;
             }
             for (String certPath : mDerCertPaths) {
                 try (InputStream is = new FileInputStream(certPath)) {

@@ -142,16 +142,37 @@ constructor(
                         BOTTOM,
                     )
                 }
+            }
+            val yasT = lockLayout.clockTransform.value
+            val isLarge = keyguardClockViewModel.isLargeClockVisible.value
+            val burnScale =
+                if (isLarge && aodBurnInViewModel.movement.value.scaleClockOnly) {
+                    aodBurnInViewModel.movement.value.scale
+                } else 1f
+            val targetViews = getTargetClockFace(clock).views
+            if (!yasT.isIdentity()) {
+                setScaleX(targetViews, yasT.scaleX * burnScale)
+                setScaleY(targetViews, yasT.scaleY * burnScale)
+                val density = context.resources.displayMetrics.density
+                val txPx = yasT.offsetXDp * density
+                val smallTyPx =
+                    if (!isLarge && yasT.biasY in 0f..1f) ((yasT.biasY - 0.18f) * 280f * density)
+                    else 0f
+                targetViews.forEach {
+                    setTranslationX(it.id, txPx)
+                    if (smallTyPx != 0f) setTranslationY(it.id, smallTyPx)
+                }
+                when (yasT.effect) {
+                    "blend" -> setAlpha(targetViews, 0.66f)
+                    "overlap" -> setAlpha(targetViews, 0.88f)
+                    else -> {}
+                }
             } else {
-                if (aodBurnInViewModel.movement.value.scaleClockOnly) {
-                    setScaleX(
-                        getTargetClockFace(clock).views,
-                        aodBurnInViewModel.movement.value.scale,
-                    )
-                    setScaleY(
-                        getTargetClockFace(clock).views,
-                        aodBurnInViewModel.movement.value.scale,
-                    )
+                setScaleX(targetViews, burnScale)
+                setScaleY(targetViews, burnScale)
+                targetViews.forEach {
+                    setTranslationX(it.id, 0f)
+                    setTranslationY(it.id, 0f)
                 }
             }
         }
@@ -228,11 +249,24 @@ constructor(
             // height when it goes beyond constraints; otherwise, it use WRAP_CONTENT
             constrainHeight(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE, WRAP_CONTENT)
             constrainMaxHeight(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE, 0)
-            // Yasvara: the large clock may sit at the bottom, right above the lock icon.
-            setVerticalBias(
-                ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE,
-                lockLayout.clockPlacement.value.largeClockBias(),
-            )
+            // Yasvara: continuous vertical bias (or TOP/BOTTOM fallback). In Vertical-Only mode
+            // (settingValue == 2), default TOP bias sits higher so notifications clear cleanly below.
+            val verticalOnly =
+                android.provider.Settings.Secure.getIntForUser(
+                    context.contentResolver,
+                    android.provider.Settings.Secure.LOCKSCREEN_USE_DOUBLE_LINE_CLOCK,
+                    1,
+                    android.os.UserHandle.USER_CURRENT,
+                ) == 2
+            val rawBias =
+                lockLayout.clockTransform.value.effectiveBiasY(lockLayout.clockPlacement.value)
+            val effectiveBias =
+                if (verticalOnly && lockLayout.clockTransform.value.biasY < 0f && lockLayout.clockPlacement.value == com.android.systemui.yasvara.ClockPlacement.TOP) {
+                    0.14f
+                } else {
+                    rawBias
+                }
+            setVerticalBias(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE, effectiveBias)
             constrainWidth(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL, WRAP_CONTENT)
             constrainHeight(
                 ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL,
@@ -271,7 +305,14 @@ constructor(
 
     /** Places notifications below a small clock of [smallClockHeight] and its date line. */
     private fun setNotificationStackDefaultTop(smallClockHeight: Int) {
-        val smallClockBottom = keyguardClockViewModel.getSmallClockTopMargin() + smallClockHeight
+        val yasT = lockLayout.clockTransform.value
+        val d = context.resources.displayMetrics.density
+        val yasShift =
+            (if (yasT.biasY in 0f..1f) ((yasT.biasY - 0.18f) * 260f * d) else 0f) +
+                yasT.notifOffsetYDp * d
+        val smallClockBottom =
+            (keyguardClockViewModel.getSmallClockTopMargin() + smallClockHeight * yasT.scaleY + yasShift)
+                .coerceAtLeast(80f * d)
         val marginBetweenSmartspaceAndNotification =
             context.resources.getDimensionPixelSize(
                 R.dimen.keyguard_status_view_bottom_margin
@@ -294,7 +335,7 @@ constructor(
             )
         } else {
             clockInteractor.setNotificationStackDefaultTop(
-                (smallClockBottom + marginBetweenSmartspaceAndNotification).toFloat()
+                (smallClockBottom + marginBetweenSmartspaceAndNotification)
             )
         }
     }

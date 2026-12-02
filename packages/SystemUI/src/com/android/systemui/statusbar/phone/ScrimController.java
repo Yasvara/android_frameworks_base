@@ -1085,16 +1085,21 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
                         //  expansion fraction.
                         float kacaScale =
                                 com.android.systemui.yasvara.theme.YasKacaState.scrimAlphaScale;
-                        if (com.android.systemui.yasvara.theme.YasKacaState.qsConfig
-                                .isCustomSkinActive()) {
+                        final boolean isCustomSkin = com.android.systemui.yasvara.theme.YasKacaState
+                                .qsConfig.isCustomSkinActive();
+                        if (isCustomSkin) {
                             // Keep Liquid Glass wallpaper blur luminous in HyperOS 4 / ColorOS 16
                             kacaScale = Math.min(kacaScale, 0.24f);
                         }
                         mBehindAlpha =
                                 mState.getBehindAlpha() * mPanelExpansionFraction * kacaScale;
                         mBehindTint = mState.getBehindTint();
-                        mNotificationsAlpha =
-                                mState.getNotifAlpha() * mPanelExpansionFraction * kacaScale;
+                        // Custom skins float cards directly over full-screen Kaca wallpaper blur;
+                        // suppress AOSP's rounded dark notification sheet curtain that otherwise
+                        // sweeps behind collapsing Control Center tiles.
+                        mNotificationsAlpha = isCustomSkin
+                                ? 0f
+                                : mState.getNotifAlpha() * mPanelExpansionFraction * kacaScale;
                         mNotificationsTint = mState.getNotifTint();
                     } else {
                         mBehindAlpha = mLargeScreenShadeInterpolator.getBehindScrimAlpha(

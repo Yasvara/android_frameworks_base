@@ -82,6 +82,10 @@ public class KeyguardSliceView extends LinearLayout {
     private Runnable mContentChangeListener;
     private boolean mHasHeader;
     private View.OnClickListener mOnClickListener;
+    private String mYasDateStyle = "stock";
+    private CharSequence mRawTitle;
+    private float mDefaultTitleTextSizePx = -1f;
+    private android.graphics.Typeface mDefaultTitleTypeface;
 
     public KeyguardSliceView(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -108,6 +112,127 @@ public class KeyguardSliceView extends LinearLayout {
         mIconSize = (int) mContext.getResources().getDimension(R.dimen.widget_icon_size);
         mIconSizeWithHeader = (int) mContext.getResources().getDimension(R.dimen.header_icon_size);
         mTitle.setBreakStrategy(LineBreaker.BREAK_STRATEGY_BALANCED);
+        mDefaultTitleTextSizePx = mTitle.getTextSize();
+        mDefaultTitleTypeface = mTitle.getTypeface();
+    }
+
+    /**
+     * Yasvara multi-style Lock Screen calendar/date renderer (`stock`, `full`, `pill`,
+     * `stacked`, `slash`, `mono`), shared 1:1 between real Lock Screen and Studio preview.
+     */
+    public void setYasDateStyle(String style) {
+        final String next = (style == null || style.isEmpty()) ? "stock" : style;
+        if (next.equals(mYasDateStyle) && mTitle != null && mTitle.getText().length() > 0) {
+            return;
+        }
+        mYasDateStyle = next;
+        applyYasDateStyle();
+    }
+
+    private void applyYasDateStyle() {
+        if (mTitle == null) return;
+        final float d = getResources().getDisplayMetrics().density;
+        final java.util.Date now = new java.util.Date();
+        final java.util.Locale loc = java.util.Locale.getDefault();
+        final String style = mYasDateStyle == null ? "stock" : mYasDateStyle;
+
+        mTitle.setLetterSpacing(0f);
+        mTitle.setSingleLine(false);
+        mTitle.setMaxLines(2);
+        mTitle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        if (mDefaultTitleTextSizePx > 0f) {
+            mTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, mDefaultTitleTextSizePx);
+        }
+        if (mDefaultTitleTypeface != null) {
+            mTitle.setTypeface(mDefaultTitleTypeface);
+        }
+        mTitle.setBackground(null);
+        mTitle.setPadding(0, 0, 0, 0);
+
+        switch (style) {
+            case "full": {
+                String fmt = new java.text.SimpleDateFormat("EEEE, MMMM d", loc).format(now);
+                mTitle.setText(fmt);
+                mTitle.setLetterSpacing(0.01f);
+                break;
+            }
+            case "pill": {
+                String fmt = new java.text.SimpleDateFormat("EEE · MMM d", loc)
+                        .format(now).toUpperCase(loc);
+                mTitle.setText(fmt);
+                mTitle.setLetterSpacing(0.08f);
+                if (mDefaultTitleTextSizePx > 0f) {
+                    mTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                            mDefaultTitleTextSizePx * 0.78f);
+                }
+                mTitle.setTypeface(android.graphics.Typeface.create(
+                        "sans-serif-medium", android.graphics.Typeface.NORMAL));
+                android.graphics.drawable.GradientDrawable bg =
+                        new android.graphics.drawable.GradientDrawable();
+                bg.setColor(Color.argb(46, 255, 255, 255));
+                bg.setStroke((int) Math.max(1f, d), Color.argb(92, 255, 255, 255));
+                bg.setCornerRadius(999f * d);
+                mTitle.setBackground(bg);
+                int px = (int) (13f * d);
+                int py = (int) (5f * d);
+                mTitle.setPadding(px, py, px, py);
+                break;
+            }
+            case "stacked": {
+                String dayNum = new java.text.SimpleDateFormat("dd", loc).format(now);
+                String monthDay = new java.text.SimpleDateFormat("MMM · EEE", loc)
+                        .format(now).toUpperCase(loc);
+                android.text.SpannableStringBuilder sb =
+                        new android.text.SpannableStringBuilder(dayNum + "\n" + monthDay);
+                sb.setSpan(new android.text.style.RelativeSizeSpan(1.55f), 0, dayNum.length(),
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                        0, dayNum.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new android.text.style.RelativeSizeSpan(0.72f),
+                        dayNum.length() + 1, sb.length(),
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                mTitle.setText(sb);
+                mTitle.setGravity(Gravity.CENTER_HORIZONTAL);
+                mTitle.setLineSpacing(0f, 0.92f);
+                android.graphics.drawable.GradientDrawable bg =
+                        new android.graphics.drawable.GradientDrawable();
+                bg.setColor(Color.argb(56, 15, 20, 30));
+                bg.setStroke((int) Math.max(1f, d), Color.argb(84, 255, 255, 255));
+                bg.setCornerRadius(16f * d);
+                mTitle.setBackground(bg);
+                int px = (int) (14f * d);
+                int py = (int) (8f * d);
+                mTitle.setPadding(px, py, px, py);
+                break;
+            }
+            case "slash": {
+                String fmt = new java.text.SimpleDateFormat("MM / dd · EEE", loc)
+                        .format(now).toUpperCase(loc);
+                mTitle.setText(fmt);
+                mTitle.setLetterSpacing(0.06f);
+                mTitle.setTypeface(android.graphics.Typeface.create(
+                        "sans-serif-medium", android.graphics.Typeface.NORMAL));
+                break;
+            }
+            case "mono": {
+                String fmt = new java.text.SimpleDateFormat("EEE // dd MMM yyyy", loc)
+                        .format(now).toUpperCase(loc);
+                mTitle.setText(fmt);
+                mTitle.setLetterSpacing(0.05f);
+                if (mDefaultTitleTextSizePx > 0f) {
+                    mTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                            mDefaultTitleTextSizePx * 0.80f);
+                }
+                mTitle.setTypeface(android.graphics.Typeface.MONOSPACE);
+                break;
+            }
+            default: {
+                if (mRawTitle != null) {
+                    mTitle.setText(mRawTitle);
+                }
+                break;
+            }
+        }
     }
 
     @Override
@@ -144,7 +269,11 @@ public class KeyguardSliceView extends LinearLayout {
 
             SliceItem mainTitle = header.getTitleItem();
             CharSequence title = mainTitle != null ? mainTitle.getText() : null;
+            mRawTitle = title;
             mTitle.setText(title);
+            if (!"stock".equals(mYasDateStyle)) {
+                applyYasDateStyle();
+            }
             if (header.getPrimaryAction() != null
                     && header.getPrimaryAction().getAction() != null) {
                 clickActions.put(mTitle, header.getPrimaryAction().getAction());

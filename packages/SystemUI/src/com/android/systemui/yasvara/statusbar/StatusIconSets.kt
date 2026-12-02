@@ -40,13 +40,16 @@ import kotlinx.coroutines.flow.flowOf
  */
 object StatusIconSets {
     const val AOSP = "aosp"
+    const val HYPEROS4 = "yas-hyperos4"
+    const val COLOROS16 = "yas-coloros16"
+    const val IOS = "yas-ios"
     const val WEDGE = "yas-wedge"
     const val BLOCKS = "yas-blocks"
     const val DOTS = "yas-dots"
     const val OUTLINE = "yas-outline"
     const val THIN = "yas-mono-thin"
 
-    val IDS = setOf(AOSP, WEDGE, BLOCKS, DOTS, OUTLINE, THIN)
+    val IDS = setOf(AOSP, HYPEROS4, COLOROS16, IOS, WEDGE, BLOCKS, DOTS, OUTLINE, THIN)
 
     /**
      * The set the user chose, as the status bar binders read it. Set by
@@ -55,9 +58,17 @@ object StatusIconSets {
      */
     val current = MutableStateFlow(AOSP)
 
+    /** Per-icon theme overrides (null = inherit [current]). */
+    val signalOverride = MutableStateFlow<String?>(null)
+    val wifiOverride = MutableStateFlow<String?>(null)
+    val slotsOverride = MutableStateFlow<String?>(null)
+
     /** The style of set [id], or null for the stock icons. */
     fun style(id: String): IconStyle? =
         when (id) {
+            HYPEROS4 -> IconStyle.HYPEROS4
+            COLOROS16 -> IconStyle.COLOROS16
+            IOS -> IconStyle.IOS
             WEDGE -> IconStyle.WEDGE
             BLOCKS -> IconStyle.BLOCKS
             DOTS -> IconStyle.DOTS
@@ -67,7 +78,8 @@ object StatusIconSets {
         }
 
     /** The set [view] shows now; see [forView]. */
-    fun currentFor(view: View): String = StatusBarPreviews.of(view)?.iconSet?.value ?: current.value
+    fun currentFor(view: View): String =
+        StatusBarPreviews.of(view)?.iconSet?.value ?: slotsOverride.value ?: current.value
 
     /**
      * The set [view] shows: the user's, or the one its status bar preview drafts. Call once the
@@ -77,9 +89,45 @@ object StatusIconSets {
         val draft = StatusBarPreviews.of(view)?.iconSet ?: flowOf(null)
         return combine(current, draft) { chosen, drafted -> drafted ?: chosen }.distinctUntilChanged()
     }
+
+    /** Per-icon override flow for mobile signal. */
+    fun forSignalView(view: View): Flow<String> {
+        val draft = StatusBarPreviews.of(view)?.iconSet ?: flowOf(null)
+        return combine(current, signalOverride, draft) { base, over, drafted ->
+                drafted ?: over ?: base
+            }
+            .distinctUntilChanged()
+    }
+
+    /** Per-icon override flow for Wi-Fi. */
+    fun forWifiView(view: View): Flow<String> {
+        val draft = StatusBarPreviews.of(view)?.iconSet ?: flowOf(null)
+        return combine(current, wifiOverride, draft) { base, over, drafted ->
+                drafted ?: over ?: base
+            }
+            .distinctUntilChanged()
+    }
+
+    /** Per-icon override flow for status bar system slots. */
+    fun forSlotsView(view: View): Flow<String> {
+        val draft = StatusBarPreviews.of(view)?.iconSet ?: flowOf(null)
+        return combine(current, slotsOverride, draft) { base, over, drafted ->
+                drafted ?: over ?: base
+            }
+            .distinctUntilChanged()
+    }
 }
 
 enum class IconStyle {
+    /** Clean-room HyperOS 4 geometric rounded-capsule bars and smooth Wi-Fi arcs. */
+    HYPEROS4,
+
+    /** Clean-room ColorOS 16 sleek balanced rounded bars and open geometric arcs. */
+    COLOROS16,
+
+    /** Clean-room iOS classic thick rounded pill signal bars and tight symmetric Wi-Fi arcs. */
+    IOS,
+
     /** The classic Android shapes, redrawn: a wedge and a fan filled to the level. */
     WEDGE,
 
@@ -285,11 +333,66 @@ class YasSignalDrawable(context: Context, private val style: IconStyle) :
         val lit = (packed and 0xff).coerceIn(0, bars)
         val cut = SignalDrawable.getState(packed) == STATE_CUT
         when (style) {
+            IconStyle.HYPEROS4 -> drawHyperOs4(canvas, lit, bars, cut)
+            IconStyle.COLOROS16 -> drawColorOs16(canvas, lit, bars, cut)
+            IconStyle.IOS -> drawIos(canvas, lit, bars, cut)
             IconStyle.WEDGE -> drawWedge(canvas, lit, bars, cut)
             IconStyle.BLOCKS -> drawBlocks(canvas, lit, bars, cut)
             IconStyle.DOTS -> drawDots(canvas, lit, bars, cut)
             IconStyle.OUTLINE -> drawOutline(canvas, lit, bars, cut)
             IconStyle.THIN -> drawThin(canvas, lit, bars, cut)
+        }
+    }
+
+    private fun drawHyperOs4(canvas: Canvas, lit: Int, bars: Int, cut: Boolean) {
+        // HyperOS 4: bold wide pill capsules with tight spacing & punchy stair heights
+        val gap = if (bars == 4) 1.55f else 1.15f
+        val width = (W - (bars - 1) * gap) / bars
+        val r = width * 0.48f
+        for (i in 0 until bars) {
+            val left = i * (width + gap)
+            if (cut && i == bars - 1) {
+                drawExclamation(canvas, left + width / 2f, weight = 1.6f)
+                continue
+            }
+            val frac = 0.30f + 0.70f * (i.toFloat() / (bars - 1).coerceAtLeast(1))
+            val top = H - H * frac
+            canvas.drawRoundRect(left, top, left + width, H, r, r, if (i < lit) full else empty)
+        }
+    }
+
+    private fun drawColorOs16(canvas: Canvas, lit: Int, bars: Int, cut: Boolean) {
+        // ColorOS 16: sleek slender semi-square vertical columns with generous open gaps
+        val gap = if (bars == 4) 2.55f else 1.95f
+        val width = (W - (bars - 1) * gap) / bars
+        val r = 0.75f
+        for (i in 0 until bars) {
+            val left = i * (width + gap)
+            if (cut && i == bars - 1) {
+                drawExclamation(canvas, left + width / 2f, weight = 1.35f)
+                continue
+            }
+            val frac = 0.36f + 0.64f * (i.toFloat() / (bars - 1).coerceAtLeast(1))
+            val top = H - H * frac
+            canvas.drawRoundRect(left, top, left + width, H, r, r, if (i < lit) full else empty)
+        }
+    }
+
+    private fun drawIos(canvas: Canvas, lit: Int, bars: Int, cut: Boolean) {
+        // iOS: classic thick full-pill capsules with steep progressive height curve
+        val gap = if (bars == 4) 1.35f else 1.0f
+        val width = (W - (bars - 1) * gap) / bars
+        val r = width * 0.50f
+        val curve = floatArrayOf(0.24f, 0.44f, 0.68f, 0.88f, 1.0f)
+        for (i in 0 until bars) {
+            val left = i * (width + gap)
+            if (cut && i == bars - 1) {
+                drawExclamation(canvas, left + width / 2f, weight = 1.65f)
+                continue
+            }
+            val frac = if (bars == 4) curve[i + 1] * 0.98f else curve[i]
+            val top = H - H * frac
+            canvas.drawRoundRect(left, top, left + width, H, r, r, if (i < lit) full else empty)
         }
     }
 
@@ -414,6 +517,9 @@ class YasWifiDrawable(context: Context, private val style: IconStyle, private va
     override fun drawIcon(canvas: Canvas) {
         val lit = level.coerceIn(0, 4)
         when (style) {
+            IconStyle.HYPEROS4 -> drawHyperOs4(canvas, lit)
+            IconStyle.COLOROS16 -> drawColorOs16(canvas, lit)
+            IconStyle.IOS -> drawIos(canvas, lit)
             IconStyle.WEDGE -> drawWedge(canvas, lit)
             IconStyle.BLOCKS -> drawBlocks(canvas, lit)
             IconStyle.DOTS -> drawDots(canvas, lit)
@@ -426,6 +532,45 @@ class YasWifiDrawable(context: Context, private val style: IconStyle, private va
                 W + ERROR_EXTRA - 1.2f,
                 weight = if (style == IconStyle.THIN) 1.2f else 1.6f,
             )
+        }
+    }
+
+    private fun drawHyperOs4(canvas: Canvas, lit: Int) {
+        val cx = W / 2f
+        val cy = 10.9f
+        canvas.drawCircle(cx, cy, 1.35f, if (lit > 0) full else empty)
+        stroke.strokeWidth = 1.75f
+        emptyStroke.strokeWidth = 1.75f
+        val radii = floatArrayOf(4.2f, 7.1f, 10.0f)
+        for (i in radii.indices) {
+            val paint = if (i + 1 < lit) stroke else emptyStroke
+            canvas.drawPath(arc(cx, cy, radii[i], 43f), paint)
+        }
+    }
+
+    private fun drawColorOs16(canvas: Canvas, lit: Int) {
+        val cx = W / 2f
+        val cy = 11.1f
+        canvas.drawCircle(cx, cy, 1.25f, if (lit > 0) full else empty)
+        stroke.strokeWidth = 1.55f
+        emptyStroke.strokeWidth = 1.55f
+        val radii = floatArrayOf(4.1f, 7.0f, 9.9f)
+        for (i in radii.indices) {
+            val paint = if (i + 1 < lit) stroke else emptyStroke
+            canvas.drawPath(arc(cx, cy, radii[i], 46f), paint)
+        }
+    }
+
+    private fun drawIos(canvas: Canvas, lit: Int) {
+        val cx = W / 2f
+        val cy = 10.8f
+        canvas.drawCircle(cx, cy, 1.55f, if (lit > 0) full else empty)
+        stroke.strokeWidth = 1.95f
+        emptyStroke.strokeWidth = 1.95f
+        val radii = floatArrayOf(4.4f, 7.3f, 10.1f)
+        for (i in radii.indices) {
+            val paint = if (i + 1 < lit) stroke else emptyStroke
+            canvas.drawPath(arc(cx, cy, radii[i], 41f), paint)
         }
     }
 

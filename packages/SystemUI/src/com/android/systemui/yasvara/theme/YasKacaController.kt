@@ -178,6 +178,9 @@ object YasKacaState {
     /** True ONLY during an active/settling horizontal Notif <-> CC switch (eliminates 0.98 pull jitter). */
     @Volatile @JvmField var isHorizontalSwitching: Boolean = false
 
+    /** True while finger is actively dragging a horizontal Notif <-> CC switch (prevents frame-0 reset). */
+    @Volatile @JvmField var isHorizontalSwitchDragging: Boolean = false
+
     /** True from ACTION_DOWN when pulling directly into Control Center (blocks Notif bleed on frame 0). */
     @Volatile @JvmField var isPullingControlCenter: Boolean = false
 

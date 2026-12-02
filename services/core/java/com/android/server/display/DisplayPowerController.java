@@ -2561,12 +2561,60 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
                 mPendingScreenOff = false;
                 mPowerState.dismissColorFadeResources();
             } else if (performScreenOffTransition
-                    && mPowerState.prepareColorFade(mContext,
-                    mColorFadeFadesConfig
-                            ? ColorFade.MODE_FADE : ColorFade.MODE_COOL_DOWN)
                     && mPowerState.getScreenState() != Display.STATE_OFF) {
-                // Perform the screen off animation.
-                mColorFadeOffAnimator.start();
+                final String yasOff = android.os.SystemProperties.get(
+                        "persist.yasvara.screen_off", "aosp");
+                final int fadeMode;
+                final long fadeDurationMs;
+                final boolean customCinema;
+                switch (yasOff) {
+                    case "crt_h":
+                        fadeMode = ColorFade.MODE_CRT_H;
+                        fadeDurationMs = 340L;
+                        customCinema = true;
+                        break;
+                    case "crt_v":
+                        fadeMode = ColorFade.MODE_CRT_V;
+                        fadeDurationMs = 340L;
+                        customCinema = true;
+                        break;
+                    case "scale":
+                        fadeMode = ColorFade.MODE_SCALE;
+                        fadeDurationMs = 300L;
+                        customCinema = true;
+                        break;
+                    case "iris":
+                        fadeMode = ColorFade.MODE_IRIS;
+                        fadeDurationMs = 330L;
+                        customCinema = true;
+                        break;
+                    case "shutter":
+                        fadeMode = ColorFade.MODE_SHUTTER;
+                        fadeDurationMs = 320L;
+                        customCinema = true;
+                        break;
+                    case "blur_fade":
+                        fadeMode = ColorFade.MODE_BLUR_FADE;
+                        fadeDurationMs = 340L;
+                        customCinema = true;
+                        break;
+                    default:
+                        fadeMode = mColorFadeFadesConfig
+                                ? ColorFade.MODE_FADE : ColorFade.MODE_COOL_DOWN;
+                        fadeDurationMs = COLOR_FADE_OFF_ANIMATION_DURATION_MILLIS;
+                        customCinema = false;
+                        break;
+                }
+                if (mPowerState.prepareColorFade(mContext, fadeMode)) {
+                    // Perform the hardware 120 Hz GPU screen off animation.
+                    mColorFadeOffAnimator.setInterpolator(customCinema
+                            ? new android.view.animation.LinearInterpolator()
+                            : new android.view.animation.AccelerateDecelerateInterpolator());
+                    mColorFadeOffAnimator.setDuration(fadeDurationMs);
+                    mColorFadeOffAnimator.start();
+                } else {
+                    mColorFadeOffAnimator.end();
+                }
             } else {
                 // Skip the screen off animation and add a black surface to hide the
                 // contents of the screen.

@@ -38,6 +38,7 @@ import com.android.systemui.plugins.keyguard.ui.clocks.ClockPreviewConfig
 import com.android.systemui.plugins.keyguard.ui.clocks.ClockViewIds
 import com.android.systemui.shared.clocks.ClockRegistry
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.DIM_ALPHA
+import com.android.systemui.yasvara.ClockTransform
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
@@ -77,6 +78,7 @@ object KeyguardPreviewClockViewBinder {
         updateClockAppearance: suspend (ClockController, Resources) -> Unit,
         clockPreviewConfig: ClockPreviewConfig,
         largeClockBias: Flow<Float> = flowOf(0.5f),
+        clockTransform: Flow<ClockTransform> = flowOf(ClockTransform.DEFAULT),
     ) {
         rootView.repeatWhenAttached {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -87,14 +89,15 @@ object KeyguardPreviewClockViewBinder {
                                 viewModel.previewClockSize,
                                 viewModel.showClock,
                                 largeClockBias,
+                                clockTransform,
                                 ::PreviewClockState,
                             )
-                            .collect { (currentClock, clockSize, showClock, bias) ->
+                            .collect { (currentClock, clockSize, showClock, bias, transform) ->
                                 if (currentClock === lastClock) {
-                                    // Only the placement changed: move the clock, keep its views.
+                                    // Only placement or stretch transform changed: update live at 120 Hz.
                                     applyPreviewConstraints(
                                         clockPreviewConfig, rootView, currentClock, clockSize,
-                                        showClock, bias,
+                                        showClock, bias, transform,
                                     )
                                     return@collect
                                 }
@@ -126,6 +129,7 @@ object KeyguardPreviewClockViewBinder {
                                     clockSize,
                                     showClock,
                                     bias,
+                                    transform,
                                 )
                             }
                     }
@@ -151,6 +155,7 @@ object KeyguardPreviewClockViewBinder {
         clockSize: ClockSizeSetting?,
         showClock: Boolean,
         largeClockBias: Float,
+        transform: ClockTransform,
     ) {
         val shouldFadeIn = (currentShowClock == false) && showClock
 
@@ -163,14 +168,55 @@ object KeyguardPreviewClockViewBinder {
             }
         previewClock.largeClock.layout.applyPreviewConstraints(configWithUpdatedLockId, cs)
         previewClock.smallClock.layout.applyPreviewConstraints(configWithUpdatedLockId, cs)
-        cs.setVerticalBias(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE, largeClockBias)
+        val effectiveBias = if (transform.biasY in 0f..1f) transform.biasY else largeClockBias
+        cs.setVerticalBias(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE, effectiveBias)
         cs.applyTo(rootView)
+
+        val density = rootView.resources.displayMetrics.density
+        val txPx = transform.offsetXDp * density
+        val smallTyPx =
+            if (transform.biasY in 0f..1f) ((transform.biasY - 0.18f) * 260f * density) else 0f
+        previewClock.largeClock.layout.views.forEach { v ->
+            ClockTransform.applyClockVisuals(
+                v = v,
+                t = transform,
+                txPx = txPx,
+                tyPx = 0f,
+            )
+        }
+        previewClock.smallClock.layout.views.forEach { v ->
+            ClockTransform.applyClockVisuals(
+                v = v,
+                t = transform,
+                txPx = txPx,
+                tyPx = smallTyPx,
+            )
+        }
+        // Shift Smartspace / Date views (including keyguard_slice_view) live in preview!
+        val dateTx = transform.dateOffsetXDp * density
+        val dateTy = transform.dateOffsetYDp * density + smallTyPx
+        listOf(
+                com.android.systemui.res.R.id.keyguard_slice_view,
+                com.android.systemui.shared.R.id.date_smartspace_view,
+                com.android.systemui.shared.R.id.date_smartspace_view_large,
+                com.android.systemui.shared.R.id.weather_smartspace_view_large,
+                com.android.systemui.shared.R.id.bc_smartspace_view,
+            )
+            .forEach { id ->
+                rootView.findViewById<View>(id)?.let { dv ->
+                    dv.translationX = dateTx
+                    dv.translationY = dateTy
+                    ClockTransform.applyDateStyle(dv, transform.dateStyle)
+                }
+            }
+        rootView.requestLayout()
 
         // When previewClockSize is the initial value, make both clocks invisible to avoid flicker
         val largeClockVisibility =
             if (showClock)
                 when (clockSize) {
-                    ClockSizeSetting.DYNAMIC -> VISIBLE
+                    ClockSizeSetting.DYNAMIC,
+                    ClockSizeSetting.LARGE -> VISIBLE
                     ClockSizeSetting.SMALL -> INVISIBLE
                     null -> INVISIBLE
                 }
@@ -178,7 +224,8 @@ object KeyguardPreviewClockViewBinder {
         val smallClockVisibility =
             if (showClock)
                 when (clockSize) {
-                    ClockSizeSetting.DYNAMIC -> INVISIBLE
+                    ClockSizeSetting.DYNAMIC,
+                    ClockSizeSetting.LARGE -> INVISIBLE
                     ClockSizeSetting.SMALL -> VISIBLE
                     null -> INVISIBLE
                 }
@@ -212,5 +259,6 @@ object KeyguardPreviewClockViewBinder {
         val size: ClockSizeSetting,
         val show: Boolean,
         val largeClockBias: Float,
+        val transform: ClockTransform,
     )
 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -37,15 +38,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
@@ -107,6 +111,8 @@ data class YasPowerMenuCallbacks(
     val onRestartRecovery: (() -> Unit)? = null,
     val onRestartBootloader: (() -> Unit)? = null,
     val onRestartFastboot: (() -> Unit)? = null,
+    val onRestartEdl: (() -> Unit)? = null,
+    val onRestartSystemUi: (() -> Unit)? = null,
     val onEmergency: (() -> Unit)? = null,
     val onLockdown: (() -> Unit)? = null,
     val onDismiss: () -> Unit,
@@ -283,7 +289,7 @@ fun HyperOs4PowerMenuScreen(
     ) {
         val hasGlass = LocalYasBlurRegionCollector.current != null
 
-        Box(
+        BoxWithConstraints(
             modifier =
                 modifier
                     .fillMaxSize()
@@ -295,398 +301,437 @@ fun HyperOs4PowerMenuScreen(
                     )
                     .windowInsetsPadding(WindowInsets.systemBars),
         ) {
-            // Center vertical slider column (intercepts taps so clicking pill doesn't dismiss).
-            Column(
-                modifier =
-                    Modifier.align(Alignment.Center)
-                        .clickable(
+            val isLandscape = maxWidth > maxHeight || maxHeight < 520.dp
+            val sliderHeightDp =
+                if (isLandscape) {
+                    (maxHeight - 108.dp).coerceIn(210.dp, 286.dp)
+                } else {
+                    HyperPowerTokens.SliderHeight
+                }
+            val labelGapDp = if (isLandscape) 12.dp else HyperPowerTokens.LabelMargin
+            val endIconPadDp = if (isLandscape) 18.dp else HyperPowerTokens.EndIconMargin
+            val dotGroupOffDp = if (isLandscape) 56.dp else HyperPowerTokens.DotGroupOffset
+            val bottomAlpha =
+                (enterProgress.value * (1f - dragAbs * 2.2f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+
+            val sliderColumn: @Composable () -> Unit = {
+                Column(
+                    modifier =
+                        Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = {},
                         ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // Top external label: "Power off"
-                val powerLabelAlpha =
-                    (enterProgress.value *
-                            if (dragProgress.value < -0.15f) {
-                                (1f - (abs(dragProgress.value) - 0.15f) * 2.2f).coerceIn(0f, 1f)
-                            } else {
-                                1f
-                            })
-                        .coerceIn(0f, 1f)
-                Text(
-                    text = "Power off",
-                    color =
-                        if (triggerMode == HyperPowerTokens.MODE_SHUTDOWN) {
-                            Color(0xFFFF8A80)
-                        } else {
-                            Color.White
-                        },
-                    fontSize = HyperPowerTokens.LabelSize,
-                    fontWeight =
-                        if (triggerMode == HyperPowerTokens.MODE_SHUTDOWN) {
-                            FontWeight.SemiBold
-                        } else {
-                            FontWeight.Medium
-                        },
-                    modifier =
-                        Modifier.padding(bottom = HyperPowerTokens.LabelMargin)
-                            .graphicsLayer { alpha = powerLabelAlpha },
-                )
-
-                // Expanding vertical pill capsule (`84dp` -> `338dp`).
-                val currentHeightDp =
-                    HyperPowerTokens.SliderWidth +
-                        (HyperPowerTokens.SliderHeight - HyperPowerTokens.SliderWidth) *
-                            enterProgress.value
-                val pillShape = RoundedCornerShape(HyperPowerTokens.SliderCorner)
-                val pillBg =
-                    if (hasGlass) HyperPowerTokens.PillGlassBg else HyperPowerTokens.PillFrostBg
-                val maxTravelPx =
-                    with(density) {
-                        ((HyperPowerTokens.SliderHeight - HyperPowerTokens.ThumbActiveSize) * 0.5f)
-                            .toPx()
-                            .coerceAtLeast(1f)
-                    }
-
-                Box(
-                    modifier =
-                        Modifier.width(HyperPowerTokens.SliderWidth)
-                            .height(currentHeightDp)
-                            .graphicsLayer { alpha = enterProgress.value.coerceIn(0f, 1f) }
-                            .yasGlassRegion(cornerRadius = HyperPowerTokens.SliderCorner)
-                            .clip(pillShape)
-                            .background(pillBg)
-                            .border(1.dp, HyperPowerTokens.PillBorder, pillShape)
-                            .pointerInput(Unit) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = true)
-                                    isTouchingThumb = true
-                                    scope.launch {
-                                        thumbTouchExpand.animateTo(1f, tween(100))
-                                    }
-                                    var cumulativeDy = 0f
-                                    var activeMode = HyperPowerTokens.MODE_IDLE
-
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change =
-                                            event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) break
-                                        val dy = change.positionChange().y
-                                        if (dy != 0f) {
-                                            change.consume()
-                                            cumulativeDy += dy
-                                            // Up = +1 (Power off), Down = -1 (Restart).
-                                            val normalized =
-                                                (-cumulativeDy / maxTravelPx).coerceIn(-1f, 1f)
-                                            scope.launch { dragProgress.snapTo(normalized) }
-                                            val nextMode =
-                                                when {
-                                                    normalized >= HyperPowerTokens.TRIGGER_THRESHOLD ->
-                                                        HyperPowerTokens.MODE_SHUTDOWN
-                                                    normalized <= -HyperPowerTokens.TRIGGER_THRESHOLD ->
-                                                        HyperPowerTokens.MODE_REBOOT
-                                                    else -> HyperPowerTokens.MODE_IDLE
-                                                }
-                                            if (nextMode != activeMode) {
-                                                activeMode = nextMode
-                                                triggerMode = nextMode
-                                            }
-                                        }
-                                    }
-
-                                    isTouchingThumb = false
-                                    scope.launch {
-                                        thumbTouchExpand.animateTo(0f, tween(140))
-                                    }
-                                    when (activeMode) {
-                                        HyperPowerTokens.MODE_SHUTDOWN ->
-                                            triggerActionAndClose(callbacks.onPowerOff)
-                                        HyperPowerTokens.MODE_REBOOT ->
-                                            triggerActionAndClose(callbacks.onRestart)
-                                        else -> {
-                                            triggerMode = HyperPowerTokens.MODE_IDLE
-                                            scope.launch {
-                                                dragProgress.animateTo(
-                                                    0f,
-                                                    spring(
-                                                        dampingRatio = 0.78f,
-                                                        stiffness = 380f,
-                                                    ),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                    contentAlignment = Alignment.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Canvas layer: luminous velocity-lagging trail + pulsing 3-dot guides.
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val cx = size.width * 0.5f
-                        val cy = size.height * 0.5f
-                        val curP = dragProgress.value
-                        val trailP = trailProgress
-                        val curY = cy - curP * maxTravelPx
-                        val trailY = cy - trailP * maxTravelPx
-
-                        // 1. Velocity-lagging luminous white highlight trail while dragging.
-                        if (abs(curP) > 0.02f) {
-                            val topY = minOf(curY, cy)
-                            val bottomY = maxOf(curY, cy)
-                            val trailTop = minOf(topY, trailY)
-                            val trailBottom = maxOf(bottomY, trailY)
-                            val trailHeight = (trailBottom - trailTop).coerceAtLeast(1f)
-                            val trailBrush =
-                                if (curP > 0f) {
-                                    Brush.verticalGradient(
-                                        colors =
-                                            listOf(
-                                                Color.White.copy(alpha = 0.34f * abs(curP)),
-                                                Color.Transparent,
-                                            ),
-                                        startY = trailTop,
-                                        endY = trailBottom,
-                                    )
+                    // Top external label: "Power off"
+                    val powerLabelAlpha =
+                        (enterProgress.value *
+                                if (dragProgress.value < -0.15f) {
+                                    (1f - (abs(dragProgress.value) - 0.15f) * 2.2f).coerceIn(0f, 1f)
                                 } else {
-                                    Brush.verticalGradient(
-                                        colors =
-                                            listOf(
-                                                Color.Transparent,
-                                                Color.White.copy(alpha = 0.34f * abs(curP)),
-                                            ),
-                                        startY = trailTop,
-                                        endY = trailBottom,
-                                    )
-                                }
-                            drawRoundRect(
-                                brush = trailBrush,
-                                topLeft = Offset(0f, trailTop),
-                                size = Size(size.width, trailHeight),
-                                cornerRadius = CornerRadius(cx, cx),
-                            )
+                                    1f
+                                })
+                            .coerceIn(0f, 1f)
+                    Text(
+                        text = "Power off",
+                        color =
+                            if (triggerMode == HyperPowerTokens.MODE_SHUTDOWN) {
+                                Color(0xFFFF8A80)
+                            } else {
+                                Color.White
+                            },
+                        fontSize = HyperPowerTokens.LabelSize,
+                        fontWeight =
+                            if (triggerMode == HyperPowerTokens.MODE_SHUTDOWN) {
+                                FontWeight.SemiBold
+                            } else {
+                                FontWeight.Medium
+                            },
+                        modifier =
+                            Modifier.padding(bottom = labelGapDp)
+                                .graphicsLayer { alpha = powerLabelAlpha },
+                    )
+
+                    // Expanding vertical pill capsule (`84dp` -> `sliderHeightDp`).
+                    val currentHeightDp =
+                        HyperPowerTokens.SliderWidth +
+                            (sliderHeightDp - HyperPowerTokens.SliderWidth) *
+                                enterProgress.value
+                    val pillShape = RoundedCornerShape(HyperPowerTokens.SliderCorner)
+                    val pillBg =
+                        if (hasGlass) HyperPowerTokens.PillGlassBg else HyperPowerTokens.PillFrostBg
+                    val maxTravelPx =
+                        with(density) {
+                            ((sliderHeightDp - HyperPowerTokens.ThumbActiveSize) * 0.5f)
+                                .toPx()
+                                .coerceAtLeast(1f)
                         }
 
-                        // 2. Pulsing 3-dot directional guides (top pointing up, bottom pointing down).
-                        val dotsVisibility =
-                            ((1f - abs(curP) * 3.0f).coerceIn(0f, 1f)) * enterProgress.value
-                        if (dotsVisibility > 0.02f && size.height > size.width * 2.2f) {
-                            val dotR = HyperPowerTokens.DotDiameter.toPx() * 0.5f
-                            val step = HyperPowerTokens.DotInterval.toPx() + dotR * 2f
-                            val topBase = HyperPowerTokens.DotGroupOffset.toPx()
-                            val bottomBase = size.height - HyperPowerTokens.DotGroupOffset.toPx()
+                    Box(
+                        modifier =
+                            Modifier.width(HyperPowerTokens.SliderWidth)
+                                .height(currentHeightDp)
+                                .graphicsLayer { alpha = enterProgress.value.coerceIn(0f, 1f) }
+                                .yasGlassRegion(cornerRadius = HyperPowerTokens.SliderCorner)
+                                .clip(pillShape)
+                                .background(pillBg)
+                                .border(1.dp, HyperPowerTokens.PillBorder, pillShape)
+                                .pointerInput(maxTravelPx) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = true)
+                                        isTouchingThumb = true
+                                        scope.launch {
+                                            thumbTouchExpand.animateTo(1f, tween(100))
+                                        }
+                                        var cumulativeDy = 0f
+                                        var activeMode = HyperPowerTokens.MODE_IDLE
 
-                            for (i in 0 until 3) {
-                                // Wave propagates outward from center (i = 2 -> 1 -> 0 toward edge).
-                                val wave =
-                                    0.32f + 0.68f * ((sin(dotPhase - (2 - i) * 0.85f) + 1f) * 0.5f)
-                                val alphaDot = (wave * dotsVisibility).coerceIn(0f, 1f)
-                                drawCircle(
-                                    color = Color.White.copy(alpha = alphaDot),
-                                    radius = dotR,
-                                    center = Offset(cx, topBase + i * step),
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change =
+                                                event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!change.pressed) break
+                                            val dy = change.positionChange().y
+                                            if (dy != 0f) {
+                                                change.consume()
+                                                cumulativeDy += dy
+                                                val normalized =
+                                                    (-cumulativeDy / maxTravelPx).coerceIn(-1f, 1f)
+                                                scope.launch { dragProgress.snapTo(normalized) }
+                                                val nextMode =
+                                                    when {
+                                                        normalized >= HyperPowerTokens.TRIGGER_THRESHOLD ->
+                                                            HyperPowerTokens.MODE_SHUTDOWN
+                                                        normalized <= -HyperPowerTokens.TRIGGER_THRESHOLD ->
+                                                            HyperPowerTokens.MODE_REBOOT
+                                                        else -> HyperPowerTokens.MODE_IDLE
+                                                    }
+                                                if (nextMode != activeMode) {
+                                                    activeMode = nextMode
+                                                    triggerMode = nextMode
+                                                }
+                                            }
+                                        }
+
+                                        isTouchingThumb = false
+                                        scope.launch {
+                                            thumbTouchExpand.animateTo(0f, tween(140))
+                                        }
+                                        when (activeMode) {
+                                            HyperPowerTokens.MODE_SHUTDOWN ->
+                                                triggerActionAndClose(callbacks.onPowerOff)
+                                            HyperPowerTokens.MODE_REBOOT ->
+                                                triggerActionAndClose(callbacks.onRestart)
+                                            else -> {
+                                                triggerMode = HyperPowerTokens.MODE_IDLE
+                                                scope.launch {
+                                                    dragProgress.animateTo(
+                                                        0f,
+                                                        spring(
+                                                            dampingRatio = 0.78f,
+                                                            stiffness = 380f,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        // Canvas layer: luminous velocity-lagging trail + pulsing 3-dot guides.
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val cx = size.width * 0.5f
+                            val cy = size.height * 0.5f
+                            val curP = dragProgress.value
+                            val trailP = trailProgress
+                            val curY = cy - curP * maxTravelPx
+                            val trailY = cy - trailP * maxTravelPx
+
+                            if (abs(curP) > 0.02f) {
+                                val topY = minOf(curY, cy)
+                                val bottomY = maxOf(curY, cy)
+                                val trailTop = minOf(topY, trailY)
+                                val trailBottom = maxOf(bottomY, trailY)
+                                val trailHeight = (trailBottom - trailTop).coerceAtLeast(1f)
+                                val trailBrush =
+                                    if (curP > 0f) {
+                                        Brush.verticalGradient(
+                                            colors =
+                                                listOf(
+                                                    Color.White.copy(alpha = 0.34f * abs(curP)),
+                                                    Color.Transparent,
+                                                ),
+                                            startY = trailTop,
+                                            endY = trailBottom,
+                                        )
+                                    } else {
+                                        Brush.verticalGradient(
+                                            colors =
+                                                listOf(
+                                                    Color.Transparent,
+                                                    Color.White.copy(alpha = 0.34f * abs(curP)),
+                                                ),
+                                            startY = trailTop,
+                                            endY = trailBottom,
+                                        )
+                                    }
+                                drawRoundRect(
+                                    brush = trailBrush,
+                                    topLeft = Offset(0f, trailTop),
+                                    size = Size(size.width, trailHeight),
+                                    cornerRadius = CornerRadius(cx, cx),
                                 )
-                                drawCircle(
-                                    color = Color.White.copy(alpha = alphaDot),
-                                    radius = dotR,
-                                    center = Offset(cx, bottomBase - i * step),
+                            }
+
+                            val dotsVisibility =
+                                ((1f - abs(curP) * 3.0f).coerceIn(0f, 1f)) * enterProgress.value
+                            if (dotsVisibility > 0.02f && size.height > size.width * 2.2f) {
+                                val dotR = HyperPowerTokens.DotDiameter.toPx() * 0.5f
+                                val step = HyperPowerTokens.DotInterval.toPx() + dotR * 2f
+                                val topBase = dotGroupOffDp.toPx()
+                                val bottomBase = size.height - dotGroupOffDp.toPx()
+
+                                for (i in 0 until 3) {
+                                    val wave =
+                                        0.32f +
+                                            0.68f * ((sin(dotPhase - (2 - i) * 0.85f) + 1f) * 0.5f)
+                                    val alphaDot = (wave * dotsVisibility).coerceIn(0f, 1f)
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = alphaDot),
+                                        radius = dotR,
+                                        center = Offset(cx, topBase + i * step),
+                                    )
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = alphaDot),
+                                        radius = dotR,
+                                        center = Offset(cx, bottomBase - i * step),
+                                    )
+                                }
+                            }
+                        }
+
+                        val endIconFade =
+                            ((enterProgress.value - 0.35f) / 0.65f).coerceIn(0f, 1f) *
+                                (1f - abs(dragProgress.value) * 1.4f).coerceIn(0f, 1f)
+                        Icon(
+                            imageVector = Icons.Rounded.PowerSettingsNew,
+                            contentDescription = "Power off",
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier =
+                                Modifier.align(Alignment.TopCenter)
+                                    .padding(top = endIconPadDp)
+                                    .size(HyperPowerTokens.EndIconSize)
+                                    .graphicsLayer { alpha = endIconFade },
+                        )
+
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Restart",
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier =
+                                Modifier.align(Alignment.BottomCenter)
+                                    .padding(bottom = endIconPadDp)
+                                    .size(HyperPowerTokens.EndIconSize)
+                                    .graphicsLayer { alpha = endIconFade },
+                        )
+
+                        val curP = dragProgress.value
+                        val thumbColor =
+                            when {
+                                curP > 0.25f ->
+                                    lerp(
+                                        HyperPowerTokens.ThumbIdleFill,
+                                        HyperPowerTokens.PowerOffRed,
+                                        ((curP - 0.25f) / 0.60f).coerceIn(0f, 1f),
+                                    )
+                                curP < -0.25f ->
+                                    lerp(
+                                        HyperPowerTokens.ThumbIdleFill,
+                                        HyperPowerTokens.RestartGreen,
+                                        ((abs(curP) - 0.25f) / 0.60f).coerceIn(0f, 1f),
+                                    )
+                                else -> HyperPowerTokens.ThumbIdleFill
+                            }
+                        val thumbSizeDp =
+                            HyperPowerTokens.ThumbIdleSize +
+                                (HyperPowerTokens.ThumbActiveSize - HyperPowerTokens.ThumbIdleSize) *
+                                    thumbTouchExpand.value
+
+                        Box(
+                            modifier =
+                                Modifier.size(thumbSizeDp)
+                                    .graphicsLayer {
+                                        val s = thumbAppearScale.value * triggerBounceScale.value
+                                        scaleX = s
+                                        scaleY = s
+                                        translationY = -curP * maxTravelPx
+                                    }
+                                    .clip(CircleShape)
+                                    .background(thumbColor),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val showPowerIcon = curP > 0.35f
+                            val showRestartIcon = curP < -0.35f
+                            if (showPowerIcon || showRestartIcon) {
+                                val iconAlpha = ((abs(curP) - 0.35f) / 0.45f).coerceIn(0f, 1f)
+                                Icon(
+                                    imageVector =
+                                        if (showPowerIcon) {
+                                            Icons.Rounded.PowerSettingsNew
+                                        } else {
+                                            Icons.Rounded.Refresh
+                                        },
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = iconAlpha),
+                                    modifier = Modifier.size(30.dp),
+                                )
+                            } else {
+                                Box(
+                                    modifier =
+                                        Modifier.size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x18000000))
                                 )
                             }
                         }
                     }
 
-                    // Top static icon inside pill (Power Off)
-                    val endIconFade =
-                        ((enterProgress.value - 0.35f) / 0.65f).coerceIn(0f, 1f) *
-                            (1f - abs(dragProgress.value) * 1.4f).coerceIn(0f, 1f)
-                    Icon(
-                        imageVector = Icons.Rounded.PowerSettingsNew,
-                        contentDescription = "Power off",
-                        tint = Color.White.copy(alpha = 0.85f),
+                    // Bottom external label: "Restart"
+                    val restartLabelAlpha =
+                        (enterProgress.value *
+                                if (dragProgress.value > 0.15f) {
+                                    (1f - (dragProgress.value - 0.15f) * 2.2f).coerceIn(0f, 1f)
+                                } else {
+                                    1f
+                                })
+                            .coerceIn(0f, 1f)
+                    Text(
+                        text = "Restart",
+                        color =
+                            if (triggerMode == HyperPowerTokens.MODE_REBOOT) {
+                                Color(0xFF86EFAC)
+                            } else {
+                                Color.White
+                            },
+                        fontSize = HyperPowerTokens.LabelSize,
+                        fontWeight =
+                            if (triggerMode == HyperPowerTokens.MODE_REBOOT) {
+                                FontWeight.SemiBold
+                            } else {
+                                FontWeight.Medium
+                            },
                         modifier =
-                            Modifier.align(Alignment.TopCenter)
-                                .padding(top = HyperPowerTokens.EndIconMargin)
-                                .size(HyperPowerTokens.EndIconSize)
-                                .graphicsLayer { alpha = endIconFade },
+                            Modifier.padding(top = labelGapDp)
+                                .graphicsLayer { alpha = restartLabelAlpha },
                     )
+                }
+            }
 
-                    // Bottom static icon inside pill (Restart)
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Restart",
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier =
-                            Modifier.align(Alignment.BottomCenter)
-                                .padding(bottom = HyperPowerTokens.EndIconMargin)
-                                .size(HyperPowerTokens.EndIconSize)
-                                .graphicsLayer { alpha = endIconFade },
-                    )
-
-                    // Center circular Drag Thumb — morphs color & icon on trigger snap!
-                    val curP = dragProgress.value
-                    val thumbColor =
-                        when {
-                            curP > 0.25f ->
-                                lerp(
-                                    HyperPowerTokens.ThumbIdleFill,
-                                    HyperPowerTokens.PowerOffRed,
-                                    ((curP - 0.25f) / 0.60f).coerceIn(0f, 1f),
-                                )
-                            curP < -0.25f ->
-                                lerp(
-                                    HyperPowerTokens.ThumbIdleFill,
-                                    HyperPowerTokens.RestartGreen,
-                                    ((abs(curP) - 0.25f) / 0.60f).coerceIn(0f, 1f),
-                                )
-                            else -> HyperPowerTokens.ThumbIdleFill
-                        }
-                    val thumbSizeDp =
-                        HyperPowerTokens.ThumbIdleSize +
-                            (HyperPowerTokens.ThumbActiveSize - HyperPowerTokens.ThumbIdleSize) *
-                                thumbTouchExpand.value
-
-                    Box(
-                        modifier =
-                            Modifier.size(thumbSizeDp)
-                                .graphicsLayer {
-                                    val s = thumbAppearScale.value * triggerBounceScale.value
-                                    scaleX = s
-                                    scaleY = s
-                                    translationY = -curP * maxTravelPx
-                                }
-                                .clip(CircleShape)
-                                .background(thumbColor),
-                        contentAlignment = Alignment.Center,
+            val utilityPills: @Composable (Modifier) -> Unit = { mod ->
+                Column(
+                    modifier = mod.graphicsLayer { alpha = bottomAlpha },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    FlowRow(
+                        horizontalArrangement =
+                            Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        val showPowerIcon = curP > 0.35f
-                        val showRestartIcon = curP < -0.35f
-                        if (showPowerIcon || showRestartIcon) {
-                            val iconAlpha = ((abs(curP) - 0.35f) / 0.45f).coerceIn(0f, 1f)
-                            Icon(
-                                imageVector =
-                                    if (showPowerIcon) {
-                                        Icons.Rounded.PowerSettingsNew
-                                    } else {
-                                        Icons.Rounded.Refresh
-                                    },
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = iconAlpha),
-                                modifier = Modifier.size(30.dp),
+                        callbacks.onEmergency?.let { onEmergency ->
+                            PowerQuickGlassPill(
+                                label = "Emergency",
+                                icon = Icons.Rounded.LocalHospital,
+                                iconTint = Color(0xFFFF6B6B),
+                                hasGlass = hasGlass,
+                                onClick = { triggerActionAndClose(onEmergency) },
                             )
-                        } else {
-                            // Subtle tactile inner grip ring at rest.
-                            Box(
-                                modifier =
-                                    Modifier.size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0x18000000))
+                        }
+                        callbacks.onLockdown?.let { onLockdown ->
+                            PowerQuickGlassPill(
+                                label = "Lockdown",
+                                icon = Icons.Rounded.Lock,
+                                iconTint = Color.White,
+                                hasGlass = hasGlass,
+                                onClick = { triggerActionAndClose(onLockdown) },
+                            )
+                        }
+                        callbacks.onRestartRecovery?.let { onRecovery ->
+                            PowerQuickGlassPill(
+                                label = "Recovery",
+                                icon = Icons.Rounded.Build,
+                                iconTint = Color(0xFF60A5FA),
+                                hasGlass = hasGlass,
+                                onClick = { triggerActionAndClose(onRecovery) },
+                            )
+                        }
+                        callbacks.onRestartBootloader?.let { onBootloader ->
+                            PowerQuickGlassPill(
+                                label = "Bootloader",
+                                icon = Icons.Rounded.Terminal,
+                                iconTint = Color(0xFFFBBF24),
+                                hasGlass = hasGlass,
+                                onClick = { triggerActionAndClose(onBootloader) },
+                            )
+                        }
+                        callbacks.onRestartFastboot?.let { onFastboot ->
+                            PowerQuickGlassPill(
+                                label = "Fastboot",
+                                icon = Icons.Rounded.SystemUpdateAlt,
+                                iconTint = Color(0xFFA78BFA),
+                                hasGlass = hasGlass,
+                                onClick = { triggerActionAndClose(onFastboot) },
+                            )
+                        }
+                        callbacks.onRestartSystemUi?.let { onSysUi ->
+                            PowerQuickGlassPill(
+                                label = "SystemUI",
+                                icon = Icons.Rounded.RestartAlt,
+                                iconTint = Color(0xFF34D399),
+                                hasGlass = hasGlass,
+                                onClick = { triggerActionAndClose(onSysUi) },
+                            )
+                        }
+                        callbacks.onRestartEdl?.let { onEdl ->
+                            PowerQuickGlassPill(
+                                label = "EDL",
+                                icon = Icons.Rounded.DeveloperMode,
+                                iconTint = Color(0xFFFB7185),
+                                hasGlass = hasGlass,
+                                onClick = { triggerActionAndClose(onEdl) },
                             )
                         }
                     }
-                }
 
-                // Bottom external label: "Restart"
-                val restartLabelAlpha =
-                    (enterProgress.value *
-                            if (dragProgress.value > 0.15f) {
-                                (1f - (dragProgress.value - 0.15f) * 2.2f).coerceIn(0f, 1f)
-                            } else {
-                                1f
-                            })
-                        .coerceIn(0f, 1f)
-                Text(
-                    text = "Restart",
-                    color =
-                        if (triggerMode == HyperPowerTokens.MODE_REBOOT) {
-                            Color(0xFF86EFAC)
-                        } else {
-                            Color.White
-                        },
-                    fontSize = HyperPowerTokens.LabelSize,
-                    fontWeight =
-                        if (triggerMode == HyperPowerTokens.MODE_REBOOT) {
-                            FontWeight.SemiBold
-                        } else {
-                            FontWeight.Medium
-                        },
-                    modifier =
-                        Modifier.padding(top = HyperPowerTokens.LabelMargin)
-                            .graphicsLayer { alpha = restartLabelAlpha },
-                )
+                    Text(
+                        text = callbacks.nextAlarmLabel ?: "Slide up to power off • Slide down to restart",
+                        color = Color(0x99FFFFFF),
+                        fontSize = 12.5.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
             }
 
-            // Bottom utility pills: Emergency, Lockdown, Advanced Reboot (Recovery/Bootloader/Fastboot)
-            // + Next Alarm / drag hint text.
-            val bottomAlpha =
-                (enterProgress.value * (1f - dragAbs * 2.2f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
-            Column(
-                modifier =
+            if (isLandscape) {
+                // Clean 2-pane landscape layout: compact vertical slider on left, Advanced Restart
+                // & utility chips cleanly stacked on right with zero overlap!
+                Row(
+                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+                    horizontalArrangement = Arrangement.spacedBy(40.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    sliderColumn()
+                    utilityPills(Modifier.widthIn(max = 360.dp))
+                }
+            } else {
+                Box(modifier = Modifier.align(Alignment.Center)) { sliderColumn() }
+                utilityPills(
                     Modifier.align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp, vertical = 28.dp)
-                        .graphicsLayer { alpha = bottomAlpha },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    callbacks.onEmergency?.let { onEmergency ->
-                        PowerQuickGlassPill(
-                            label = "Emergency",
-                            icon = Icons.Rounded.LocalHospital,
-                            iconTint = Color(0xFFFF6B6B),
-                            hasGlass = hasGlass,
-                            onClick = { triggerActionAndClose(onEmergency) },
-                        )
-                    }
-                    callbacks.onLockdown?.let { onLockdown ->
-                        PowerQuickGlassPill(
-                            label = "Lockdown",
-                            icon = Icons.Rounded.Lock,
-                            iconTint = Color.White,
-                            hasGlass = hasGlass,
-                            onClick = { triggerActionAndClose(onLockdown) },
-                        )
-                    }
-                    callbacks.onRestartRecovery?.let { onRecovery ->
-                        PowerQuickGlassPill(
-                            label = "Recovery",
-                            icon = Icons.Rounded.Build,
-                            iconTint = Color(0xFF60A5FA),
-                            hasGlass = hasGlass,
-                            onClick = { triggerActionAndClose(onRecovery) },
-                        )
-                    }
-                    callbacks.onRestartBootloader?.let { onBootloader ->
-                        PowerQuickGlassPill(
-                            label = "Bootloader",
-                            icon = Icons.Rounded.Terminal,
-                            iconTint = Color(0xFFFBBF24),
-                            hasGlass = hasGlass,
-                            onClick = { triggerActionAndClose(onBootloader) },
-                        )
-                    }
-                    callbacks.onRestartFastboot?.let { onFastboot ->
-                        PowerQuickGlassPill(
-                            label = "Fastboot",
-                            icon = Icons.Rounded.SystemUpdateAlt,
-                            iconTint = Color(0xFFA78BFA),
-                            hasGlass = hasGlass,
-                            onClick = { triggerActionAndClose(onFastboot) },
-                        )
-                    }
-                }
-
-                Text(
-                    text = callbacks.nextAlarmLabel ?: "Slide up to power off • Slide down to restart",
-                    color = Color(0x99FFFFFF),
-                    fontSize = 12.5.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
         }

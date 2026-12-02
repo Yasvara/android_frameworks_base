@@ -141,16 +141,29 @@ object KeyguardClockViewBinder {
 
                     launch {
                         aodBurnInViewModel.movement.collect { burnInModel ->
-                            viewModel.currentClock.value
-                                ?.largeClock
-                                ?.layout
-                                ?.applyAodBurnIn(
-                                    AodClockBurnInModel(
-                                        translationX = burnInModel.translationX.toFloat(),
-                                        translationY = burnInModel.translationY.toFloat(),
-                                        scale = burnInModel.scale,
-                                    )
+                            val yasT = com.android.systemui.yasvara.LockLayout.liveTransform.value
+                            val largeLayout = viewModel.currentClock.value?.largeClock?.layout
+                            largeLayout?.applyAodBurnIn(
+                                AodClockBurnInModel(
+                                    translationX = burnInModel.translationX.toFloat(),
+                                    translationY = burnInModel.translationY.toFloat(),
+                                    scale = burnInModel.scale,
                                 )
+                            )
+                            if (!yasT.isIdentity() && largeLayout != null) {
+                                val d = keyguardRootView.resources.displayMetrics.density
+                                largeLayout.views.forEach { v ->
+                                    com.android.systemui.yasvara.ClockTransform.applyClockVisuals(
+                                        v = v,
+                                        t = yasT,
+                                        baseScaleX = burnInModel.scale,
+                                        baseScaleY = burnInModel.scale,
+                                        txPx = burnInModel.translationX.toFloat() + yasT.offsetXDp * d,
+                                        tyPx = v.translationY,
+                                        applyAlpha = false,
+                                    )
+                                }
+                            }
                         }
                     }
 

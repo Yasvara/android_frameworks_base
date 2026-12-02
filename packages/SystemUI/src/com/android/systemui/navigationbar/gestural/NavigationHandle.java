@@ -34,6 +34,8 @@ import com.android.app.animation.Interpolators;
 import com.android.settingslib.Utils;
 import com.android.systemui.navigationbar.views.buttons.ButtonInterface;
 import com.android.systemui.res.R;
+import com.android.systemui.yasvara.effects.YasNavbarConfig;
+import com.android.systemui.yasvara.effects.YasSystemEffectsPolicy;
 
 public class NavigationHandle extends View implements ButtonInterface {
 
@@ -119,8 +121,26 @@ public class NavigationHandle extends View implements ButtonInterface {
         float width = getWidth() + additionalWidth;
         float x = -additionalWidth;
         float y = navHeight - mBottom - height + (additionalHeight / 2);
+
+        // Yasvara live hot-reload navbar pill geometry (zero overhead when default)
+        final YasNavbarConfig navCfg = YasSystemEffectsPolicy.getCurrentNavbar();
+        int savedAlpha = mPaint.getAlpha();
+        if (navCfg.isCustomized()) {
+            final float density = getResources().getDisplayMetrics().density;
+            height = navCfg.getPillThicknessDp() * density + additionalHeight;
+            float customW = navCfg.getPillLengthDp() * density + additionalWidth;
+            float centerX = getWidth() * 0.5f;
+            x = centerX - customW * 0.5f;
+            width = centerX + customW * 0.5f;
+            y = navHeight - mBottom - height + (additionalHeight / 2);
+            mPaint.setAlpha(Math.round(savedAlpha * (navCfg.getPillOpacity() / 100f)));
+        }
+
         float adjustedRadius = height / 2;
         canvas.drawRoundRect(x, y, width, y + height, adjustedRadius, adjustedRadius, mPaint);
+        if (navCfg.isCustomized()) {
+            mPaint.setAlpha(savedAlpha);
+        }
     }
 
     @Override

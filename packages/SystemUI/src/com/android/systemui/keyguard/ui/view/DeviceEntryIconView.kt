@@ -31,10 +31,15 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import com.airbnb.lottie.LottieCompositionFactory
+import androidx.lifecycle.lifecycleScope
 import com.airbnb.lottie.LottieDrawable
 import com.android.systemui.common.ui.view.TouchHandlingView
+import com.android.systemui.lifecycle.repeatWhenAttached
 import com.android.systemui.log.TouchHandlingViewLogger
 import com.android.systemui.res.R
+import com.android.systemui.yasvara.effects.YasSystemEffectsPolicy
+import com.android.systemui.yasvara.effects.YasUdfpsOverlayView
+import kotlinx.coroutines.launch
 
 class DeviceEntryIconView
 @JvmOverloads
@@ -59,10 +64,32 @@ constructor(
         )
     val iconView: ImageView = ImageView(context, attrs).apply { id = R.id.device_entry_icon_fg }
     val bgView: ImageView = ImageView(context, attrs).apply { id = R.id.device_entry_icon_bg }
+    val yasUdfpsOverlay: YasUdfpsOverlayView = YasUdfpsOverlayView(context, attrs)
     val aodFpDrawable: LottieDrawable = LottieDrawable()
     var accessibilityHintType: AccessibilityHintType = AccessibilityHintType.NONE
 
     private var animatedIconDrawable: AnimatedStateListDrawable = AnimatedStateListDrawable()
+
+    private var yasIsFingerprint = false
+    private var yasIsAod = false
+
+    fun setYasUdfpsState(isFingerprint: Boolean, isAod: Boolean) {
+        yasIsFingerprint = isFingerprint
+        yasIsAod = isAod
+        yasUdfpsOverlay.setFingerprintState(isFingerprint, isAod)
+        syncYasIconAlpha(YasSystemEffectsPolicy.currentUdfps)
+    }
+
+    private fun syncYasIconAlpha(cfg: com.android.systemui.yasvara.effects.YasUdfpsConfig) {
+        if (yasIsFingerprint && cfg.replacesStockGlyph) {
+            iconView.alpha = 0f
+            iconView.clearColorFilter()
+        } else {
+            iconView.alpha = 1f
+            val tint = if (yasIsFingerprint) YasUdfpsOverlayView.iconTintColor(cfg.icon) else null
+            if (tint != null) iconView.setColorFilter(tint) else iconView.clearColorFilter()
+        }
+    }
 
     init {
         setupIconStates()
@@ -70,10 +97,35 @@ constructor(
         setupAccessibilityDelegate()
 
         // Ordering matters. From background to foreground we want:
-        //     bgView, iconView, longpressHandlingView overlay
+        //     bgView, iconView, yasUdfpsOverlay, longpressHandlingView overlay
+        clipChildren = false
+        clipToPadding = false
         addBgImageView()
         addIconImageView()
+        addView(
+            yasUdfpsOverlay,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER),
+        )
         addTouchHandlingView()
+        repeatWhenAttached {
+            lifecycleScope.launch {
+                YasSystemEffectsPolicy.udfps.collect { cfg ->
+                    syncYasIconAlpha(cfg)
+                }
+            }
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        val cfg = YasSystemEffectsPolicy.currentUdfps
+        if (cfg.isCustomActive) {
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> yasUdfpsOverlay.setRecognizing(true)
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> yasUdfpsOverlay.setRecognizing(false)
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun setupAccessibilityDelegate() {

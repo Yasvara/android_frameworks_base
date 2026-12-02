@@ -103,6 +103,9 @@ fun YasFillSlider(
     var lastDragEndMs by remember { mutableStateOf(0L) }
     var dragFraction by remember { mutableFloatStateOf(fraction.coerceIn(0f, 1f)) }
     val overDrag = remember { Animatable(0f) }
+    // Exact HyperOS 4 (`ViewTouchAnim`: 1.00 -> 0.94) & ColorOS 16 (`COUIPressAnimatorUnit`)
+    // press-down scale feedback before drag or long-press morph triggers.
+    val pressScale = remember { Animatable(1f) }
 
     LaunchedEffect(fraction, isDragging) {
         if (!isDragging && System.currentTimeMillis() - lastDragEndMs > 220L) {
@@ -123,14 +126,15 @@ fun YasFillSlider(
                 // Exclude right/left edge Back Gesture so Volume slider on right edge scrolls 1:1!
                 .systemGestureExclusion()
                 .graphicsLayer {
+                    val ps = pressScale.value.coerceIn(0.90f, 1.04f)
                     val stretch = abs(overDrag.value).coerceAtMost(1f)
                     if (isVertical) {
-                        scaleY = 1f + stretch * 0.045f
-                        scaleX = 1f - stretch * 0.030f
+                        scaleY = ps * (1f + stretch * 0.045f)
+                        scaleX = ps * (1f - stretch * 0.030f)
                         translationY = overDrag.value * 4.dp.toPx()
                     } else {
-                        scaleX = 1f + stretch * 0.035f
-                        scaleY = 1f - stretch * 0.040f
+                        scaleX = ps * (1f + stretch * 0.035f)
+                        scaleY = ps * (1f - stretch * 0.040f)
                         translationX = overDrag.value * 4.dp.toPx()
                     }
                 }
@@ -147,6 +151,15 @@ fun YasFillSlider(
                         YasKacaState.isSliderDragging = true
                         currentOnDragActiveChanged?.invoke(true)
                         hostView.parent?.requestDisallowInterceptTouchEvent(true)
+                        scope.launch {
+                            pressScale.animateTo(
+                                0.94f,
+                                androidx.compose.animation.core.spring(
+                                    dampingRatio = 0.85f,
+                                    stiffness = 987f,
+                                ),
+                            )
+                        }
                         try {
                             currentOnInteraction?.invoke()
                             val startPos = down.position
@@ -222,6 +235,15 @@ fun YasFillSlider(
                             }
 
                             isDragging = true
+                            scope.launch {
+                                pressScale.animateTo(
+                                    1f,
+                                    androidx.compose.animation.core.spring(
+                                        dampingRatio = 0.90f,
+                                        stiffness = 438.6f,
+                                    ),
+                                )
+                            }
                             var rawFraction = dragFraction
                             while (true) {
                                 val event = awaitPointerEvent()
@@ -282,6 +304,15 @@ fun YasFillSlider(
                             YasKacaState.isSliderDragging = false
                             currentOnDragActiveChanged?.invoke(false)
                             hostView.parent?.requestDisallowInterceptTouchEvent(false)
+                            scope.launch {
+                                pressScale.animateTo(
+                                    1f,
+                                    androidx.compose.animation.core.spring(
+                                        dampingRatio = 0.95f,
+                                        stiffness = 322f,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }

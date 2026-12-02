@@ -26,7 +26,9 @@ enum class ClockSize {
 
 enum class ClockSizeSetting(val settingValue: Int) {
     DYNAMIC(1),
-    SMALL(0);
+    SMALL(0),
+    /** Always keep the large/vertical clock even when notifications arrive. */
+    LARGE(2);
 
     companion object {
         private val TAG = ClockSizeSetting::class.simpleName!!

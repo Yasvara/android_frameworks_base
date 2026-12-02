@@ -367,10 +367,17 @@ public class NotificationChildrenContainer extends ViewGroup
 
         row.setContentTransformationAmount(0, false /* isLastChild */);
         row.setNotificationFaded(mContainingNotificationIsFaded);
+        // Ensure grouped child rows never retain stale pull-morph scale/translation from NSSL.
+        if (row.getScaleX() != 1f) row.setScaleX(1f);
+        if (row.getScaleY() != 1f) row.setScaleY(1f);
+        if (row.getTranslationX() != 0f) row.setTranslationX(0f);
+        if (row.getAlpha() < 0.05f) row.setAlpha(1f);
 
         // It doesn't make sense to keep old animations around, lets cancel them!
         ExpandableViewState viewState = row.getViewState();
         if (viewState != null) {
+            viewState.setScaleX(1f);
+            viewState.setScaleY(1f);
             viewState.cancelAnimations(row);
             row.cancelAppearDrawing();
         }

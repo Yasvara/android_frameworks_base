@@ -57,6 +57,10 @@ object KeyguardPreviewConstants {
     // A Bundle of element name to Rect.
     const val KEY_YAS_BOUNDS = "bounds"
     const val YAS_ELEMENT_CLOCK = "clock"
+    const val YAS_ELEMENT_DATE = "date"
+    const val YAS_ELEMENT_UDFPS = "udfps"
+    const val YAS_ELEMENT_START_SHORTCUT = "start_shortcut"
+    const val YAS_ELEMENT_END_SHORTCUT = "end_shortcut"
 
     // Message IDs
     const val MESSAGE_ID_DEFAULT_PREVIEW = 707
@@ -76,5 +80,6 @@ object KeyguardPreviewConstants {
     const val KEYGUARD_QUICK_AFFORDANCE_ID_NONE = "none"
     const val CLOCK_SIZE_DYNAMIC = "clock_size_dynamic"
     const val CLOCK_SIZE_SMALL = "clock_size_small"
+    const val CLOCK_SIZE_LARGE = "clock_size_large"
     const val DIM_ALPHA = 0.3f
 }

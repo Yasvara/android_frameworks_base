@@ -280,13 +280,32 @@ private fun ColorOsControlCenterContent(
                 }
             }
         }
+    // Per-card hardware BlurRegion reveal:
+    // - Horizontal switch: tracks `ccRevealAlpha` continuously (0..1) -> ZERO sudden glass dimming!
+    // - Vertical open/close: fades in cleanly (0.56 -> 0.90) after `yasStaggeredReveal` (0 -> 0.52)
+    //   finishes scaling/translating cards -> ZERO RenderThread BlurRegion shadow lag on close!
+    val ccGlassAlpha =
+        remember(viewModel, qsConfig.isSplitSwipeEffective) {
+            {
+                YasKacaState.gestureStateRevision.intValue
+                val reveal = ccRevealAlpha()
+                if (reveal <= 0.02f) {
+                    0f
+                } else if (YasKacaState.isHorizontalSwitching) {
+                    reveal
+                } else {
+                    val v = verticalRowReveal()
+                    (((v - 0.56f) / 0.34f).coerceIn(0f, 1f) * reveal).coerceIn(0f, 1f)
+                }
+            }
+        }
     val ccGlassVisible =
         remember(viewModel) {
             {
                 viewModel.isQsVisibleAndAnyShadeExpanded &&
                     !viewModel.isEditing &&
                     activeSecondary == CosSecondarySheet.NONE &&
-                    ccRevealAlpha() > 0.02f
+                    ccGlassAlpha() > 0.02f
             }
         }
 
@@ -363,7 +382,7 @@ private fun ColorOsControlCenterContent(
 
     CompositionLocalProvider(
         LocalYasGlassSceneVisible provides ccGlassVisible,
-        LocalYasGlassRevealAlpha provides ccRevealAlpha,
+        LocalYasGlassRevealAlpha provides ccGlassAlpha,
     ) {
         BoxWithConstraints(
             modifier =

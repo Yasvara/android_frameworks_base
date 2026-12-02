@@ -2140,7 +2140,8 @@ public final class NotificationPanelViewController implements
         notifyExpandingStarted();
         updateExpansionAndVisibility();
         mScrimController.onTrackingStarted();
-        if (mQsController.getFullyExpanded()) {
+        if (mQsController.getFullyExpanded()
+                || (YasKacaState.qsConfig.isSplitSwipeEffective() && mQsController.getExpanded())) {
             mQsController.setExpandImmediate(true);
             setShowShelfOnly(true);
         }
@@ -3799,6 +3800,7 @@ public final class NotificationPanelViewController implements
         }
         if (state == STATE_CLOSED) {
             mQsController.setExpandImmediate(false);
+            YasKacaState.isHorizontalSwitchDragging = false;
             YasKacaState.setPullingControlCenter(false);
             YasKacaState.setHorizontalSwitching(false);
             // Close the status bar in the next frame so we can show the end of the animation.
@@ -4143,6 +4145,7 @@ public final class NotificationPanelViewController implements
                 mYasSplitSwitchDownTime = event.getDownTime();
                 mYasSplitSwitchTriggered = false;
                 mYasSplitSwitchMode = 0;
+                YasKacaState.isHorizontalSwitchDragging = false;
                 YasKacaState.setHorizontalSwitching(false);
                 mYasSplitSwitchStartX = event.getX();
                 mYasSplitSwitchStartY = event.getY();
@@ -4214,7 +4217,15 @@ public final class NotificationPanelViewController implements
                     } else {
                         openCc = mYasSplitSwitchProgress >= 0.50f;
                     }
+                    // Start fling BEFORE clearing drag flag so `mAnimating` keeps
+                    // `isHorizontalSwitching` alive through the entire settle animation!
                     mQsController.flingQs(0, openCc ? FLING_EXPAND : FLING_COLLAPSE);
+                    YasKacaState.isHorizontalSwitchDragging = false;
+                    if (!mQsController.isExpansionAnimating()) {
+                        YasKacaState.setHorizontalSwitching(false);
+                    }
+                } else {
+                    YasKacaState.isHorizontalSwitchDragging = false;
                 }
                 if (mYasSplitVelocityTracker != null) {
                     mYasSplitVelocityTracker.recycle();
@@ -4240,8 +4251,12 @@ public final class NotificationPanelViewController implements
                     if (directedDx > mTouchSlop * slopMult
                             && Math.abs(dx) > Math.abs(dy) * angleRatio) {
                         mYasSplitSwitchTriggered = true;
+                        YasKacaState.isHorizontalSwitchDragging = true;
                         YasKacaState.setHorizontalSwitching(true);
                         YasKacaState.setPullingControlCenter(false);
+                        if (mYasSplitSwitchMode == 2) {
+                            mNotificationStackScrollLayoutController.setShouldShowShelfOnly(false);
+                        }
                         mYasSplitSwitchStartX = event.getX();
                         mQsController.cancelExpansionAnimation();
                     }

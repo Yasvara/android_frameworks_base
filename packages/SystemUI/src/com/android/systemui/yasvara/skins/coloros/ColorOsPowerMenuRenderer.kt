@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -30,17 +31,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
@@ -140,7 +144,6 @@ private fun ColorOsPowerMenuScreen(
 
     val dragAbs = abs(dragProgress.value).coerceIn(0f, 1f)
     val standaloneRadiusPx = with(density) { 48.dp.roundToPx() }
-    val maxTravelPx = with(density) { 120.dp.toPx() }
 
     YasBlurRegionHost(
         enabled = YasKacaState.isGlassSurface,
@@ -150,7 +153,7 @@ private fun ColorOsPowerMenuScreen(
     ) {
         val hasGlass = LocalYasBlurRegionCollector.current != null
 
-        Box(
+        BoxWithConstraints(
             modifier =
                 modifier
                     .fillMaxSize()
@@ -162,228 +165,262 @@ private fun ColorOsPowerMenuScreen(
                     )
                     .windowInsetsPadding(WindowInsets.systemBars)
         ) {
-            Column(
-                modifier =
-                    Modifier.align(Alignment.Center)
-                        .clickable(
+            val isLandscape = maxWidth > maxHeight || maxHeight < 520.dp
+            val sliderHeightDp =
+                if (isLandscape) (maxHeight - 104.dp).coerceIn(206.dp, 276.dp) else 324.dp
+            val labelPadDp = if (isLandscape) 12.dp else 24.dp
+            val endPadDp = if (isLandscape) 16.dp else 22.dp
+            val maxTravelPx = with(density) { ((sliderHeightDp - 78.dp) * 0.5f).toPx().coerceAtLeast(1f) }
+            val bottomAlpha = (enter.value * (1f - dragAbs * 2.2f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+
+            val sliderColumn: @Composable () -> Unit = {
+                Column(
+                    modifier =
+                        Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = {},
                         ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // TOP: Restart (OPPO/ColorOS signature!)
-                Text(
-                    text = "Restart",
-                    color = if (triggerMode == 1) Color(0xFF86EFAC) else Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = if (triggerMode == 1) FontWeight.SemiBold else FontWeight.Medium,
-                    modifier = Modifier.padding(bottom = 24.dp).graphicsLayer { alpha = enter.value },
-                )
-
-                val curH = 78.dp + (324.dp - 78.dp) * enter.value
-                val pillShape = RoundedCornerShape(39.dp)
-                val pillBg = if (hasGlass) Color(0x28FFFFFF) else Color(0x46FFFFFF)
-
-                Box(
-                    modifier =
-                        Modifier.width(78.dp)
-                            .height(curH)
-                            .graphicsLayer { alpha = enter.value }
-                            .yasGlassRegion(cornerRadius = 39.dp)
-                            .clip(pillShape)
-                            .background(pillBg)
-                            .border(1.dp, Color(0x4DFFFFFF), pillShape)
-                            .pointerInput(Unit) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = true)
-                                    var dyAcc = 0f
-                                    var mode = 0
-                                    while (true) {
-                                        val ev = awaitPointerEvent()
-                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!ch.pressed) break
-                                        val dy = ch.positionChange().y
-                                        if (dy != 0f) {
-                                            ch.consume()
-                                            dyAcc += dy
-                                            val norm = (-dyAcc / maxTravelPx).coerceIn(-1f, 1f)
-                                            scope.launch { dragProgress.snapTo(norm) }
-                                            val next =
-                                                when {
-                                                    norm >= 0.82f -> 1
-                                                    norm <= -0.82f -> -1
-                                                    else -> 0
-                                                }
-                                            if (next != mode) {
-                                                mode = next
-                                                triggerMode = next
-                                            }
-                                        }
-                                    }
-                                    when (mode) {
-                                        1 -> closeSmoothly(callbacks.onRestart)
-                                        -1 -> closeSmoothly(callbacks.onPowerOff)
-                                        else -> {
-                                            triggerMode = 0
-                                            scope.launch {
-                                                dragProgress.animateTo(
-                                                    0f,
-                                                    spring(dampingRatio = 0.78f, stiffness = 400f),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                    contentAlignment = Alignment.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    val iconFade =
-                        ((enter.value - 0.35f) / 0.65f).coerceIn(0f, 1f) *
-                            (1f - dragAbs * 1.4f).coerceIn(0f, 1f)
+                    // TOP: Restart (OPPO/ColorOS signature!)
+                    Text(
+                        text = "Restart",
+                        color = if (triggerMode == 1) Color(0xFF86EFAC) else Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = if (triggerMode == 1) FontWeight.SemiBold else FontWeight.Medium,
+                        modifier = Modifier.padding(bottom = labelPadDp).graphicsLayer { alpha = enter.value },
+                    )
 
-                    // Top icon: Restart (Green) + Up chevrons
-                    Column(
-                        modifier =
-                            Modifier.align(Alignment.TopCenter)
-                                .padding(top = 22.dp)
-                                .graphicsLayer { alpha = iconFade },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Restart",
-                            tint = Color(0xFF86EFAC),
-                            modifier = Modifier.size(26.dp),
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowUp,
-                            contentDescription = null,
-                            tint = Color(0x88FFFFFF),
-                            modifier = Modifier.padding(top = 18.dp).size(20.dp),
-                        )
-                    }
+                    val curH = 78.dp + (sliderHeightDp - 78.dp) * enter.value
+                    val pillShape = RoundedCornerShape(39.dp)
+                    val pillBg = if (hasGlass) Color(0x28FFFFFF) else Color(0x46FFFFFF)
 
-                    // Bottom icon: Power off (Red) + Down chevrons
-                    Column(
-                        modifier =
-                            Modifier.align(Alignment.BottomCenter)
-                                .padding(bottom = 22.dp)
-                                .graphicsLayer { alpha = iconFade },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = Color(0x88FFFFFF),
-                            modifier = Modifier.padding(bottom = 18.dp).size(20.dp),
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.PowerSettingsNew,
-                            contentDescription = "Power off",
-                            tint = Color(0xFFFF8A80),
-                            modifier = Modifier.size(26.dp),
-                        )
-                    }
-
-                    // Center Aquamorphic White Drag Handle
-                    val p = dragProgress.value
-                    val thumbColor =
-                        when {
-                            p > 0.20f ->
-                                lerp(Color.White, restartGreen, ((p - 0.20f) / 0.62f).coerceIn(0f, 1f))
-                            p < -0.20f ->
-                                lerp(Color.White, powerRed, ((abs(p) - 0.20f) / 0.62f).coerceIn(0f, 1f))
-                            else -> Color.White
-                        }
                     Box(
                         modifier =
-                            Modifier.size(66.dp)
-                                .graphicsLayer {
-                                    scaleX = bounce.value
-                                    scaleY = bounce.value
-                                    translationY = -p * maxTravelPx
-                                }
-                                .clip(CircleShape)
-                                .background(thumbColor),
+                            Modifier.width(78.dp)
+                                .height(curH)
+                                .graphicsLayer { alpha = enter.value }
+                                .yasGlassRegion(cornerRadius = 39.dp)
+                                .clip(pillShape)
+                                .background(pillBg)
+                                .border(1.dp, Color(0x4DFFFFFF), pillShape)
+                                .pointerInput(maxTravelPx) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = true)
+                                        var dyAcc = 0f
+                                        var mode = 0
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!ch.pressed) break
+                                            val dy = ch.positionChange().y
+                                            if (dy != 0f) {
+                                                ch.consume()
+                                                dyAcc += dy
+                                                val norm = (-dyAcc / maxTravelPx).coerceIn(-1f, 1f)
+                                                scope.launch { dragProgress.snapTo(norm) }
+                                                val next =
+                                                    when {
+                                                        norm >= 0.82f -> 1
+                                                        norm <= -0.82f -> -1
+                                                        else -> 0
+                                                    }
+                                                if (next != mode) {
+                                                    mode = next
+                                                    triggerMode = next
+                                                }
+                                            }
+                                        }
+                                        when (mode) {
+                                            1 -> closeSmoothly(callbacks.onRestart)
+                                            -1 -> closeSmoothly(callbacks.onPowerOff)
+                                            else -> {
+                                                triggerMode = 0
+                                                scope.launch {
+                                                    dragProgress.animateTo(
+                                                        0f,
+                                                        spring(dampingRatio = 0.78f, stiffness = 400f),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (abs(p) > 0.30f) {
+                        val iconFade =
+                            ((enter.value - 0.35f) / 0.65f).coerceIn(0f, 1f) *
+                                (1f - dragAbs * 1.4f).coerceIn(0f, 1f)
+
+                        Column(
+                            modifier =
+                                Modifier.align(Alignment.TopCenter)
+                                    .padding(top = endPadDp)
+                                    .graphicsLayer { alpha = iconFade },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
                             Icon(
-                                imageVector =
-                                    if (p > 0f) Icons.Rounded.Refresh else Icons.Rounded.PowerSettingsNew,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp),
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Restart",
+                                tint = Color(0xFF86EFAC),
+                                modifier = Modifier.size(26.dp),
                             )
-                        } else {
-                            Box(
-                                modifier =
-                                    Modifier.size(18.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0x22000000))
+                            if (!isLandscape) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                                    contentDescription = null,
+                                    tint = Color(0x88FFFFFF),
+                                    modifier = Modifier.padding(top = 18.dp).size(20.dp),
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier =
+                                Modifier.align(Alignment.BottomCenter)
+                                    .padding(bottom = endPadDp)
+                                    .graphicsLayer { alpha = iconFade },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            if (!isLandscape) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = Color(0x88FFFFFF),
+                                    modifier = Modifier.padding(bottom = 18.dp).size(20.dp),
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.PowerSettingsNew,
+                                contentDescription = "Power off",
+                                tint = Color(0xFFFF8A80),
+                                modifier = Modifier.size(26.dp),
                             )
                         }
-                    }
-                }
 
-                // BOTTOM: Power off
-                Text(
-                    text = "Power off",
-                    color = if (triggerMode == -1) Color(0xFFFF8A80) else Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = if (triggerMode == -1) FontWeight.SemiBold else FontWeight.Medium,
-                    modifier = Modifier.padding(top = 24.dp).graphicsLayer { alpha = enter.value },
-                )
+                        val p = dragProgress.value
+                        val thumbColor =
+                            when {
+                                p > 0.20f ->
+                                    lerp(Color.White, restartGreen, ((p - 0.20f) / 0.62f).coerceIn(0f, 1f))
+                                p < -0.20f ->
+                                    lerp(Color.White, powerRed, ((abs(p) - 0.20f) / 0.62f).coerceIn(0f, 1f))
+                                else -> Color.White
+                            }
+                        Box(
+                            modifier =
+                                Modifier.size(66.dp)
+                                    .graphicsLayer {
+                                        scaleX = bounce.value
+                                        scaleY = bounce.value
+                                        translationY = -p * maxTravelPx
+                                    }
+                                    .clip(CircleShape)
+                                    .background(thumbColor),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (abs(p) > 0.30f) {
+                                Icon(
+                                    imageVector =
+                                        if (p > 0f) Icons.Rounded.Refresh else Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            } else {
+                                Box(
+                                    modifier =
+                                        Modifier.size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x22000000))
+                                )
+                            }
+                        }
+                    }
+
+                    // BOTTOM: Power off
+                    Text(
+                        text = "Power off",
+                        color = if (triggerMode == -1) Color(0xFFFF8A80) else Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = if (triggerMode == -1) FontWeight.SemiBold else FontWeight.Medium,
+                        modifier = Modifier.padding(top = labelPadDp).graphicsLayer { alpha = enter.value },
+                    )
+                }
             }
 
-            // Bottom quick glass pills
-            val bottomAlpha = (enter.value * (1f - dragAbs * 2.2f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
-            Column(
-                modifier =
+            val utilityPills: @Composable (Modifier) -> Unit = { mod ->
+                Column(
+                    modifier = mod.graphicsLayer { alpha = bottomAlpha },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        callbacks.onEmergency?.let { fn ->
+                            CosPowerChip("Emergency", Icons.Rounded.LocalHospital, Color(0xFFFF6B6B), hasGlass) {
+                                closeSmoothly(fn)
+                            }
+                        }
+                        callbacks.onLockdown?.let { fn ->
+                            CosPowerChip("Lockdown", Icons.Rounded.Lock, Color.White, hasGlass) {
+                                closeSmoothly(fn)
+                            }
+                        }
+                        callbacks.onRestartRecovery?.let { fn ->
+                            CosPowerChip("Recovery", Icons.Rounded.Build, Color(0xFF60A5FA), hasGlass) {
+                                closeSmoothly(fn)
+                            }
+                        }
+                        callbacks.onRestartBootloader?.let { fn ->
+                            CosPowerChip("Bootloader", Icons.Rounded.Terminal, Color(0xFFFBBF24), hasGlass) {
+                                closeSmoothly(fn)
+                            }
+                        }
+                        callbacks.onRestartFastboot?.let { fn ->
+                            CosPowerChip("Fastboot", Icons.Rounded.SystemUpdateAlt, Color(0xFFA78BFA), hasGlass) {
+                                closeSmoothly(fn)
+                            }
+                        }
+                        callbacks.onRestartSystemUi?.let { fn ->
+                            CosPowerChip("SystemUI", Icons.Rounded.RestartAlt, Color(0xFF34D399), hasGlass) {
+                                closeSmoothly(fn)
+                            }
+                        }
+                        callbacks.onRestartEdl?.let { fn ->
+                            CosPowerChip("EDL", Icons.Rounded.DeveloperMode, Color(0xFFFB7185), hasGlass) {
+                                closeSmoothly(fn)
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = callbacks.nextAlarmLabel ?: "Slide up to restart • Slide down to power off",
+                        color = Color(0x99FFFFFF),
+                        fontSize = 12.5.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+
+            if (isLandscape) {
+                Row(
+                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+                    horizontalArrangement = Arrangement.spacedBy(40.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    sliderColumn()
+                    utilityPills(Modifier.widthIn(max = 360.dp))
+                }
+            } else {
+                Box(modifier = Modifier.align(Alignment.Center)) { sliderColumn() }
+                utilityPills(
                     Modifier.align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp, vertical = 28.dp)
-                        .graphicsLayer { alpha = bottomAlpha },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    callbacks.onEmergency?.let { fn ->
-                        CosPowerChip("Emergency", Icons.Rounded.LocalHospital, Color(0xFFFF6B6B), hasGlass) {
-                            closeSmoothly(fn)
-                        }
-                    }
-                    callbacks.onLockdown?.let { fn ->
-                        CosPowerChip("Lockdown", Icons.Rounded.Lock, Color.White, hasGlass) {
-                            closeSmoothly(fn)
-                        }
-                    }
-                    callbacks.onRestartRecovery?.let { fn ->
-                        CosPowerChip("Recovery", Icons.Rounded.Build, Color(0xFF60A5FA), hasGlass) {
-                            closeSmoothly(fn)
-                        }
-                    }
-                    callbacks.onRestartBootloader?.let { fn ->
-                        CosPowerChip("Bootloader", Icons.Rounded.Terminal, Color(0xFFFBBF24), hasGlass) {
-                            closeSmoothly(fn)
-                        }
-                    }
-                    callbacks.onRestartFastboot?.let { fn ->
-                        CosPowerChip("Fastboot", Icons.Rounded.SystemUpdateAlt, Color(0xFFA78BFA), hasGlass) {
-                            closeSmoothly(fn)
-                        }
-                    }
-                }
-
-                Text(
-                    text = callbacks.nextAlarmLabel ?: "Slide up to restart • Slide down to power off",
-                    color = Color(0x99FFFFFF),
-                    fontSize = 12.5.sp,
-                    textAlign = TextAlign.Center,
                 )
             }
         }

@@ -32,4 +32,6 @@
     <string name="clock_dots_description">The time drawn on a grid of dots</string>
     <string name="clock_ring_name">Cincin</string>
     <string name="clock_ring_description">The time inside a ring that fills as the day goes by</string>
+    <string name="clock_glass_name">Kaca Tarik</string>
+    <string name="clock_glass_description">Monumental translucent liquid-glass numerals crafted for depth wallpapers</string>
 </resources>

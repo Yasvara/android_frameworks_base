@@ -262,8 +262,11 @@ public enum ScrimState {
             mBlankScreen = mDisplayRequiresBlanking;
 
             mFrontTint = mBackgroundColor;
+            boolean yasFullScreenAod = com.android.systemui.yasvara.effects.YasSystemEffectsPolicy
+                    .getCurrentAod().isFullScreen();
             mFrontAlpha = (alwaysOnEnabled || isDocked || quickPickupEnabled)
-                    ? mAodFrontScrimAlpha : 1f;
+                    ? (yasFullScreenAod ? Math.min(mAodFrontScrimAlpha, 0.72f) : mAodFrontScrimAlpha)
+                    : 1f;
 
             mBehindTint = mBackgroundColor;
             mBehindAlpha = ScrimController.TRANSPARENT;

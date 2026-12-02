@@ -57,7 +57,7 @@ constructor(
     val previewClockSize = interactor.previewClockSize
 
     val isLargeClockVisible: Flow<Boolean>
-        get() = previewClockSize.map { it == ClockSizeSetting.DYNAMIC }
+        get() = previewClockSize.map { it == ClockSizeSetting.DYNAMIC || it == ClockSizeSetting.LARGE }
 
     val isSmallClockVisible: Flow<Boolean>
         get() = previewClockSize.map { it == ClockSizeSetting.SMALL }

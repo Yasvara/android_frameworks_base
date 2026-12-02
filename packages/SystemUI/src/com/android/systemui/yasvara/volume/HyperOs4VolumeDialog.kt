@@ -218,7 +218,6 @@ fun HyperOs4VolumeDialogScreen(
     var snapshot by remember { mutableStateOf(HyperVolumeDialogSnapshot()) }
     var expanded by remember { mutableStateOf(false) }
     var collapsedCapsuleBounds by remember { mutableStateOf<ComposeRect?>(null) }
-    var expandedSheetBounds by remember { mutableStateOf<ComposeRect?>(null) }
     var silentTimerIdx by remember { mutableIntStateOf(0) }
     var dndTimerIdx by remember { mutableIntStateOf(0) }
 
@@ -527,33 +526,6 @@ fun HyperOs4VolumeDialogScreen(
                 Box(
                     modifier =
                         Modifier.align(Alignment.Center)
-                            .onGloballyPositioned { coords ->
-                                if (expandedSheetBounds == null &&
-                                    coords.size.width > 0 &&
-                                    coords.size.height > 0
-                                ) {
-                                    expandedSheetBounds = coords.boundsInRoot()
-                                }
-                            }
-                            .graphicsLayer {
-                                val sp = expandSizeProgress.value.coerceIn(0f, 1.08f)
-                                val pp = expandPosProgress.value.coerceIn(0f, 1f)
-                                val from = collapsedCapsuleBounds
-                                val to = expandedSheetBounds
-                                if (from != null && to != null && to.width > 1f && to.height > 1f) {
-                                    val startSx = (from.width / to.width).coerceIn(0.20f, 1f)
-                                    val startSy = (from.height / to.height).coerceIn(0.32f, 1f)
-                                    scaleX = startSx + (1f - startSx) * sp
-                                    scaleY = startSy + (1f - startSy) * sp
-                                    translationX = (from.center.x - to.center.x) * (1f - pp)
-                                    translationY = (from.center.y - to.center.y) * (1f - pp)
-                                } else {
-                                    val s = 0.80f + 0.20f * sp
-                                    scaleX = s
-                                    scaleY = s
-                                }
-                                alpha = (pp * 2.2f).coerceIn(0f, 1f)
-                            }
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -568,6 +540,8 @@ fun HyperOs4VolumeDialogScreen(
                         dndTimerIdx = dndTimerIdx,
                         hasGlass = hasGlass,
                         expandProgress = { expandSizeProgress.value },
+                        posProgress = { expandPosProgress.value },
+                        sourceSliderBounds = collapsedCapsuleBounds,
                         onStreamChange = { st, f -> setStreamFraction(st, f) },
                         onToggleSilent = { toggleSilentMode() },
                         onSilentTimerChange = { idx ->
@@ -621,100 +595,165 @@ fun HyperOs4VolumeExpandedSheet(
     onDndTimerChange: (Int) -> Unit,
     onInteraction: () -> Unit,
     expandProgress: () -> Float = { 1f },
+    posProgress: () -> Float = expandProgress,
+    sourceSliderBounds: androidx.compose.ui.geometry.Rect? = null,
     modifier: Modifier = Modifier,
 ) {
     val sheetWidth = if (streams.size >= 4) 306.dp else 258.dp
     val colWidth = if (streams.size >= 4) 58.dp else 66.dp
     val panelShape = RoundedCornerShape(HyperVolTokens.PanelCorner)
     val panelBg = if (hasGlass) HyperVolTokens.PanelGlass else HyperVolTokens.PanelSolid
+    var sheetBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var col0Bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
 
-    Column(
+    Box(
         modifier =
             modifier
                 .width(sheetWidth)
-                .yasGlassRegion(cornerRadius = HyperVolTokens.PanelCorner)
-                .clip(panelShape)
-                .background(panelBg)
-                .border(1.dp, HyperVolTokens.Border, panelShape)
-                .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // Multi-stream vertical frosted capsules (Media, Ring, Alarm, [Call]):
-        // Exact HyperOS 4 `VolumePanelAnimator` per-column reveal:
-        // col 0 solid immediately; col 1/2/3 reveal at progress node = 0.30, 0.50, 0.60 with
-        // scale = 0.60 + 0.40 * alpha_i!
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            streams.forEachIndexed { idx, st ->
-                val node =
-                    when (idx) {
-                        0 -> 0f
-                        1 -> 0.30f
-                        2 -> 0.50f
-                        else -> (0.60f + (idx - 3) * 0.10f).coerceAtMost(0.80f)
+                .onGloballyPositioned { coords ->
+                    if (sheetBounds == null && coords.size.width > 0 && coords.size.height > 0) {
+                        sheetBounds = coords.boundsInRoot()
                     }
-                HyperVolumeCapsuleSlider(
-                    stream = st,
-                    width = colWidth,
-                    height = HyperVolTokens.ColumnHeightExpanded,
-                    hasGlass = hasGlass,
-                    onFractionChange = { f -> onStreamChange(st, f) },
-                    onInteraction = onInteraction,
-                    modifier =
-                        Modifier.graphicsLayer {
-                            val p = expandProgress().coerceIn(0f, 1f)
-                            if (idx == 0) {
-                                val s = 0.94f + 0.06f * p
-                                scaleX = s
-                                scaleY = s
-                            } else {
-                                val a = ((p - node) / (1f - node)).coerceIn(0f, 1f)
-                                alpha = a
-                                val s = 0.60f + 0.40f * a
-                                scaleX = s
-                                scaleY = s
-                            }
-                        },
-                )
+                }
+    ) {
+        // Sheet glass backdrop morphs smoothly from sourceSliderBounds -> full sheet bounds
+        // WITHOUT squashing Column 0 (exact HyperOS 4 `VolumePanelAnimator` geometry!).
+        Box(
+            modifier =
+                Modifier.matchParentSize()
+                    .graphicsLayer {
+                        val sp = expandProgress().coerceIn(0f, 1.08f)
+                        val pp = posProgress().coerceIn(0f, 1f)
+                        val from = sourceSliderBounds
+                        val to = sheetBounds
+                        if (from != null && to != null && to.width > 1f && to.height > 1f) {
+                            val sx = (from.width / to.width).coerceIn(0.22f, 1f)
+                            val sy = (from.height / to.height).coerceIn(0.32f, 1f)
+                            scaleX = sx + (1f - sx) * sp
+                            scaleY = sy + (1f - sy) * sp
+                            translationX = (from.center.x - to.center.x) * (1f - pp)
+                            translationY = (from.center.y - to.center.y) * (1f - pp)
+                            alpha = ((sp - 0.12f) / 0.88f).coerceIn(0f, 1f)
+                        }
+                    }
+                    .yasGlassRegion(cornerRadius = HyperVolTokens.PanelCorner)
+                    .clip(panelShape)
+                    .background(panelBg)
+                    .border(1.dp, HyperVolTokens.Border, panelShape)
+        )
+
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Multi-stream vertical frosted capsules (Media, Ring, Alarm, [Call]):
+            // Exact HyperOS 4 `VolumePanelAnimator`:
+            // - Col 0 physically morphs directly from `sourceSliderBounds` at alpha=1.0!
+            // - Col 1/2/3 emerge horizontally out from behind Col 0 at node = 0.30, 0.50, 0.60!
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                streams.forEachIndexed { idx, st ->
+                    val node =
+                        when (idx) {
+                            0 -> 0f
+                            1 -> 0.30f
+                            2 -> 0.50f
+                            else -> (0.60f + (idx - 3) * 0.10f).coerceAtMost(0.80f)
+                        }
+                    HyperVolumeCapsuleSlider(
+                        stream = st,
+                        width = colWidth,
+                        height = HyperVolTokens.ColumnHeightExpanded,
+                        hasGlass = hasGlass,
+                        onFractionChange = { f -> onStreamChange(st, f) },
+                        onInteraction = onInteraction,
+                        modifier =
+                            Modifier.then(
+                                    if (idx == 0) {
+                                        Modifier.onGloballyPositioned { coords ->
+                                            if (col0Bounds == null &&
+                                                coords.size.width > 0 &&
+                                                coords.size.height > 0
+                                            ) {
+                                                col0Bounds = coords.boundsInRoot()
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .graphicsLayer {
+                                    val sp = expandProgress().coerceIn(0f, 1.08f)
+                                    val pp = posProgress().coerceIn(0f, 1f)
+                                    if (idx == 0) {
+                                        val from = sourceSliderBounds
+                                        val to = col0Bounds
+                                        val rebound = 0.94f + 0.06f * sp.coerceIn(0f, 1f)
+                                        if (from != null && to != null && to.width > 1f && to.height > 1f) {
+                                            val sx = (from.width / to.width).coerceIn(0.40f, 1.40f)
+                                            val sy = (from.height / to.height).coerceIn(0.40f, 1.40f)
+                                            scaleX = (sx + (1f - sx) * sp) * rebound
+                                            scaleY = (sy + (1f - sy) * sp) * rebound
+                                            translationX = (from.center.x - to.center.x) * (1f - pp)
+                                            translationY = (from.center.y - to.center.y) * (1f - pp)
+                                        } else {
+                                            scaleX = rebound
+                                            scaleY = rebound
+                                        }
+                                    } else {
+                                        val p = sp.coerceIn(0f, 1f)
+                                        val a = ((p - node) / (1f - node)).coerceIn(0f, 1f)
+                                        alpha = a
+                                        val s = 0.60f + 0.40f * a
+                                        scaleX = s
+                                        scaleY = s
+                                        translationX =
+                                            -idx * (colWidth + 14.dp).toPx() * (1f - a) * 0.55f
+                                    }
+                                },
+                    )
+                }
             }
+
+            // Row 1: Silent button (`56dp` circle) + "Slide to set timer" pill (`56dp` tall, `r=18dp`)
+            HyperTimerToggleRow(
+                icon =
+                    if (isSilent) Icons.Rounded.NotificationsOff
+                    else Icons.Rounded.NotificationsActive,
+                contentDescription = "Silent mode",
+                active = isSilent,
+                activeTint = HyperVolTokens.AccentMuted,
+                timerIndex = silentTimerIdx,
+                onToggle = onToggleSilent,
+                onTimerIndexChange = onSilentTimerChange,
+                modifier =
+                    Modifier.graphicsLayer {
+                        val a = ((expandProgress() - 0.18f) * 1.22f).coerceIn(0f, 1f)
+                        alpha = a
+                        scaleY = 0.85f + 0.15f * a
+                    },
+            )
+
+            // Row 2: DND Moon button (`56dp` circle) + "Slide to set timer" pill (`56dp` tall, `r=18dp`)
+            HyperTimerToggleRow(
+                icon = Icons.Rounded.Bedtime,
+                contentDescription = "Do Not Disturb",
+                active = isDnd,
+                activeTint = HyperVolTokens.AccentDnd,
+                timerIndex = dndTimerIdx,
+                onToggle = onToggleDnd,
+                onTimerIndexChange = onDndTimerChange,
+                modifier =
+                    Modifier.graphicsLayer {
+                        val a = ((expandProgress() - 0.28f) * 1.38f).coerceIn(0f, 1f)
+                        alpha = a
+                        scaleY = 0.85f + 0.15f * a
+                    },
+            )
         }
-
-        // Row 1: Silent button (`56dp` circle) + "Slide to set timer" pill (`56dp` tall, `r=18dp`)
-        HyperTimerToggleRow(
-            icon = if (isSilent) Icons.Rounded.NotificationsOff else Icons.Rounded.NotificationsActive,
-            contentDescription = "Silent mode",
-            active = isSilent,
-            activeTint = HyperVolTokens.AccentMuted,
-            timerIndex = silentTimerIdx,
-            onToggle = onToggleSilent,
-            onTimerIndexChange = onSilentTimerChange,
-            modifier =
-                Modifier.graphicsLayer {
-                    val a = ((expandProgress() - 0.18f) * 1.22f).coerceIn(0f, 1f)
-                    alpha = a
-                    scaleY = 0.85f + 0.15f * a
-                },
-        )
-
-        // Row 2: DND Moon button (`56dp` circle) + "Slide to set timer" pill (`56dp` tall, `r=18dp`)
-        HyperTimerToggleRow(
-            icon = Icons.Rounded.Bedtime,
-            contentDescription = "Do Not Disturb",
-            active = isDnd,
-            activeTint = HyperVolTokens.AccentDnd,
-            timerIndex = dndTimerIdx,
-            onToggle = onToggleDnd,
-            onTimerIndexChange = onDndTimerChange,
-            modifier =
-                Modifier.graphicsLayer {
-                    val a = ((expandProgress() - 0.28f) * 1.38f).coerceIn(0f, 1f)
-                    alpha = a
-                    scaleY = 0.85f + 0.15f * a
-                },
-        )
     }
 }
 

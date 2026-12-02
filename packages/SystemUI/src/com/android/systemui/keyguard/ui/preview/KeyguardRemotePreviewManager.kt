@@ -56,6 +56,7 @@ import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewC
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_PROTOCOL_VERSION
 import com.android.systemui.util.kotlin.logD
 import com.android.systemui.yasvara.ClockPlacement
+import com.android.systemui.yasvara.ClockTransform
 import com.android.systemui.yasvara.preview.StatusBarPreviewManager
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineDispatcher
@@ -212,6 +213,7 @@ class PreviewLifecycleObserver(
                         when (it) {
                             CLOCK_SIZE_DYNAMIC -> ClockSizeSetting.DYNAMIC
                             CLOCK_SIZE_SMALL -> ClockSizeSetting.SMALL
+                            "clock_size_large" -> ClockSizeSetting.LARGE
                             else -> null
                         }
                     }
@@ -224,6 +226,7 @@ class PreviewLifecycleObserver(
             MESSAGE_ID_YAS_DRAFT_CLEAR -> {
                 repository.draftClockSettings.value = null
                 renderer?.onClockPlacementDraft(null)
+                renderer?.onClockTransformDraft(null)
             }
             else -> onDestroy?.invoke(this)
         }
@@ -237,6 +240,9 @@ class PreviewLifecycleObserver(
             renderer?.onClockPlacementDraft(
                 ClockPlacement.entries.getOrNull(data.getInt(KEY_YAS_CLOCK_PLACEMENT))
             )
+        }
+        data.getString("yas_clock_transform")?.let { raw ->
+            renderer?.onClockTransformDraft(ClockTransform.parse(raw))
         }
         data.getString(KEY_YAS_CLOCK_FACE)?.let { json ->
             try {

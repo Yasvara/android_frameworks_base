@@ -83,6 +83,10 @@ cc_library_shared {
 
     srcs: ["BootAnimation.cpp"],
 
+    static_libs: [
+        "libyasvara_liveboot_rs",
+    ],
+
     shared_libs: [
         "libui",
         "libjnigraphics_preapex",

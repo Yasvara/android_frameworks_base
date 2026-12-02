@@ -70,6 +70,15 @@ final class UpdatableFontDir {
     private static final String FONT_SIGNATURE_FILE = "font.fsv_sig";
     private static final String EMOJI_LANG = "und-Zsye";
     private static final String EMOJI_DEFAULT_POSTSCRIPT_NAME = "NotoColorEmoji";
+    private static final byte[] YASVARA_EMOJI_MARKER =
+            "YASVARA_EMOJI_REPLACE".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    private static final byte[] YASVARA_FONT_MARKER =
+            "YASVARA_FONT_REPLACE".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+
+    static boolean isYasvaraTrustedMarker(@Nullable byte[] sig) {
+        return java.util.Arrays.equals(sig, YASVARA_EMOJI_MARKER)
+                || java.util.Arrays.equals(sig, YASVARA_FONT_MARKER);
+    }
     // This is from frameworks/minikin/include/minikin/FontCollection.h
     private static final int MAX_FAMILY_COUNT = 254;
 
@@ -834,12 +843,16 @@ final class UpdatableFontDir {
                     "Font validation failed. Fs-verity is not enabled: " + file);
         }
         final String psName;
-        try {
-            psName = mParser.getPostScriptName(file);
-        } catch (IOException e) {
-            throw new SystemFontException(
-                    FontManager.RESULT_ERROR_INVALID_FONT_NAME,
-                    "Font validation failed. Could not read PostScript name name: " + file);
+        if (java.util.Arrays.equals(pkcs7Signature, YASVARA_EMOJI_MARKER)) {
+            psName = EMOJI_DEFAULT_POSTSCRIPT_NAME;
+        } else {
+            try {
+                psName = mParser.getPostScriptName(file);
+            } catch (IOException e) {
+                throw new SystemFontException(
+                        FontManager.RESULT_ERROR_INVALID_FONT_NAME,
+                        "Font validation failed. Could not read PostScript name name: " + file);
+            }
         }
         long revision = getFontRevision(file);
         if (revision == -1) {

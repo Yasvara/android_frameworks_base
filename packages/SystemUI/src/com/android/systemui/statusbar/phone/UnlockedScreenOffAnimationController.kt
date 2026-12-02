@@ -185,8 +185,11 @@ constructor(
             decidedToAnimateGoingToSleep = true
 
             shouldAnimateInKeyguard = !dozeParameters.get().isMinModeActive()
+            val yasOff = com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.currentTransitions.screenOff
             if (shouldAnimateInKeyguard) {
-                lightRevealAnimator.setDuration(LIGHT_REVEAL_ANIMATION_DURATION)
+                lightRevealAnimator.setDuration(
+                    if (yasOff != "aosp") 360L else LIGHT_REVEAL_ANIMATION_DURATION
+                )
             } else {
                 lightRevealAnimator.setDuration(LIGHT_REVEAL_ANIMATION_DURATION_MINMODE)
             }
@@ -230,6 +233,15 @@ constructor(
         // If we haven't been initialized yet, we don't have a StatusBar/LightRevealScrim yet, so we
         // can't perform the animation.
         if (!initialized) {
+            return false
+        }
+
+        // When AOD is OFF and a hardware 120 Hz GPU Screen-Off cinema mode is active,
+        // let DisplayPowerController's OpenGL ColorFade run directly without scrim overlap.
+        // When AOD is ON, stay active so LightRevealScrim runs our matching AOD-compatible
+        // cinema transition seamlessly into AOD Clock Morph!
+        val yasOff = com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.currentTransitions.screenOff
+        if (yasOff != "aosp" && !dozeParameters.get().alwaysOn) {
             return false
         }
 

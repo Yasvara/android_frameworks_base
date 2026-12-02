@@ -78,6 +78,11 @@ public class DisplayStateController {
                 } else {
                     state = Display.STATE_DOZE;
                 }
+                if (state == Display.STATE_OFF
+                        && !"aosp".equals(android.os.SystemProperties.get(
+                                "persist.yasvara.screen_off", "aosp"))) {
+                    mPerformScreenOffTransition = !mShouldSkipScreenOffTransition;
+                }
                 break;
             case DisplayManagerInternal.DisplayPowerRequest.POLICY_DIM:
             case DisplayManagerInternal.DisplayPowerRequest.POLICY_BRIGHT:

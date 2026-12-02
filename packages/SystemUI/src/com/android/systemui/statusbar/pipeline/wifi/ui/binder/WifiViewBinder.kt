@@ -97,8 +97,8 @@ object WifiViewBinder {
                     }
                 }
 
-                // Yasvara: the icon set, and in a preview the Wi-Fi its host simulates.
-                launch { StatusIconSets.forView(view).collect(yasWifi::setIconSet) }
+                // Yasvara: the icon set (with per-icon Wi-Fi override), and in a preview the Wi-Fi its host simulates.
+                launch { StatusIconSets.forWifiView(view).collect(yasWifi::setIconSet) }
 
                 launch {
                     (StatusBarPreviews.of(view)?.wifiIcon(viewModel.wifiIcon) ?: viewModel.wifiIcon)

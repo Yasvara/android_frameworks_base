@@ -53,6 +53,15 @@ import com.android.systemui.user.ui.viewmodel.StatusBarUserChipViewModel
 import com.android.systemui.util.ViewController
 import com.android.systemui.util.kotlin.getOrNull
 import com.android.systemui.util.view.ViewUtil
+import com.android.systemui.lifecycle.repeatWhenAttached
+import com.android.systemui.yasvara.statusbar.YasBatteryBarView
+import com.android.systemui.yasvara.statusbar.YasChargingWattView
+import com.android.systemui.yasvara.statusbar.YasCutoutRingView
+import com.android.systemui.yasvara.statusbar.YasStatusBarBrightnessController
+import com.android.systemui.yasvara.statusbar.YasStatusBarPolicy
+import com.android.systemui.yasvara.statusbar.YasTrafficView
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import dagger.Lazy
 import java.util.Optional
 import javax.inject.Inject
@@ -93,6 +102,12 @@ private constructor(
     private lateinit var clockRight: Clock
     private lateinit var startSideContainer: View
     private lateinit var endSideContainer: View
+    private var yasTrafficView: YasTrafficView? = null
+    private var yasChargingWattView: YasChargingWattView? = null
+    private var yasBatteryBarView: YasBatteryBarView? = null
+    private var yasCutoutRingView: YasCutoutRingView? = null
+    private var notifIconArea: View? = null
+    private val yasBrightnessSlide = YasStatusBarBrightnessController(mView.context)
 
     private val shadeInvocationSplitRatio: Float =
         resources.getFloat(R.dimen.config_invocationGestureSplitRatio)
@@ -184,8 +199,33 @@ private constructor(
         clock = mView.requireViewById(R.id.clock)
         clockCenter = mView.requireViewById(R.id.clock_center)
         clockRight = mView.requireViewById(R.id.clock_right)
+        yasTrafficView = mView.findViewById(R.id.yas_status_traffic)
+        yasChargingWattView = mView.findViewById(R.id.yas_status_charging_watt)
+        yasBatteryBarView = mView.findViewById(R.id.yas_battery_bar)
+        yasCutoutRingView = mView.findViewById(R.id.yas_cutout_ring)
+        notifIconArea = mView.findViewById(R.id.notification_icon_area)
 
         addDarkReceivers()
+
+        mView.repeatWhenAttached {
+            lifecycleScope.launch {
+                YasStatusBarPolicy.state.collect { cfg ->
+                    clock.setYasClockPro(cfg.clockSeconds, cfg.clockChip)
+                    clockCenter.setYasClockPro(cfg.clockSeconds, cfg.clockChip)
+                    clockRight.setYasClockPro(cfg.clockSeconds, cfg.clockChip)
+                    notifIconArea?.let { area ->
+                        area.visibility = if (cfg.hideNotifIcons) View.GONE else View.VISIBLE
+                        area.alpha = if (cfg.hideNotifIcons) 0f else 1f
+                    }
+                }
+            }
+        }
+        notifIconArea?.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            if (YasStatusBarPolicy.current.hideNotifIcons) {
+                if (v.visibility != View.GONE) v.visibility = View.GONE
+                if (v.alpha != 0f) v.alpha = 0f
+            }
+        }
 
         if (mView.context.getDisplayId() != DEFAULT_DISPLAY) {
             // With the StatusBarConnectedDisplays changes, external status bar elements are not
@@ -321,12 +361,20 @@ private constructor(
         darkIconDispatcher.addDarkReceiver(clock)
         darkIconDispatcher.addDarkReceiver(clockCenter)
         darkIconDispatcher.addDarkReceiver(clockRight)
+        yasTrafficView?.let { darkIconDispatcher.addDarkReceiver(it) }
+        yasChargingWattView?.let { darkIconDispatcher.addDarkReceiver(it) }
+        yasBatteryBarView?.let { darkIconDispatcher.addDarkReceiver(it) }
+        yasCutoutRingView?.let { darkIconDispatcher.addDarkReceiver(it) }
     }
 
     private fun removeDarkReceivers() {
         darkIconDispatcher.removeDarkReceiver(clock)
         darkIconDispatcher.removeDarkReceiver(clockCenter)
         darkIconDispatcher.removeDarkReceiver(clockRight)
+        yasTrafficView?.let { darkIconDispatcher.removeDarkReceiver(it) }
+        yasChargingWattView?.let { darkIconDispatcher.removeDarkReceiver(it) }
+        yasBatteryBarView?.let { darkIconDispatcher.removeDarkReceiver(it) }
+        yasCutoutRingView?.let { darkIconDispatcher.removeDarkReceiver(it) }
     }
 
     @Deprecated(
@@ -424,6 +472,15 @@ private constructor(
                     shadeLogger.logMotionEvent(event, "top edge touch ignored")
                     return true
                 }
+            }
+
+            if (yasBrightnessSlide.onTouchEvent(
+                    mView,
+                    event,
+                    panelExpansionInteractor.isFullyCollapsed,
+                )
+            ) {
+                return true
             }
 
             return shadeViewController.handleExternalTouch(event)

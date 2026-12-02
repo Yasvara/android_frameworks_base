@@ -65,7 +65,8 @@ constructor(
                     // TODO (b/284122375) This is temporary. We should use clockController
                     //      .largeClock.config.hasCustomWeatherDataDisplay instead, but
                     //      ClockRegistry.createCurrentClock is not reliable.
-                    ClockSizeSetting.DYNAMIC -> clockId == "DIGITAL_CLOCK_WEATHER"
+                    ClockSizeSetting.DYNAMIC,
+                    ClockSizeSetting.LARGE -> clockId == "DIGITAL_CLOCK_WEATHER"
                     ClockSizeSetting.SMALL -> false
                 }
             }

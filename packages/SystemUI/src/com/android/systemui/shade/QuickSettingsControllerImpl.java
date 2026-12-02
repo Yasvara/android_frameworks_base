@@ -1154,6 +1154,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         }
         final float qsExpansionFraction = computeExpansionFraction();
         if (YasKacaState.isHorizontalSwitching
+                && !YasKacaState.isHorizontalSwitchDragging
                 && (qsExpansionFraction <= 0.005f || qsExpansionFraction >= 0.995f)
                 && !mAnimating) {
             YasKacaState.setHorizontalSwitching(false);
@@ -1203,7 +1204,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                 mNotificationStackScrollLayoutController.setQsExpansionFraction(0f);
                 if (nssl != null) {
                     final boolean isHorizontalSwitch = mBarState == SHADE
-                            && mShadeExpandedFraction >= 0.98f
+                            && YasKacaState.isHorizontalSwitching
                             && !isExpandImmediate();
                     if (isHorizontalSwitch) {
                         final float w = mPanelView != null && mPanelView.getWidth() > 0
@@ -1228,7 +1229,9 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                         if (nssl instanceof NotificationStackScrollLayout) {
                             ((NotificationStackScrollLayout) nssl).setYasHorizontalSwitch(0f, -1f);
                         }
-                        final boolean directCcPull = isExpandImmediate() && mBarState == SHADE;
+                        final boolean directCcPull =
+                                (isExpandImmediate() || YasKacaState.isPullingControlCenter)
+                                        && mBarState == SHADE;
                         final float notifAlpha = directCcPull
                                 ? 0f
                                 : Math.max(0f, 1f - qsExpansionFraction * 2.6f);
@@ -2199,7 +2202,12 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         }
         ValueAnimator animator = ValueAnimator.ofFloat(
                 mExpansionHeight, target);
-        if (isClick) {
+        if (YasKacaState.isHorizontalSwitching) {
+            final float span = Math.max(1f, getMaxExpansionHeight() - getMinExpansionHeight());
+            final float rem = Math.abs(target - mExpansionHeight) / span;
+            animator.setInterpolator(Interpolators.EMPHASIZED_DECELERATE);
+            animator.setDuration(Math.max(180L, (long) (340f * Math.min(1f, Math.max(0.35f, rem)))));
+        } else if (isClick) {
             animator.setInterpolator(Interpolators.TOUCH_RESPONSE);
             animator.setDuration(368);
         } else {
@@ -2208,7 +2216,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                         target, vel);
             }
         }
-        if (oppositeDirection) {
+        if (oppositeDirection && !YasKacaState.isHorizontalSwitching) {
             animator.setDuration(350);
         }
         animator.addUpdateListener(
@@ -2230,6 +2238,11 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
             public void onAnimationEnd(Animator animation) {
                 mAnimatingHiddenFromCollapsed = false;
                 mAnimating = false;
+                if (!mIsCanceled
+                        && YasKacaState.isHorizontalSwitching
+                        && !YasKacaState.isHorizontalSwitchDragging) {
+                    YasKacaState.setHorizontalSwitching(false);
+                }
                 mPanelViewControllerLazy.get().notifyExpandingFinished();
                 mNotificationStackScrollLayoutController.resetCheckSnoozeLeavebehind();
                 mExpansionAnimator = null;

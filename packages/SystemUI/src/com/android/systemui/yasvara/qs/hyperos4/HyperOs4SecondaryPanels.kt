@@ -200,16 +200,37 @@ fun HyperOs4BrightnessSecondaryOverlay(
     brightnessFraction: Float,
     brightnessAuto: Boolean,
     allTiles: List<TileViewModel>,
+    sourceBounds: Rect? = null,
     onBrightnessDragging: (Float) -> Unit,
     onBrightnessStopped: (Float) -> Unit,
     onAutoBrightnessToggle: () -> Unit,
     onDismiss: () -> Unit,
-    morphProgress: () -> Float = { 1f },
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalYasSkinTokens.current
     val resources = LocalResources.current
     val hasGlass = LocalYasBlurRegionCollector.current != null
+    val scope = rememberCoroutineScope()
+    val sizeProgress = remember { Animatable(0f) }
+    val posProgress = remember { Animatable(0f) }
+    var sheetBounds by remember { mutableStateOf<Rect?>(null) }
+    var sliderBounds by remember { mutableStateOf<Rect?>(null) }
+    var dismissing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        launch { sizeProgress.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 246.7f)) }
+        launch { posProgress.animateTo(1f, spring(dampingRatio = 0.90f, stiffness = 438.6f)) }
+    }
+
+    fun triggerDismiss() {
+        if (dismissing) return
+        dismissing = true
+        scope.launch {
+            launch { sizeProgress.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f)) }
+            posProgress.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f))
+            onDismiss()
+        }
+    }
 
     val darkTile = remember(allTiles) {
         allTiles.firstOrNull { it.spec.spec.equals("dark", ignoreCase = true) }
@@ -232,96 +253,188 @@ fun HyperOs4BrightnessSecondaryOverlay(
         }
 
     val sheetShape = RoundedCornerShape(36.dp)
-    Column(
-        modifier =
-            modifier
-                .width(328.dp)
-                .yasGlassRegion(cornerRadius = 36.dp)
-                .clip(sheetShape)
-                .background(if (hasGlass) Color(0x45141720) else Color(0xEC161922))
-                .border(1.dp, tokens.luminousBorder, sheetShape)
-                .padding(horizontal = 22.dp, vertical = 26.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
-        YasFillSlider(
-            fraction = brightnessFraction,
-            icon = brightnessIconFor(brightnessFraction, brightnessAuto),
-            activeIconTint = tokens.brightnessIconTint,
-            contentDescription = "Display brightness",
-            orientation = Orientation.Vertical,
-            cornerRadius = 24.dp,
-            onValueChange = onBrightnessDragging,
-            onValueChangeFinished = onBrightnessStopped,
-            onIconClick = onAutoBrightnessToggle,
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        // Independent backdrop scrim so the morphing vertical slider stays at alpha=1.0 from frame 0!
+        Box(
             modifier =
-                Modifier.width(88.dp).height(195.dp).graphicsLayer {
-                    // SCALE_SLIDER rebound 0.94 -> 1.00 (`BrightnessPanelAnimator`)
-                    val p = morphProgress().coerceIn(0f, 1f)
-                    val s = 0.94f + 0.06f * p
-                    scaleX = s
-                    scaleY = s
-                },
+                Modifier.fillMaxSize()
+                    .graphicsLayer { alpha = posProgress.value.coerceIn(0f, 1f) }
+                    .background(Color(0x52000000))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { triggerDismiss() },
+                    )
         )
 
-        Row(
+        Box(
             modifier =
-                Modifier.fillMaxWidth().graphicsLayer {
-                    // Quick tiles reveal: clamp((size - 0.20) * 1.25, 0, 1)
-                    val a = ((morphProgress() - 0.20f) * 1.25f).coerceIn(0f, 1f)
-                    alpha = a
-                    val s = 0.88f + 0.12f * a
-                    scaleX = s
-                    scaleY = s
-                },
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.Top,
+                Modifier.width(328.dp)
+                    .onGloballyPositioned { coords ->
+                        if (sheetBounds == null && coords.size.width > 0 && coords.size.height > 0) {
+                            sheetBounds = coords.boundsInRoot()
+                        }
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
         ) {
-            SecondaryQuickCircle(
-                icon = Icons.Rounded.BrightnessAuto,
-                label = "Auto brightness",
-                active = brightnessAuto,
-                activeTint = tokens.brightnessIconTint,
-                onClick = onAutoBrightnessToggle,
-                modifier = Modifier.weight(1f),
+            // Glass sheet container expands around the slider (NEVER squashes the slider!)
+            Box(
+                modifier =
+                    Modifier.matchParentSize()
+                        .graphicsLayer {
+                            val sp = sizeProgress.value.coerceIn(0f, 1.08f)
+                            val pp = posProgress.value.coerceIn(0f, 1f)
+                            val from = sourceBounds
+                            val to = sheetBounds
+                            if (from != null && to != null && to.width > 1f && to.height > 1f) {
+                                val sx = (from.width / to.width).coerceIn(0.20f, 1f)
+                                val sy = (from.height / to.height).coerceIn(0.32f, 1f)
+                                scaleX = sx + (1f - sx) * sp
+                                scaleY = sy + (1f - sy) * sp
+                                translationX = (from.center.x - to.center.x) * (1f - pp)
+                                translationY = (from.center.y - to.center.y) * (1f - pp)
+                            }
+                            alpha = ((sp - 0.12f) / 0.88f).coerceIn(0f, 1f)
+                        }
+                        .yasGlassRegion(cornerRadius = 36.dp)
+                        .clip(sheetShape)
+                        .background(if (hasGlass) Color(0x45141720) else Color(0xEC161922))
+                        .border(1.dp, tokens.luminousBorder, sheetShape)
             )
-            SecondaryQuickCircle(
-                icon = Icons.Rounded.Contrast,
-                label = "Dark mode",
-                active = darkActive,
-                activeTint = tokens.accentBlue,
-                enabled = darkTile != null,
-                onClick = { darkTile?.mainClick(null) },
-                modifier = Modifier.weight(1f),
-            )
-            SecondaryQuickCircle(
-                icon = Icons.Rounded.Visibility,
-                label = "Reading mode",
-                active = nightActive,
-                activeTint = tokens.brightnessIconTint,
-                enabled = nightTile != null,
-                onClick = { nightTile?.mainClick(null) },
-                modifier = Modifier.weight(1f),
-            )
+
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+            ) {
+                // Exact HyperOS 4 `BrightnessPanelAnimator`: vertical slider physically morphs
+                // directly out of `sourceBounds` -> `88×195dp` at alpha=1.0 + `SCALE_SLIDER` 0.94->1!
+                YasFillSlider(
+                    fraction = brightnessFraction,
+                    icon = brightnessIconFor(brightnessFraction, brightnessAuto),
+                    activeIconTint = tokens.brightnessIconTint,
+                    contentDescription = "Display brightness",
+                    orientation = Orientation.Vertical,
+                    cornerRadius = 24.dp,
+                    onValueChange = onBrightnessDragging,
+                    onValueChangeFinished = onBrightnessStopped,
+                    onIconClick = onAutoBrightnessToggle,
+                    modifier =
+                        Modifier.width(88.dp)
+                            .height(195.dp)
+                            .onGloballyPositioned { coords ->
+                                if (sliderBounds == null &&
+                                    coords.size.width > 0 &&
+                                    coords.size.height > 0
+                                ) {
+                                    sliderBounds = coords.boundsInRoot()
+                                }
+                            }
+                            .graphicsLayer {
+                                val sp = sizeProgress.value.coerceIn(0f, 1.08f)
+                                val pp = posProgress.value.coerceIn(0f, 1f)
+                                val rebound = 0.94f + 0.06f * sp.coerceIn(0f, 1f)
+                                val from = sourceBounds
+                                val to = sliderBounds
+                                if (from != null && to != null && to.width > 1f && to.height > 1f) {
+                                    val sx = (from.width / to.width).coerceIn(0.40f, 1.40f)
+                                    val sy = (from.height / to.height).coerceIn(0.40f, 1.40f)
+                                    scaleX = (sx + (1f - sx) * sp) * rebound
+                                    scaleY = (sy + (1f - sy) * sp) * rebound
+                                    translationX = (from.center.x - to.center.x) * (1f - pp)
+                                    translationY = (from.center.y - to.center.y) * (1f - pp)
+                                } else {
+                                    scaleX = rebound
+                                    scaleY = rebound
+                                }
+                            },
+                )
+
+                Row(
+                    modifier =
+                        Modifier.fillMaxWidth().graphicsLayer {
+                            // Quick tiles reveal: clamp((size - 0.20) * 1.25, 0, 1)
+                            val a = ((sizeProgress.value - 0.20f) * 1.25f).coerceIn(0f, 1f)
+                            alpha = a
+                            val s = 0.88f + 0.12f * a
+                            scaleX = s
+                            scaleY = s
+                        },
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    SecondaryQuickCircle(
+                        icon = Icons.Rounded.BrightnessAuto,
+                        label = "Auto brightness",
+                        active = brightnessAuto,
+                        activeTint = tokens.brightnessIconTint,
+                        onClick = onAutoBrightnessToggle,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryQuickCircle(
+                        icon = Icons.Rounded.Contrast,
+                        label = "Dark mode",
+                        active = darkActive,
+                        activeTint = tokens.accentBlue,
+                        enabled = darkTile != null,
+                        onClick = { darkTile?.mainClick(null) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryQuickCircle(
+                        icon = Icons.Rounded.Visibility,
+                        label = "Reading mode",
+                        active = nightActive,
+                        activeTint = tokens.brightnessIconTint,
+                        enabled = nightTile != null,
+                        onClick = { nightTile?.mainClick(null) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
     }
 }
 
 /**
- * 1:1 HyperOS 4 Volume Secondary Panel (`VolumePanelController` — Photo 3 right):
- * Reuses the exact shared [HyperOs4VolumeExpandedSheet] inside [YasSourceRectMorphContainer]
- * with per-column staggered reveal (`node = 0.30, 0.50, 0.60`).
+ * 1:1 HyperOS 4 Volume Secondary Panel (`VolumePanelAnimator` — Photo 3 right):
+ * Column 0 (Media Volume) physically morphs directly out of [sourceBounds] at alpha=1.0 while
+ * extra columns (Ring, Alarm) emerge horizontally from behind Column 0 (`node = 0.30, 0.50`) and
+ * the glass sheet expands smoothly around them!
  */
 @Composable
 fun HyperOs4VolumeSecondaryOverlay(
     volumeState: YasVolumeUiState,
     volumeInteractor: YasControlCenterVolumeInteractor,
+    sourceBounds: Rect? = null,
     onDismiss: () -> Unit,
-    morphProgress: () -> Float = { 1f },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val hasGlass = LocalYasBlurRegionCollector.current != null
+    val scope = rememberCoroutineScope()
+    val sizeProgress = remember { Animatable(0f) }
+    val posProgress = remember { Animatable(0f) }
+    var dismissing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        launch { sizeProgress.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 246.7f)) }
+        launch { posProgress.animateTo(1f, spring(dampingRatio = 0.90f, stiffness = 438.6f)) }
+    }
+
+    fun triggerDismiss() {
+        if (dismissing) return
+        dismissing = true
+        scope.launch {
+            launch { sizeProgress.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f)) }
+            posProgress.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f))
+            onDismiss()
+        }
+    }
+
     val nm = remember(context) { context.getSystemService(NotificationManager::class.java) }
     var isDnd by remember {
         mutableStateOf(
@@ -361,57 +474,78 @@ fun HyperOs4VolumeSecondaryOverlay(
             )
         }
 
-    HyperOs4VolumeExpandedSheet(
-        streams = streams,
-        isSilent = volumeState.ringerMode == AudioManager.RINGER_MODE_SILENT,
-        isDnd = isDnd,
-        silentTimerIdx = silentTimerIdx,
-        dndTimerIdx = dndTimerIdx,
-        hasGlass = hasGlass,
-        expandProgress = morphProgress,
-        onStreamChange = { st, f ->
-            volumeInteractor.setStreamFraction(st.stream, f, st.min, st.max)
-        },
-        onToggleSilent = {
-            val next =
-                if (volumeState.ringerMode == AudioManager.RINGER_MODE_SILENT) {
-                    AudioManager.RINGER_MODE_NORMAL
-                } else {
-                    AudioManager.RINGER_MODE_SILENT
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier =
+                Modifier.fillMaxSize()
+                    .graphicsLayer { alpha = posProgress.value.coerceIn(0f, 1f) }
+                    .background(Color(0x52000000))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { triggerDismiss() },
+                    )
+        )
+
+        HyperOs4VolumeExpandedSheet(
+            streams = streams,
+            isSilent = volumeState.ringerMode == AudioManager.RINGER_MODE_SILENT,
+            isDnd = isDnd,
+            silentTimerIdx = silentTimerIdx,
+            dndTimerIdx = dndTimerIdx,
+            hasGlass = hasGlass,
+            expandProgress = { sizeProgress.value },
+            posProgress = { posProgress.value },
+            sourceSliderBounds = sourceBounds,
+            onStreamChange = { st, f ->
+                volumeInteractor.setStreamFraction(st.stream, f, st.min, st.max)
+            },
+            onToggleSilent = {
+                val next =
+                    if (volumeState.ringerMode == AudioManager.RINGER_MODE_SILENT) {
+                        AudioManager.RINGER_MODE_NORMAL
+                    } else {
+                        AudioManager.RINGER_MODE_SILENT
+                    }
+                volumeInteractor.setRingerMode(next)
+            },
+            onSilentTimerChange = { idx ->
+                silentTimerIdx = idx
+                volumeInteractor.setRingerMode(
+                    if (idx > 0) AudioManager.RINGER_MODE_SILENT
+                    else AudioManager.RINGER_MODE_NORMAL
+                )
+            },
+            onToggleDnd = {
+                val next = !isDnd
+                runCatching {
+                    nm?.setInterruptionFilter(
+                        if (next) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                        else NotificationManager.INTERRUPTION_FILTER_ALL
+                    )
                 }
-            volumeInteractor.setRingerMode(next)
-        },
-        onSilentTimerChange = { idx ->
-            silentTimerIdx = idx
-            volumeInteractor.setRingerMode(
-                if (idx > 0) AudioManager.RINGER_MODE_SILENT
-                else AudioManager.RINGER_MODE_NORMAL
-            )
-        },
-        onToggleDnd = {
-            val next = !isDnd
-            runCatching {
-                nm?.setInterruptionFilter(
-                    if (next) NotificationManager.INTERRUPTION_FILTER_PRIORITY
-                    else NotificationManager.INTERRUPTION_FILTER_ALL
-                )
-            }
-            isDnd = next
-        },
-        onDndTimerChange = { idx ->
-            dndTimerIdx = idx
-            val next = idx > 0
-            runCatching {
-                nm?.setInterruptionFilter(
-                    if (next) NotificationManager.INTERRUPTION_FILTER_PRIORITY
-                    else NotificationManager.INTERRUPTION_FILTER_ALL
-                )
-            }
-            isDnd = next
-        },
-        onInteraction = {},
-        modifier = modifier,
-    )
+                isDnd = next
+            },
+            onDndTimerChange = { idx ->
+                dndTimerIdx = idx
+                val next = idx > 0
+                runCatching {
+                    nm?.setInterruptionFilter(
+                        if (next) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                        else NotificationManager.INTERRUPTION_FILTER_ALL
+                    )
+                }
+                isDnd = next
+            },
+            onInteraction = {},
+            modifier =
+                Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+        )
+    }
 }
 
 /**
@@ -475,19 +609,19 @@ fun ColorOsBrightnessSecondaryOverlay(
             t.state.collect { value = it.toUiState(resources).visualState == Tile.STATE_ACTIVE }
         }
 
-    Box(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = sliderMorph.value.coerceIn(0f, 1f) }
-                .background(Color(0x780A0D14))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { triggerDismiss() },
-                ),
-        contentAlignment = Alignment.Center,
-    ) {
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        // Independent backdrop dim so the morphing vertical white pill stays alpha=1.0 on frame 0!
+        Box(
+            modifier =
+                Modifier.fillMaxSize()
+                    .graphicsLayer { alpha = sliderMorph.value.coerceIn(0f, 1f) }
+                    .background(Color(0x780A0D14))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { triggerDismiss() },
+                    )
+        )
         Column(
             modifier =
                 Modifier.fillMaxWidth()
@@ -650,19 +784,18 @@ fun ColorOsVolumeSecondaryOverlay(
     }
 
     val isSilent = volumeState.ringerMode == AudioManager.RINGER_MODE_SILENT
-    Box(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = sliderMorph.value.coerceIn(0f, 1f) }
-                .background(Color(0x780A0D14))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { triggerDismiss() },
-                ),
-        contentAlignment = Alignment.Center,
-    ) {
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier =
+                Modifier.fillMaxSize()
+                    .graphicsLayer { alpha = sliderMorph.value.coerceIn(0f, 1f) }
+                    .background(Color(0x780A0D14))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { triggerDismiss() },
+                    )
+        )
         Column(
             modifier =
                 Modifier.clickable(
@@ -1369,19 +1502,18 @@ fun ColorOsFlashlightSecondaryOverlay(
         }
     }
 
-    Box(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = sliderMorph.value.coerceIn(0f, 1f) }
-                .background(Color(0x780A0D14))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { triggerDismiss() },
-                ),
-        contentAlignment = Alignment.Center,
-    ) {
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier =
+                Modifier.fillMaxSize()
+                    .graphicsLayer { alpha = sliderMorph.value.coerceIn(0f, 1f) }
+                    .background(Color(0x780A0D14))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { triggerDismiss() },
+                    )
+        )
         Column(
             modifier =
                 Modifier.clickable(

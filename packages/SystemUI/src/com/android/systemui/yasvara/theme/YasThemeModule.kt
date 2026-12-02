@@ -6,6 +6,7 @@
 package com.android.systemui.yasvara.theme
 
 import com.android.systemui.CoreStartable
+import com.android.systemui.yasvara.effects.YasSystemEffectsController
 import com.android.systemui.yasvara.skin.YasSkinModule
 import dagger.Binds
 import dagger.Module
@@ -35,6 +36,11 @@ interface YasThemeModule {
     @IntoMap
     @ClassKey(YasKacaSyncStarter::class)
     fun bindYasKacaSyncStarter(starter: YasKacaSyncStarter): CoreStartable
+
+    @Binds
+    @IntoMap
+    @ClassKey(YasSystemEffectsController::class)
+    fun bindYasSystemEffectsController(controller: YasSystemEffectsController): CoreStartable
 
     @Binds fun bindSchemeHook(hook: YasColorHook): YasSchemeHook
 }

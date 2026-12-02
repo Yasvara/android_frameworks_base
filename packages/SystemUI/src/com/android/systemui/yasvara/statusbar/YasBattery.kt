@@ -74,7 +74,16 @@ object YasBatteryStyles {
     /** The percentage alone, with the charging bolt or saver plus in front of it. */
     const val GLYPH = 103
 
-    fun isYasvara(style: Int) = style in CAPSULE..GLYPH
+    /** Clean-room HyperOS 4 wide rounded capsule with centered level & emerald charging fill. */
+    const val HYPEROS4 = 104
+
+    /** Clean-room ColorOS 16 soft-squircle pill with minimal side cap and crisp level. */
+    const val COLOROS16 = 105
+
+    /** Clean-room iOS crisp rounded body, right terminal nub, and centered fill/level. */
+    const val IOS = 106
+
+    fun isYasvara(style: Int) = style in CAPSULE..IOS
 
     /**
      * The percentage mode the status bar follows with [style], from the user's [setting]: Capsule
@@ -84,7 +93,10 @@ object YasBatteryStyles {
     fun percentMode(style: Int, setting: Int): Int =
         when (style) {
             CAPSULE,
-            GLYPH -> BatteryRepository.SHOW_PERCENT_HIDDEN
+            GLYPH,
+            HYPEROS4,
+            COLOROS16,
+            IOS -> BatteryRepository.SHOW_PERCENT_HIDDEN
             SEGMENTS ->
                 if (setting == BatteryRepository.SHOW_PERCENT_INSIDE) {
                     BatteryRepository.SHOW_PERCENT_NEXT_TO
@@ -141,6 +153,9 @@ fun YasBattery(
                 YasBatteryStyles.SEGMENTS -> drawSegments(level, attribution, colors)
                 YasBatteryStyles.RING ->
                     drawRing(level, attribution, showLevelProvider(), colors, wave.floatValue)
+                YasBatteryStyles.HYPEROS4 -> drawHyperOs4Battery(level, attribution, colors)
+                YasBatteryStyles.COLOROS16 -> drawColorOs16Battery(level, attribution, colors)
+                YasBatteryStyles.IOS -> drawIosBattery(level, attribution, colors)
                 else -> drawGlyphs(level, attribution, colors)
             }
         }
@@ -153,10 +168,97 @@ private fun widthInUnits(style: Int, attribution: BatteryGlyph?, level: Int?): F
         YasBatteryStyles.CAPSULE -> CAPSULE_WIDTH
         YasBatteryStyles.SEGMENTS -> SEGMENTS_WIDTH + CAP_GAP + CAP_WIDTH
         YasBatteryStyles.RING -> UNIT_HEIGHT
+        YasBatteryStyles.HYPEROS4 -> 26f
+        YasBatteryStyles.COLOROS16 -> 25f
+        YasBatteryStyles.IOS -> 24f + CAP_GAP + CAP_WIDTH
         else ->
             glyphRowWidth(glyphsOf(level, attribution), GLYPH_HEIGHT) +
                 if (level == null) 0f else PERCENT_GAP + PERCENT_WIDTH * GLYPH_HEIGHT / DIGIT_HEIGHT
     }
+
+private fun DrawScope.drawHyperOs4Battery(
+    level: Int?,
+    attribution: BatteryGlyph?,
+    colors: BatteryColors,
+) {
+    val w = 26f
+    val r = CornerRadius(3.4f)
+    val body = Path().apply { addRoundRect(RoundRect(0f, 0.5f, w, UNIT_HEIGHT - 0.5f, r)) }
+    drawPath(body, colors.backgroundWithGlyph)
+    if (level != null && level > 0) {
+        val filled = w * level.coerceIn(0, 100) / 100f
+        val fillColor = if (attribution == BatteryGlyph.Bolt) Color(0xFF34C759) else colors.fill
+        clipPath(body) {
+            drawRect(fillColor, topLeft = Offset(0f, 0.5f), size = Size(filled, UNIT_HEIGHT - 1f))
+        }
+    }
+    drawRoundRect(
+        color = colors.fill.copy(alpha = 0.28f),
+        topLeft = Offset(0.45f, 0.95f),
+        size = Size(w - 0.9f, UNIT_HEIGHT - 1.9f),
+        cornerRadius = CornerRadius(3.0f),
+        style = Stroke(width = 0.9f),
+    )
+    drawGlyphRow(
+        glyphs = glyphsOf(level, attribution).map { it to colors.glyph },
+        center = Offset(w / 2f, UNIT_HEIGHT / 2f),
+        height = CAPSULE_TEXT_HEIGHT,
+        maxWidth = w - 4f,
+    )
+}
+
+private fun DrawScope.drawColorOs16Battery(
+    level: Int?,
+    attribution: BatteryGlyph?,
+    colors: BatteryColors,
+) {
+    val w = 25f
+    val r = CornerRadius(4.2f)
+    val body = Path().apply { addRoundRect(RoundRect(0f, 0.4f, w, UNIT_HEIGHT - 0.4f, r)) }
+    drawPath(body, colors.backgroundWithGlyph)
+    if (level != null && level > 0) {
+        val filled = w * level.coerceIn(0, 100) / 100f
+        val fillColor = if (attribution == BatteryGlyph.Bolt) Color(0xFF34C759) else colors.fill
+        clipPath(body) {
+            drawRect(fillColor, topLeft = Offset(0f, 0.4f), size = Size(filled, UNIT_HEIGHT - 0.8f))
+        }
+    }
+    drawGlyphRow(
+        glyphs = glyphsOf(level, attribution).map { it to colors.glyph },
+        center = Offset(w / 2f, UNIT_HEIGHT / 2f),
+        height = CAPSULE_TEXT_HEIGHT,
+        maxWidth = w - 4.4f,
+    )
+}
+
+private fun DrawScope.drawIosBattery(
+    level: Int?,
+    attribution: BatteryGlyph?,
+    colors: BatteryColors,
+) {
+    val w = 24f
+    val r = CornerRadius(3.8f)
+    val body = Path().apply { addRoundRect(RoundRect(0f, 0.4f, w, UNIT_HEIGHT - 0.4f, r)) }
+    drawPath(body, colors.backgroundWithGlyph)
+    if (level != null && level > 0) {
+        val filled = w * level.coerceIn(0, 100) / 100f
+        val fillColor = if (attribution == BatteryGlyph.Bolt) Color(0xFF34C759) else colors.fill
+        clipPath(body) {
+            drawRect(fillColor, topLeft = Offset(0f, 0.4f), size = Size(filled, UNIT_HEIGHT - 0.8f))
+        }
+    }
+    // Classic right terminal nub
+    val cap = BatteryFrame.capPathSpec
+    translate(w + CAP_GAP, (UNIT_HEIGHT - cap.viewportHeight.value) / 2f) {
+        drawPath(cap.path, if ((level ?: 0) >= 100) colors.fill else colors.backgroundOnly)
+    }
+    drawGlyphRow(
+        glyphs = glyphsOf(level, attribution).map { it to colors.glyph },
+        center = Offset(w / 2f, UNIT_HEIGHT / 2f),
+        height = CAPSULE_TEXT_HEIGHT,
+        maxWidth = w - 4f,
+    )
+}
 
 private fun DrawScope.drawCapsule(level: Int?, attribution: BatteryGlyph?, colors: BatteryColors) {
     val pill = Path().apply {

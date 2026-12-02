@@ -187,7 +187,11 @@ class DepthSubjectView(
 
     override fun onDraw(canvas: Canvas) {
         val subject = subject ?: return
-        val alpha = config.opacity * (if (live) shownFraction * revealed else 1f)
+        val fullScreenAod =
+            live && com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.currentAod.isFullScreen
+        val effectiveShown = if (fullScreenAod) maxOf(shownFraction, 0.26f) else shownFraction
+        val effectiveRevealed = if (fullScreenAod) maxOf(revealed, 0.26f) else revealed
+        val alpha = config.opacity * (if (live) effectiveShown * effectiveRevealed else 1f)
         if (alpha <= 0f) return
         val parent = parent as? ViewGroup ?: return
         val w = width.toFloat()
@@ -326,6 +330,7 @@ class DepthSubjectView(
         )
         private val PROTECTED = intArrayOf(
             R.id.device_entry_icon_view,
+            com.android.systemui.keyguard.ui.binder.KeyguardPreviewClockViewBinder.lockViewId,
             R.id.start_button,
             R.id.end_button,
             R.id.keyguard_indication_area,

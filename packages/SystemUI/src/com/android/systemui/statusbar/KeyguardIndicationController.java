@@ -1176,36 +1176,55 @@ public class KeyguardIndicationController {
             mLockScreenIndicationView.setVisibility(View.GONE);
             mTopIndicationView.setVisibility(VISIBLE);
             CharSequence newIndication;
+            final com.android.systemui.yasvara.effects.YasAodConfig yasAod =
+                    com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.getCurrentAod();
+            final String yasSig = yasAod.getSignature();
+            final boolean showBat = yasAod.getShowBattery();
             if (!TextUtils.isEmpty(mBiometricMessage)) {
                 newIndication = mBiometricMessage; // note: doesn't show mBiometricMessageFollowUp
             } else if (!TextUtils.isEmpty(mTransientIndication)) {
                 newIndication = mTransientIndication;
             } else if (!mBatteryPresent) {
-                // If there is no battery detected, hide the indication area and bail
-                mIndicationArea.setVisibility(GONE);
-                return;
+                if (!TextUtils.isEmpty(yasSig)) {
+                    newIndication = yasSig;
+                } else {
+                    mIndicationArea.setVisibility(GONE);
+                    return;
+                }
             } else if (!TextUtils.isEmpty(mAlignmentIndication)) {
                 useMisalignmentColor = true;
                 newIndication = mAlignmentIndication;
             } else if (mBatteryLevel == -1) {
-                // If the battery level is not initialized, hide the indication area
-                mIndicationArea.setVisibility(GONE);
-                return;
+                if (!TextUtils.isEmpty(yasSig)) {
+                    newIndication = yasSig;
+                } else {
+                    mIndicationArea.setVisibility(GONE);
+                    return;
+                }
             } else if (mPowerPluggedIn || mEnableBatteryDefender) {
-                newIndication = computePowerIndication();
+                CharSequence pwr = computePowerIndication();
+                newIndication = !TextUtils.isEmpty(yasSig) ? (yasSig + " · " + pwr) : pwr;
+            } else if (!showBat) {
+                if (!TextUtils.isEmpty(yasSig)) {
+                    newIndication = yasSig;
+                } else {
+                    mTopIndicationView.setVisibility(GONE);
+                    return;
+                }
             } else {
-                newIndication = NumberFormat.getPercentInstance()
-                        .format(mBatteryLevel / 100f);
+                String pct = NumberFormat.getPercentInstance().format(mBatteryLevel / 100f);
+                newIndication = !TextUtils.isEmpty(yasSig) ? (yasSig + " · " + pct) : pct;
             }
 
             if (!TextUtils.equals(mTopIndicationView.getText(), newIndication)) {
                 mWakeLock.setAcquired(true);
+                int aodTextColor = yasAod.getAccentColor() != 0 ? yasAod.getAccentColor() : Color.WHITE;
                 final KeyguardIndication.Builder builder = new KeyguardIndication.Builder()
                         .setMessage(newIndication)
                         .setTextColor(ColorStateList.valueOf(
                                 useMisalignmentColor
                                         ? mContext.getColor(R.color.misalignment_text_color)
-                                        : Color.WHITE));
+                                        : aodTextColor));
                 if (mBiometricMessage != null && newIndication == mBiometricMessage
                         || mBiometricMessageFollowUp != null
                         && newIndication == mBiometricMessageFollowUp) {
@@ -1245,7 +1264,8 @@ public class KeyguardIndicationController {
 
     protected String computePowerChargingStringIndication() {
         if (mPowerCharged) {
-            return mContext.getResources().getString(R.string.keyguard_charged);
+            return formatYasChargingIndication(
+                    mContext.getResources().getString(R.string.keyguard_charged), "100%");
         }
 
         String percentage = NumberFormat.getPercentInstance().format(mBatteryLevel / 100f);
@@ -1287,14 +1307,47 @@ public class KeyguardIndicationController {
                     : R.string.keyguard_plugged_in;
         }
 
+        final String base;
         if (hasChargingTime) {
             String chargingTimeFormatted = Formatter.formatShortElapsedTimeRoundingUpToMinutes(
                     mContext, mChargingTimeRemaining);
-            return mContext.getResources().getString(chargingId, chargingTimeFormatted,
+            base = mContext.getResources().getString(chargingId, chargingTimeFormatted,
                     percentage);
         } else {
-            return mContext.getResources().getString(chargingId, percentage);
+            base = mContext.getResources().getString(chargingId, percentage);
         }
+        return formatYasChargingIndication(base, percentage);
+    }
+
+    private String formatYasChargingIndication(String base, String percentage) {
+        final String style = com.android.systemui.yasvara.effects.YasSystemEffectsPolicy
+                .getCurrentLockChargingStyle();
+        if ("none".equals(style)) {
+            return base;
+        }
+        if ("minimal".equals(style)) {
+            return percentage;
+        }
+        float watts = 0f;
+        try {
+            android.os.BatteryManager bm = mContext.getSystemService(android.os.BatteryManager.class);
+            if (bm != null) {
+                long ua = Math.abs(bm.getLongProperty(
+                        android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+                if (ua > 0L) {
+                    watts = (ua * 4.0f) / 1_000_000f;
+                }
+            }
+        } catch (Throwable ignored) {}
+        if ("ring_watt".equals(style)) {
+            return watts >= 0.5f
+                    ? String.format(java.util.Locale.US, "⚡ %s · %.1fW", base, watts)
+                    : "⚡ " + base;
+        }
+        if ("hyper_orb".equals(style)) {
+            return "✦ " + base;
+        }
+        return base;
     }
 
     public void setStatusBarKeyguardViewManager(

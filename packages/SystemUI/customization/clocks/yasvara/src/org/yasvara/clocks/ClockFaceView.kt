@@ -51,6 +51,31 @@ class ClockFaceView(
             invalidate()
         }
 
+    private var dynamicScaleX = 1f
+    private var dynamicScaleY = 1f
+    private var dynamicReflow = false
+    private var clockEffect = "solid"
+
+    /**
+     * Applies continuous Studio transform/effect directly inside the clock view so `dynamic`
+     * resize reflows variable fonts, dot grids, and liquid-glass numerals cleanly without
+     * squashing strokes or turning circles into ovals.
+     */
+    fun setDynamicTransform(sx: Float, sy: Float, dynamic: Boolean, effect: String) {
+        val eff = effect.ifBlank { "solid" }
+        if (dynamicScaleX == sx && dynamicScaleY == sy && dynamicReflow == dynamic && clockEffect == eff) {
+            return
+        }
+        val layoutChanged =
+            dynamicReflow != dynamic || (dynamic && (dynamicScaleX != sx || dynamicScaleY != sy))
+        dynamicScaleX = sx
+        dynamicScaleY = sy
+        dynamicReflow = dynamic
+        clockEffect = eff
+        if (layoutChanged) requestLayout()
+        invalidate()
+    }
+
     private var colors = ClockColors.resolve(context, theme, style)
     private var time: ClockTime? = null
     private var previous: ClockTime? = null
@@ -104,8 +129,36 @@ class ClockFaceView(
 
     private fun frame(): ClockFrame? {
         val now = time ?: return null
-        val aod = theme.getAodColor(context)
-        return ClockFrame(now, previous, change, style, colors.dozed(doze, aod), doze, isLarge, density)
+        val customAodColor = globalAodAccentColor
+        val aod = if (customAodColor != 0) customAodColor else theme.getAodColor(context)
+        val effectiveStyle =
+            when (globalAodMorph) {
+                "outline" -> style.copy(aod = AodLook.OUTLINE)
+                "thin" -> style.copy(aod = AodLook.THIN)
+                "fade",
+                "scale_glide" -> style.copy(aod = AodLook.SAME)
+                else -> style
+            }
+        return ClockFrame(
+            now,
+            previous,
+            change,
+            effectiveStyle,
+            colors.dozed(doze, aod),
+            doze,
+            isLarge,
+            density,
+            dynamicScaleX = dynamicScaleX,
+            dynamicScaleY = dynamicScaleY,
+            dynamicReflow = dynamicReflow,
+            clockEffect = clockEffect,
+        )
+    }
+
+    private fun effectiveAspect(): Float {
+        if (!dynamicReflow) return design.aspect
+        val ratio = dynamicScaleY / dynamicScaleX.coerceAtLeast(0.55f)
+        return (design.aspect * ratio).coerceIn(0.28f, 2.35f)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -123,22 +176,25 @@ class ClockFaceView(
             MeasureSpec.getSize(heightMeasureSpec)
         }
         if (!isLarge) {
-            val height = if (heightMode == MeasureSpec.EXACTLY) maxHeight else smallHeight()
+            val baseH = if (heightMode == MeasureSpec.EXACTLY) maxHeight else smallHeight()
+            val height = if (dynamicReflow) (baseH * dynamicScaleY).toInt().coerceAtMost(maxHeight) else baseH
             val width = frame?.let { design.smallWidth(it, height.toFloat()).toInt() } ?: 0
             setMeasuredDimension(min(width, maxWidth), height)
             return
         }
-        val box = boxWidth(maxWidth, maxHeight)
+        val aspect = effectiveAspect()
+        val box = boxWidth(maxWidth, maxHeight, aspect)
         val width = if (widthMode == MeasureSpec.EXACTLY || style.align != Align.CENTER) maxWidth else box
-        setMeasuredDimension(width, (box * design.aspect).toInt())
+        setMeasuredDimension(width, (box * aspect).toInt().coerceAtMost(maxHeight))
     }
 
     /** The large face's width: its natural size, scaled by the user and kept on screen. */
-    private fun boxWidth(maxWidth: Int, maxHeight: Int): Int {
+    private fun boxWidth(maxWidth: Int, maxHeight: Int, aspect: Float = effectiveAspect()): Int {
         val base = if (fontSizePx > 0f) fontSizePx * 2.4f else 360f * density
-        var width = min(base * style.scale, maxWidth.toFloat())
-        if (width * design.aspect > maxHeight) width = maxHeight / design.aspect
-        return width.toInt()
+        val widthMult = if (dynamicReflow) style.scale * dynamicScaleX else style.scale
+        var width = min(base * widthMult, maxWidth.toFloat())
+        if (width * aspect > maxHeight) width = maxHeight / aspect
+        return width.toInt().coerceAtLeast(1)
     }
 
     private fun smallHeight() =
@@ -150,15 +206,20 @@ class ClockFaceView(
             design.drawSmall(canvas, frame, width.toFloat(), height.toFloat())
             return
         }
-        val box = min(width, boxWidth(width, height)).toFloat()
+        val aspect = effectiveAspect()
+        val box = min(width, boxWidth(width, height, aspect)).toFloat()
         val left = when (style.align) {
             Align.START -> 0f
             Align.CENTER -> (width - box) / 2f
             Align.END -> width - box
         }
         canvas.save()
+        if (doze > 0.01f && globalAodMorph == "scale_glide") {
+            val glide = 1f - 0.08f * doze
+            canvas.scale(glide, glide, width * 0.5f, height * 0.5f)
+        }
         canvas.translate(left, 0f)
-        design.drawLarge(canvas, frame, box, box * design.aspect)
+        design.drawLarge(canvas, frame, box, box * aspect)
         canvas.restore()
     }
 
@@ -168,9 +229,11 @@ class ClockFaceView(
         change = 1f
     }
 
-    private companion object {
-        const val CHANGE_MS = 650L
-        const val PULSE_MS = 180L
-        val EMPHASIZED = PathInterpolator(0.2f, 0f, 0f, 1f)
+    companion object {
+        @Volatile var globalAodMorph: String = "outline"
+        @Volatile var globalAodAccentColor: Int = 0
+        private const val CHANGE_MS = 650L
+        private const val PULSE_MS = 180L
+        private val EMPHASIZED = PathInterpolator(0.2f, 0f, 0f, 1f)
     }
 }

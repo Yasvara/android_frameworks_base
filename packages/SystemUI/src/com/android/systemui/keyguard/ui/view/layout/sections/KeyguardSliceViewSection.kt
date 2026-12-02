@@ -128,11 +128,24 @@ constructor(
                 ConstraintSet.BOTTOM,
             )
 
+            val verticalOnly =
+                android.provider.Settings.Secure.getIntForUser(
+                    context.contentResolver,
+                    android.provider.Settings.Secure.LOCKSCREEN_USE_DOUBLE_LINE_CLOCK,
+                    1,
+                    android.os.UserHandle.USER_CURRENT,
+                ) == 2
+            val barrierIds =
+                if (verticalOnly) {
+                    intArrayOf(R.id.keyguard_slice_view, ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE)
+                } else {
+                    intArrayOf(R.id.keyguard_slice_view)
+                }
             createBarrier(
                 R.id.smart_space_barrier_bottom,
                 Barrier.BOTTOM,
                 0,
-                *intArrayOf(R.id.keyguard_slice_view),
+                *barrierIds,
             )
         }
     }

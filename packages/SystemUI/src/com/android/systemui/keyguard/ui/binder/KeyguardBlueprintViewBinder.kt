@@ -85,6 +85,7 @@ object KeyguardBlueprintViewBinder {
                                 cs,
                                 constraintLayout,
                             )
+                            applyYasLockTransformToViews(constraintLayout)
                         }
                     }
                 }
@@ -112,11 +113,50 @@ object KeyguardBlueprintViewBinder {
                                 cs,
                                 constraintLayout,
                             )
+                            applyYasLockTransformToViews(constraintLayout)
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun applyYasLockTransformToViews(constraintLayout: ConstraintLayout) {
+        val t = com.android.systemui.yasvara.LockLayout.liveTransform.value
+        val d = constraintLayout.resources.displayMetrics.density
+        val txPx = t.offsetXDp * d
+        val smallTyPx = if (t.biasY in 0f..1f) ((t.biasY - 0.18f) * 260f * d) else 0f
+        constraintLayout.getViewById(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE)?.let { v ->
+            com.android.systemui.yasvara.ClockTransform.applyClockVisuals(
+                v = v,
+                t = t,
+                txPx = txPx,
+                tyPx = v.translationY,
+            )
+        }
+        constraintLayout.getViewById(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL)?.let { v ->
+            com.android.systemui.yasvara.ClockTransform.applyClockVisuals(
+                v = v,
+                t = t,
+                txPx = txPx,
+                tyPx = smallTyPx,
+            )
+        }
+        val dateTx = t.dateOffsetXDp * d
+        val dateTy = t.dateOffsetYDp * d + smallTyPx
+        listOf(
+                com.android.systemui.res.R.id.keyguard_slice_view,
+                sharedR.id.date_smartspace_view,
+                sharedR.id.date_smartspace_view_large,
+                sharedR.id.weather_smartspace_view_large,
+                sharedR.id.bc_smartspace_view,
+            )
+            .forEach { id ->
+                constraintLayout.getViewById(id)?.let { dv ->
+                    dv.translationX = dateTx
+                    dv.translationY = dateTy
+                }
+            }
     }
 
     private fun manuallySetDateWeatherConstraintsOnConstraintLayout(

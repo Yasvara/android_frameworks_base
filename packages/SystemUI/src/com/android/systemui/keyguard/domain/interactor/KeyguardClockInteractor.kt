@@ -126,10 +126,10 @@ constructor(
     val clockSize: StateFlow<ClockSize> =
         selectedClockSize
             .flatMapLatestConflated { selectedSize ->
-                if (selectedSize == ClockSizeSetting.SMALL) {
-                    flowOf(ClockSize.SMALL)
-                } else {
-                    dynamicClockSize
+                when (selectedSize) {
+                    ClockSizeSetting.SMALL -> flowOf(ClockSize.SMALL)
+                    ClockSizeSetting.LARGE -> flowOf(ClockSize.LARGE)
+                    ClockSizeSetting.DYNAMIC -> dynamicClockSize
                 }
             }
             .stateIn(

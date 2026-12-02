@@ -66,7 +66,8 @@ object KeyguardPreviewSmartspaceViewBinder {
                             val largeDateViewVisibility =
                                 if (showSmartspace) {
                                     when (clockSize) {
-                                        ClockSizeSetting.DYNAMIC -> {
+                                        ClockSizeSetting.DYNAMIC,
+                                        ClockSizeSetting.LARGE -> {
                                             if (viewModel.shouldDateWeatherBeBelowLargeClock) {
                                                 View.VISIBLE
                                             } else {
@@ -81,7 +82,8 @@ object KeyguardPreviewSmartspaceViewBinder {
                             val smallDateViewVisibility =
                                 if (showSmartspace) {
                                     when (clockSize) {
-                                        ClockSizeSetting.DYNAMIC -> {
+                                        ClockSizeSetting.DYNAMIC,
+                                        ClockSizeSetting.LARGE -> {
                                             if (viewModel.shouldDateWeatherBeBelowLargeClock) {
                                                 View.INVISIBLE
                                             } else {
@@ -119,7 +121,8 @@ object KeyguardPreviewSmartspaceViewBinder {
                                 val smallClockViewId = ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL
                                 val largeClockViewId = ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE
                                 when (clockSize) {
-                                    ClockSizeSetting.DYNAMIC -> {
+                                    ClockSizeSetting.DYNAMIC,
+                                    ClockSizeSetting.LARGE -> {
                                         if (viewModel.shouldDateWeatherBeBelowLargeClock) {
                                             largeDateView?.also { view ->
                                                 constrainWidth(
@@ -236,7 +239,8 @@ object KeyguardPreviewSmartspaceViewBinder {
                     viewModel.previewClockSize.collect {
                         val topPadding =
                             when (it) {
-                                ClockSizeSetting.DYNAMIC ->
+                                ClockSizeSetting.DYNAMIC,
+                                ClockSizeSetting.LARGE ->
                                     viewModel.getLargeClockSmartspaceTopPadding(
                                         smartspace.context,
                                         clockPreviewConfig,

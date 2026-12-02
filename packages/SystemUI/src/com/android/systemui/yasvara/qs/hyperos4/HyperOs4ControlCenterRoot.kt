@@ -252,13 +252,32 @@ fun HyperOs4ControlCenterRoot(
                 }
             }
         }
+    // Per-card hardware BlurRegion reveal:
+    // - Horizontal switch: tracks `ccRevealAlpha` continuously (0..1) -> ZERO sudden glass dimming!
+    // - Vertical open/close: fades in cleanly (0.56 -> 0.90) after `yasStaggeredReveal` (0 -> 0.52)
+    //   finishes scaling/translating cards -> ZERO RenderThread BlurRegion shadow lag on close!
+    val ccGlassAlpha =
+        remember(viewModel, qsConfig.isSplitSwipeEffective) {
+            {
+                YasKacaState.gestureStateRevision.intValue
+                val reveal = ccRevealAlpha()
+                if (reveal <= 0.02f) {
+                    0f
+                } else if (YasKacaState.isHorizontalSwitching) {
+                    reveal
+                } else {
+                    val v = verticalRowReveal()
+                    (((v - 0.56f) / 0.34f).coerceIn(0f, 1f) * reveal).coerceIn(0f, 1f)
+                }
+            }
+        }
     val ccGlassVisible =
         remember(viewModel) {
             {
                 viewModel.isQsVisibleAndAnyShadeExpanded &&
                     !viewModel.isEditing &&
                     activeSecondary == HyperSecondarySheet.NONE &&
-                    ccRevealAlpha() > 0.02f
+                    ccGlassAlpha() > 0.02f
             }
         }
 
@@ -346,7 +365,7 @@ fun HyperOs4ControlCenterRoot(
 
     CompositionLocalProvider(
         LocalYasGlassSceneVisible provides ccGlassVisible,
-        LocalYasGlassRevealAlpha provides ccRevealAlpha,
+        LocalYasGlassRevealAlpha provides ccGlassAlpha,
     ) {
         BoxWithConstraints(
             modifier =
@@ -664,37 +683,28 @@ fun HyperOs4ControlCenterRoot(
                 Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.systemBars))
             }
 
-            // True Source-Rect -> Target-Rect Folme Morph Secondary Panels (`DetailPanelAnimator`)!
+            // True Component-Level Folme Morph Secondary Panels (`BrightnessPanelAnimator`,
+            // `VolumePanelAnimator`, `MediaPanelAnimator`, `DetailPanelAnimator`):
             when (activeSecondary) {
                 HyperSecondarySheet.BRIGHTNESS -> {
-                    YasSourceRectMorphContainer(
+                    HyperOs4BrightnessSecondaryOverlay(
+                        brightnessFraction = brightnessFraction,
+                        brightnessAuto = brightnessVm.autoMode,
+                        allTiles = allTiles,
                         sourceBounds = brightnessBounds,
+                        onBrightnessDragging = { f -> dispatchBrightnessDrag(f, stopped = false) },
+                        onBrightnessStopped = { f -> dispatchBrightnessDrag(f, stopped = true) },
+                        onAutoBrightnessToggle = { brightnessVm.onIconClick() },
                         onDismiss = { activeSecondary = HyperSecondarySheet.NONE },
-                    ) { morphProgress, requestDismiss ->
-                        HyperOs4BrightnessSecondaryOverlay(
-                            brightnessFraction = brightnessFraction,
-                            brightnessAuto = brightnessVm.autoMode,
-                            allTiles = allTiles,
-                            onBrightnessDragging = { f -> dispatchBrightnessDrag(f, stopped = false) },
-                            onBrightnessStopped = { f -> dispatchBrightnessDrag(f, stopped = true) },
-                            onAutoBrightnessToggle = { brightnessVm.onIconClick() },
-                            onDismiss = requestDismiss,
-                            morphProgress = morphProgress,
-                        )
-                    }
+                    )
                 }
                 HyperSecondarySheet.VOLUME -> {
-                    YasSourceRectMorphContainer(
+                    HyperOs4VolumeSecondaryOverlay(
+                        volumeState = volumeState,
+                        volumeInteractor = volumeInteractor,
                         sourceBounds = volumeBounds,
                         onDismiss = { activeSecondary = HyperSecondarySheet.NONE },
-                    ) { morphProgress, requestDismiss ->
-                        HyperOs4VolumeSecondaryOverlay(
-                            volumeState = volumeState,
-                            volumeInteractor = volumeInteractor,
-                            onDismiss = requestDismiss,
-                            morphProgress = morphProgress,
-                        )
-                    }
+                    )
                 }
                 HyperSecondarySheet.MEDIA -> {
                     YasSourceRectMorphContainer(

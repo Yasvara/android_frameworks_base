@@ -1585,6 +1585,9 @@ public class NotificationStackScrollLayout
             child.setScaleX(scale);
             child.setScaleY(scale);
             child.setTranslationX(tx);
+            if (child instanceof ExpandableNotificationRow row) {
+                resetYasAttachedChildren(row);
+            }
             // Keep StackStateAnimator Y intact when animating; only add pull offset when steady.
             if (pullP < 0.999f && !isCurrentlyAnimating() && child.getViewState() != null) {
                 child.setTranslationY(child.getViewState().getYTranslation() + tyOffset);
@@ -1593,6 +1596,22 @@ public class NotificationStackScrollLayout
                 child.setAlpha(alpha);
             }
             visIdx++;
+        }
+    }
+
+    private void resetYasAttachedChildren(ExpandableNotificationRow parent) {
+        final List<ExpandableNotificationRow> children = parent.getAttachedChildren();
+        if (children == null || children.isEmpty()) return;
+        for (int j = 0; j < children.size(); j++) {
+            final ExpandableNotificationRow sub = children.get(j);
+            if (sub == null) continue;
+            if (sub.getScaleX() != 1f) sub.setScaleX(1f);
+            if (sub.getScaleY() != 1f) sub.setScaleY(1f);
+            if (sub.getTranslationX() != 0f) sub.setTranslationX(0f);
+            if (sub.getViewState() != null) {
+                sub.getViewState().setScaleX(1f);
+                sub.getViewState().setScaleY(1f);
+            }
         }
     }
 
@@ -1606,10 +1625,15 @@ public class NotificationStackScrollLayout
             if (child.getScaleY() != 1f) child.setScaleY(1f);
             if (child.getTranslationX() != 0f) child.setTranslationX(0f);
             if (child.getViewState() != null) {
+                child.getViewState().setScaleX(1f);
+                child.getViewState().setScaleY(1f);
                 child.setTranslationY(child.getViewState().getYTranslation());
                 child.setAlpha(child.getViewState().getAlpha());
             } else if (child.getAlpha() != 1f) {
                 child.setAlpha(1f);
+            }
+            if (child instanceof ExpandableNotificationRow row) {
+                resetYasAttachedChildren(row);
             }
         }
     }
@@ -2128,18 +2152,21 @@ public class NotificationStackScrollLayout
         float translationY;
         float appearFraction = 1.0f;
         if (useYasPullMorph) {
-            // 1:1 HyperOS 4 / ColorOS 16 Notification Shade pull-down: lay out all visible cards
-            // at full stack height with appearFraction=1.0 (disables AOSP's competing accordion
-            // squish!) and drive smooth per-card top-left / center-top morph in applyYasNotificationTransforms.
+            // 1:1 HyperOS 4 / ColorOS 16 Notification Shade pull-down & close: lay out visible
+            // cards at full stack height with appearFraction=1.0 (disables AOSP's accordion squish)
+            // and drive smooth per-card morph over 56% sweep so close fades out cleanly with zero
+            // end-of-close flash behind!
             final float rawH = skipHeightUpdate ? mExpandedHeight : height;
-            final boolean isColorOs = "coloros".equals(YasKacaState.qsConfig.getStyle());
-            final float thresh = Math.max(getHeight() * (isColorOs ? 0.44f : 0.40f), 200f);
-            mYasNotifPullFraction = rawH <= 0f ? 0f : MathUtils.constrain(rawH / thresh, 0f, 1f);
+            final float thresh = Math.max(getHeight() * 0.56f, 200f);
+            mYasNotifPullFraction = rawH <= 1f ? 0f : MathUtils.constrain(rawH / thresh, 0f, 1f);
             translationY = 0f;
             appearFraction = 1.0f;
-            stackHeight = rawH > 0f ? Math.max(getHeight(), getMinExpansionHeight()) : 0;
+            stackHeight = rawH > 1f ? Math.max(getHeight(), getMinExpansionHeight()) : 0;
         } else {
-            mYasNotifPullFraction = 1f;
+            final float rawH = skipHeightUpdate ? mExpandedHeight : height;
+            final boolean keepHiddenAtZero = YasKacaState.qsConfig.isCustomSkinActive()
+                    && !onKeyguard() && !mShouldUseSplitNotificationShade && rawH <= 1f;
+            mYasNotifPullFraction = keepHiddenAtZero ? 0f : 1f;
             boolean appearing = calculateAppearFraction(height) < 1;
             if (!appearing) {
                 translationY = 0;
@@ -3309,9 +3336,19 @@ public class NotificationStackScrollLayout
     @Override
     public void onViewRemoved(View child) {
         super.onViewRemoved(child);
+        // Never leak Yasvara pull-down scale/translation when a row detaches (e.g. moves into a
+        // NotificationChildrenContainer group while the shade is collapsed!).
+        if (child.getScaleX() != 1f) child.setScaleX(1f);
+        if (child.getScaleY() != 1f) child.setScaleY(1f);
+        if (child.getTranslationX() != 0f) child.setTranslationX(0f);
+        if (child.getAlpha() < 0.05f) child.setAlpha(1f);
         // we only call our internal methods if this is actually a removal and not just a
         // notification which becomes a child notification
         ExpandableView expandableView = (ExpandableView) child;
+        if (expandableView.getViewState() != null) {
+            expandableView.getViewState().setScaleX(1f);
+            expandableView.getViewState().setScaleY(1f);
+        }
         if (!mChildTransferInProgress) {
             if (NotificationMinimalism.isEnabled()
                     && mAmbientState.isOnKeyguard()

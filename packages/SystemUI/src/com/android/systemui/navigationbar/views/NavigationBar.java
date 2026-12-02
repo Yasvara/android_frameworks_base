@@ -166,6 +166,7 @@ import com.android.systemui.statusbar.policy.DeviceProvisionedController;
 import com.android.systemui.statusbar.policy.KeyguardStateController;
 import com.android.systemui.util.DeviceConfigProxy;
 import com.android.systemui.util.ViewController;
+import com.android.systemui.yasvara.effects.YasSystemEffectsPolicy;
 import com.android.wm.shell.back.BackAnimation;
 import com.android.wm.shell.pip.Pip;
 import com.android.wm.shell.shared.handles.RegionSamplingHelper;
@@ -872,10 +873,22 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
         AutoHideController autoHideController = mAutoHideControllerStore.forDisplay(mDisplayId);
         setAutoHideController(autoHideController);
         restoreAppearanceAndTransientState();
+        YasSystemEffectsPolicy.addNavbarListener(mYasNavbarListener);
     }
+
+    private final Runnable mYasNavbarListener = () -> {
+        if (mView == null || !mView.isAttachedToWindow()) return;
+        repositionNavigationBar(mCurrentRotation);
+        mView.updateNavButtonIcons();
+        View handleView = mView.getHomeHandle().getCurrentView();
+        if (handleView != null) {
+            handleView.invalidate();
+        }
+    };
 
     @Override
     public void onViewDetached() {
+        YasSystemEffectsPolicy.removeNavbarListener(mYasNavbarListener);
         mView.setUpdateActiveTouchRegionsCallback(null);
         getBarTransitions().destroy();
         mLauncherProxyService.removeCallback(mLauncherProxyListener);
@@ -1855,6 +1868,13 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
                 new InsetsFrameProvider(mInsetsSourceOwner, 0, WindowInsets.Type.navigationBars());
         if (insetsHeight != -1 && !mEdgeBackGestureHandler.isButtonForcedVisible()) {
             navBarProvider.setInsetsSize(Insets.of(0, 0, 0, insetsHeight));
+        }
+        if (isGesturalMode(mNavBarMode)
+                && YasSystemEffectsPolicy.getCurrentNavbar().getHideImeSpace()) {
+            navBarProvider.setInsetsSizeOverrides(new InsetsFrameProvider.InsetsSizeOverride[] {
+                    new InsetsFrameProvider.InsetsSizeOverride(
+                            WindowManager.LayoutParams.TYPE_INPUT_METHOD, Insets.NONE)
+            });
         }
         final boolean needsScrim = userContext.getResources().getBoolean(
                 com.android.internal.R.bool.config_navBarNeedsScrim);

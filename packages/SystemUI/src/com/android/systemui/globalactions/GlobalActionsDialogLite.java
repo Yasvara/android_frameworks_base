@@ -743,8 +743,10 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
     private boolean shouldShowRestartSubmenu() {
         final android.app.KeyguardManager km = mContext.getSystemService(android.app.KeyguardManager.class);
         final boolean keyguardLocked = km != null && km.isKeyguardLocked();
-        final boolean enabled = Settings.Secure.getInt(mContext.getContentResolver(),
-                YasvaraSettings.Secure.ADVANCED_REBOOT, 0) == 1;
+        final int advSetting = Settings.Secure.getInt(mContext.getContentResolver(),
+                YasvaraSettings.Secure.ADVANCED_REBOOT, -1);
+        final boolean enabled = advSetting == 1
+                || (advSetting == -1 && YasKacaState.powerMenuConfig.getShowAdvancedReboot());
         return enabled && !keyguardLocked && android.os.UserHandle.getCallingUserId() == android.os.UserHandle.USER_SYSTEM;
     }
 
@@ -1044,6 +1046,18 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
                 advReboot ? () -> {
                     if (!ActivityManager.isUserAMonkey()) {
                         mWindowManagerFuncs.reboot(false, PowerManager.REBOOT_FASTBOOT);
+                    }
+                    return kotlin.Unit.INSTANCE;
+                } : null,
+                advReboot ? () -> {
+                    if (!ActivityManager.isUserAMonkey()) {
+                        mWindowManagerFuncs.reboot(false, "edl");
+                    }
+                    return kotlin.Unit.INSTANCE;
+                } : null,
+                advReboot ? () -> {
+                    if (!ActivityManager.isUserAMonkey()) {
+                        android.os.Process.killProcess(android.os.Process.myPid());
                     }
                     return kotlin.Unit.INSTANCE;
                 } : null,

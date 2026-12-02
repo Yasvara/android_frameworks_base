@@ -18,8 +18,13 @@ package com.android.systemui.keyguard.ui.view.layout.sections
 
 import android.content.Context
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewTreeObserver.OnPreDrawListener
 import androidx.constraintlayout.helper.widget.Layer
+import com.android.systemui.plugins.keyguard.ui.clocks.ClockViewIds
+import com.android.systemui.res.R
+import com.android.systemui.shared.R as sharedR
+import com.android.systemui.yasvara.LockLayout
 
 class AodBurnInLayer(
     context: Context,
@@ -41,7 +46,87 @@ class AodBurnInLayer(
         super.setScaleY(_scaleY)
         super.setTranslationX(_translationX)
         super.setTranslationY(_translationY)
+        applyYasLockTransform()
         true
+    }
+
+    /**
+     * Re-applies Yasvara Studio's continuous lock-screen clock/date/notification transform right
+     * after `Layer.transform()` finishes each pre-draw pass so `AodBurnInLayer` never wipes
+     * `scaleX`/`scaleY`/`translationX`/`translationY` on `LOCKSCREEN_CLOCK_VIEW_SMALL` or
+     * `keyguard_slice_view`. Zero allocations per frame.
+     */
+    private fun applyYasLockTransform() {
+        val t = LockLayout.liveTransform.value
+        val host = parent as? ViewGroup ?: return
+        val d = resources.displayMetrics.density
+        if (t.isIdentity()) {
+            host.findViewById<View>(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL)?.let { v ->
+                if (v.rotation != 0f) v.rotation = 0f
+                v.setRenderEffect(null)
+                if (v is org.yasvara.clocks.ClockFaceView) v.setDynamicTransform(1f, 1f, false, "solid")
+            }
+            host.findViewById<View>(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE)?.let { v ->
+                if (v.rotation != 0f) v.rotation = 0f
+                v.setRenderEffect(null)
+                if (v is org.yasvara.clocks.ClockFaceView) v.setDynamicTransform(1f, 1f, false, "solid")
+            }
+            host.rootView
+                ?.findViewById<View>(R.id.shared_notification_container)
+                ?.let { if (it.translationY != 0f) it.translationY = 0f }
+            return
+        }
+        val txPx = t.offsetXDp * d
+        val smallTyPx = if (t.biasY in 0f..1f) ((t.biasY - 0.18f) * 260f * d) else 0f
+        host.findViewById<View>(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL)?.let { v ->
+            com.android.systemui.yasvara.ClockTransform.applyClockVisuals(
+                v = v,
+                t = t,
+                baseScaleX = _scaleX,
+                baseScaleY = _scaleY,
+                txPx = _translationX + txPx,
+                tyPx = _translationY + smallTyPx,
+                applyAlpha = false,
+            )
+        }
+        host.findViewById<View>(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE)?.let { v ->
+            com.android.systemui.yasvara.ClockTransform.applyClockVisuals(
+                v = v,
+                t = t,
+                baseScaleX = _scaleX,
+                baseScaleY = _scaleY,
+                txPx = txPx,
+                tyPx = v.translationY,
+                applyAlpha = false,
+            )
+        }
+        val dateTx = _translationX + t.dateOffsetXDp * d
+        val dateTy = _translationY + t.dateOffsetYDp * d + smallTyPx
+        host.findViewById<View>(R.id.keyguard_slice_view)?.let { dv ->
+            dv.translationX = dateTx
+            dv.translationY = dateTy
+        }
+        host.findViewById<View>(sharedR.id.date_smartspace_view)?.let { dv ->
+            dv.translationX = dateTx
+            dv.translationY = dateTy
+        }
+        host.findViewById<View>(sharedR.id.bc_smartspace_view)?.let { dv ->
+            dv.translationX = dateTx
+            dv.translationY = dateTy
+        }
+        host.findViewById<View>(sharedR.id.date_smartspace_view_large)?.let { dv ->
+            dv.translationX = dateTx
+            dv.translationY = dateTy
+        }
+        host.findViewById<View>(sharedR.id.weather_smartspace_view_large)?.let { dv ->
+            dv.translationX = dateTx
+            dv.translationY = dateTy
+        }
+        val keyguardShowing = host.visibility == View.VISIBLE && host.alpha > 0.01f
+        val notifShiftPx = if (keyguardShowing) (t.notifOffsetYDp * d + smallTyPx) else 0f
+        host.rootView
+            ?.findViewById<View>(R.id.shared_notification_container)
+            ?.translationY = notifShiftPx
     }
 
     // avoid adding views with same ids

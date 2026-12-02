@@ -157,6 +157,18 @@
                     android:layout_marginEnd="@dimen/status_bar_user_chip_end_margin"
                     layout="@layout/status_bar_user_chip_container" />
 
+                <com.android.systemui.yasvara.statusbar.YasTrafficView
+                    android:id="@+id/yas_status_traffic"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:visibility="gone" />
+
+                <com.android.systemui.yasvara.statusbar.YasChargingWattView
+                    android:id="@+id/yas_status_charging_watt"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:visibility="gone" />
+
                 <include layout="@layout/system_icons"
                      android:layout_gravity="center_vertical"
                      android:layout_width="wrap_content"
@@ -164,6 +176,19 @@
             </com.android.keyguard.AlphaOptimizedLinearLayout>
         </FrameLayout>
     </LinearLayout>
+
+    <com.android.systemui.yasvara.statusbar.YasBatteryBarView
+        android:id="@+id/yas_battery_bar"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:layout_gravity="top"
+        android:visibility="gone" />
+
+    <com.android.systemui.yasvara.statusbar.YasCutoutRingView
+        android:id="@+id/yas_cutout_ring"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
     <com.android.keyguard.AlphaOptimizedLinearLayout
         android:id="@+id/centered_area"

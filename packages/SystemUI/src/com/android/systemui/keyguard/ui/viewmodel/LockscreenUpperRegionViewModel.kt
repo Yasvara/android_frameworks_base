@@ -107,6 +107,7 @@ constructor(
         return forcedClockSize?.let { Decision(it, "forcedClockSize") }
             ?: when (clockSizeSetting) {
                 ClockSizeSetting.SMALL -> Decision(ClockSize.SMALL, "clockSizeSetting == SMALL")
+                ClockSizeSetting.LARGE -> Decision(ClockSize.LARGE, "clockSizeSetting == LARGE")
                 ClockSizeSetting.DYNAMIC -> evaluateDynamicSize()
             }
     }

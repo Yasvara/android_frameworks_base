@@ -1,7 +1,8 @@
 service bootanim /system/bin/bootanimation
     class core animation
     user graphics
-    group graphics audio
+    group graphics audio readproc log
+    capabilities SYSLOG
     disabled
     oneshot
     ioprio rt 0

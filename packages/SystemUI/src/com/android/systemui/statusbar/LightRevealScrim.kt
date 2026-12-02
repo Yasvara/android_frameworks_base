@@ -24,6 +24,7 @@ import com.android.systemui.statusbar.LightRevealEffect.Companion.getPercentPast
 import com.android.systemui.util.getColorWithAlpha
 import com.android.systemui.util.leak.RotationUtils
 import com.android.systemui.util.leak.RotationUtils.Rotation
+import com.android.systemui.yasvara.effects.YasLightRevealRenderer
 import java.util.function.Consumer
 
 /**
@@ -449,6 +450,7 @@ constructor(
      * without needing to construct a new shader each time those properties change.
      */
     private val shaderGradientMatrix = Matrix()
+    private val yasRevealRenderer = YasLightRevealRenderer()
 
     init {
         revealEffect.setRevealAmountOnScrim(revealAmount, this)
@@ -486,6 +488,9 @@ constructor(
      * uncovered together with the wallpaper.
      */
     fun drawReveal(canvas: Canvas) {
+        if (yasRevealRenderer.drawIfCustom(canvas, width, height, revealAmount)) {
+            return
+        }
         if (revealGradientWidth <= 0 || revealGradientHeight <= 0 || revealAmount == 0f) {
             if (revealAmount < 1f) {
                 canvas.drawColor(revealGradientEndColor)
