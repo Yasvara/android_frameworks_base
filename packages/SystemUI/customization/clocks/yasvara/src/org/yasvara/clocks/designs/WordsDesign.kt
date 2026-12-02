@@ -30,7 +30,8 @@ object WordsDesign : ClockDesign("YAS_WORDS", R.string.clock_words_name, R.strin
         var baseline = (height - lines.size * lineHeight) / 2f - paint.fontMetrics.ascent
         for ((i, line) in lines.withIndex()) {
             val p = if (i == 0) accent else paint
-            canvas.drawText(line, 0f, baseline, p)
+            val lineX = ((width - p.measureText(line)) * 0.5f).coerceAtLeast(0f)
+            canvas.drawText(line, lineX, baseline, p)
             baseline += lineHeight
         }
     }

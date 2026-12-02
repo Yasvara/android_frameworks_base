@@ -79,6 +79,56 @@ class ClockColors(
 
         private fun TonalPalette.containerOf(dark: Boolean) = getAtTone(if (dark) 700f else 150f)
 
+        /**
+         * Derives a complete harmonious palette from a user-selected custom clock color so
+         * multi-tone designs (Bubble, Accent, Gradient, Label, Shape) stay vibrant and readable
+         * instead of collapsing main/accent/onContainer into one flat color.
+         */
+        fun fromCustomColor(seedColor: Int): ClockColors {
+            val hsv = FloatArray(3)
+            Color.colorToHSV(seedColor, hsv)
+            val h = hsv[0]
+            val s = hsv[1]
+            val v = hsv[2]
+            if (s < 0.12f) {
+                val light = v > 0.5f
+                return ClockColors(
+                    main = seedColor,
+                    accent = seedColor,
+                    muted = seedColor,
+                    container = if (light) 0xFF2B2D36.toInt() else 0xFFE5E7EB.toInt(),
+                    onContainer = if (light) Color.WHITE else 0xFF12141A.toInt(),
+                    mainEnd = seedColor,
+                )
+            }
+            val container =
+                Color.HSVToColor(
+                    floatArrayOf(
+                        h,
+                        (s * 0.92f).coerceIn(0.45f, 0.95f),
+                        (v * 0.76f).coerceIn(0.36f, 0.84f),
+                    )
+                )
+            val accent =
+                Color.HSVToColor(
+                    floatArrayOf(
+                        (h + 42f) % 360f,
+                        (s * 0.95f).coerceIn(0.55f, 0.98f),
+                        (v * 1.05f).coerceIn(0.66f, 0.96f),
+                    )
+                )
+            val lum = androidx.core.graphics.ColorUtils.calculateLuminance(container)
+            val onContainer = if (lum > 0.42) 0xFF141218.toInt() else Color.WHITE
+            return ClockColors(
+                main = seedColor,
+                accent = accent,
+                muted = seedColor,
+                container = container,
+                onContainer = onContainer,
+                mainEnd = accent,
+            )
+        }
+
         fun lerp(from: Int, to: Int, t: Float): Int {
             val f = t.coerceIn(0f, 1f)
             fun ch(shift: Int) =

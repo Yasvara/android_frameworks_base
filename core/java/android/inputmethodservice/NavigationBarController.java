@@ -26,12 +26,15 @@ import android.animation.ValueAnimator;
 import android.annotation.FloatRange;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.database.ContentObserver;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
 import android.graphics.Region;
 import android.inputmethodservice.navigationbar.NavigationBarFrame;
 import android.inputmethodservice.navigationbar.NavigationBarView;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.LayoutInflater;
@@ -70,6 +73,12 @@ final class NavigationBarController implements Window.DecorCallback,
 
     /** Whether the IME navigation bar should be drawn. */
     private boolean mImeDrawsImeNavBar;
+
+    /** Last raw nav button flags delivered by IMMS, used for live hideImeSpace re-evaluation. */
+    private int mRawNavButtonFlags = 0;
+
+    @Nullable
+    private ContentObserver mYasThemeObserver;
 
     @Nullable
     private NavigationBarFrame mNavigationBarFrame;
@@ -147,15 +156,14 @@ final class NavigationBarController implements Window.DecorCallback,
             LayoutInflater.from(mService).inflate(
                     com.android.internal.R.layout.input_method_navigation_bar,
                     mNavigationBarFrame);
-            if (systemInsets != null) {
+            if (systemInsets != null && systemInsets.bottom > 0) {
                 decorView.addView(mNavigationBarFrame, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         systemInsets.bottom, Gravity.BOTTOM));
                 mLastInsets = systemInsets;
             } else {
-                // If systemInsets are null, the DecorView is not attached to the window yet.
-                // Use the final captionBar height as the initial one, otherwise it resolves to
-                // match parent, and can lead to full size IME insets.
+                // If systemInsets are null (not attached yet) or 0 (just restored from hidden IME
+                // space before WMS finishes pushing new bar insets), seed with captionBar height.
                 final int height = getImeCaptionBarHeight(true /* imeDrawsImeNavBar */);
                 decorView.addView(mNavigationBarFrame, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.BOTTOM));
@@ -171,9 +179,14 @@ final class NavigationBarController implements Window.DecorCallback,
                 navigationBarView.prepareNavButtons(this);
             }
         } else {
+            final int frameHeight = (systemInsets != null && systemInsets.bottom > 0)
+                    ? systemInsets.bottom
+                    : getImeCaptionBarHeight(true /* imeDrawsImeNavBar */);
             mNavigationBarFrame.setLayoutParams(new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, systemInsets.bottom, Gravity.BOTTOM));
-            mLastInsets = systemInsets;
+                    ViewGroup.LayoutParams.MATCH_PARENT, frameHeight, Gravity.BOTTOM));
+            if (systemInsets != null) {
+                mLastInsets = systemInsets;
+            }
         }
 
         if (mDrawLegacyNavigationBarBackground) {
@@ -354,18 +367,47 @@ final class NavigationBarController implements Window.DecorCallback,
         final Window window = softInputWindow.getWindow();
         mAppearance = window.getSystemBarAppearance();
         window.setDecorCallback(this);
+        registerYasThemeObserverIfNeeded();
+    }
+
+    private void registerYasThemeObserverIfNeeded() {
+        if (mYasThemeObserver != null || mDestroyed) {
+            return;
+        }
+        mYasThemeObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+            @Override
+            public void onChange(boolean selfChange) {
+                if (!mDestroyed) {
+                    onNavButtonFlagsChanged(mRawNavButtonFlags);
+                }
+            }
+        };
+        try {
+            mService.getContentResolver().registerContentObserver(
+                    Settings.Secure.getUriFor("yasvara_theme"), false, mYasThemeObserver);
+        } catch (Throwable ignored) {
+            mYasThemeObserver = null;
+        }
     }
 
     void onViewInitialized() {
         if (mDestroyed) {
             return;
         }
+        registerYasThemeObserverIfNeeded();
         installNavigationBarFrameIfNecessary();
     }
 
     void onDestroy() {
         if (mDestroyed) {
             return;
+        }
+        if (mYasThemeObserver != null) {
+            try {
+                mService.getContentResolver().unregisterContentObserver(mYasThemeObserver);
+            } catch (Throwable ignored) {
+            }
+            mYasThemeObserver = null;
         }
         if (mTintAnimator != null) {
             mTintAnimator.cancel();
@@ -396,12 +438,18 @@ final class NavigationBarController implements Window.DecorCallback,
             mImeDrawsImeNavBar = false;
             if (mService.mWindow != null && mService.mWindow.getWindow() != null) {
                 final View decor = mService.mWindow.getWindow().peekDecorView();
-                if (decor != null && decor.getWindowInsetsController() != null) {
-                    decor.getWindowInsetsController().setImeCaptionBarInsetsHeight(0);
+                if (decor != null) {
+                    if (decor.getWindowInsetsController() != null) {
+                        decor.getWindowInsetsController().setImeCaptionBarInsetsHeight(0);
+                    }
+                    decor.requestApplyInsets();
                 }
             }
             uninstallNavigationBarFrameIfNecessary();
             return;
+        } else if (!mImeDrawsImeNavBar
+                && (mRawNavButtonFlags & InputMethodNavButtonFlags.IME_DRAWS_IME_NAV_BAR) != 0) {
+            onNavButtonFlagsChanged(mRawNavButtonFlags);
         }
         if (!mImeDrawsImeNavBar || mNavigationBarFrame == null) {
             return;
@@ -440,6 +488,7 @@ final class NavigationBarController implements Window.DecorCallback,
         if (mDestroyed) {
             return;
         }
+        mRawNavButtonFlags = navButtonFlags;
 
         final boolean prevShowImeSwitcherButtonInNavBar = showImeSwitcherButtonInNavBar();
         final boolean yasHideImeSpace = isYasHideImeSpaceEnabled();
@@ -450,8 +499,13 @@ final class NavigationBarController implements Window.DecorCallback,
         mImeSwitcherButtonEnabled = !yasHideImeSpace
                 && (navButtonFlags & InputMethodNavButtonFlags.IME_SWITCHER_BUTTON_ENABLED) != 0;
 
-        mService.mWindow.getWindow().getDecorView().getWindowInsetsController()
-                .setImeCaptionBarInsetsHeight(getImeCaptionBarHeight(mImeDrawsImeNavBar));
+        final View decor = (mService.mWindow != null && mService.mWindow.getWindow() != null)
+                ? mService.mWindow.getWindow().getDecorView()
+                : null;
+        if (decor != null && decor.getWindowInsetsController() != null) {
+            decor.getWindowInsetsController()
+                    .setImeCaptionBarInsetsHeight(getImeCaptionBarHeight(mImeDrawsImeNavBar));
+        }
 
         if (mImeDrawsImeNavBar) {
             installNavigationBarFrameIfNecessary();
@@ -470,6 +524,11 @@ final class NavigationBarController implements Window.DecorCallback,
             }
         } else {
             uninstallNavigationBarFrameIfNecessary();
+        }
+
+        if (decor != null) {
+            decor.requestApplyInsets();
+            decor.requestLayout();
         }
 
         // Check custom IME Switcher button visibility after (un)installing nav bar frame.

@@ -240,7 +240,7 @@ data class YasQsConfig(
         val DEFAULT = YasQsConfig()
 
         private val SPLIT_MODES = setOf("auto", "split", "unified")
-        private val TILE_SHAPES = setOf("stock", "circle", "squircle", "rounded")
+        private val TILE_SHAPES = setOf("stock", "circle", "squircle", "rounded", "pill")
         private val BRIGHTNESS_POSITIONS = setOf("top", "bottom", "vertical", "hidden")
         private val MEDIA_STYLES = setOf("stock", "hyperos4_2x2", "compact")
 
@@ -263,7 +263,8 @@ data class YasQsConfig(
                     .coerceIn(0.25f, 0.75f)
             val swapSplitSides = obj.optBoolean("swapSplitSides", DEFAULT.swapSplitSides)
             val tileShape =
-                obj.optString("tileShape").takeIf { it in TILE_SHAPES } ?: DEFAULT.tileShape
+                obj.optString("tileShape").trim().lowercase().takeIf { it in TILE_SHAPES }
+                    ?: DEFAULT.tileShape
             val brightnessPosition =
                 obj.optString("brightnessPosition").takeIf { it in BRIGHTNESS_POSITIONS }
                     ?: DEFAULT.brightnessPosition

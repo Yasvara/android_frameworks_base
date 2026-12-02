@@ -675,6 +675,10 @@ public class NavigationBarView extends FrameLayout {
         getHomeButton().setVisibility(disableHome       ? View.INVISIBLE : View.VISIBLE);
         getRecentsButton().setVisibility(disableRecent  ? View.INVISIBLE : View.VISIBLE);
         getHomeHandle().setVisibility(disableHomeHandle ? View.INVISIBLE : View.VISIBLE);
+        if (isGesturalMode(mNavBarMode) && YasSystemEffectsPolicy.getCurrentNavbar().isCustomized()) {
+            setClipChildren(false);
+            setClipToPadding(false);
+        }
         notifyActiveTouchRegions();
     }
 
@@ -1175,10 +1179,11 @@ public class NavigationBarView extends FrameLayout {
         // conditionally added and doesn't always get all the insets.
         mEdgeBackGestureHandler.setInsets(leftInset, rightInset);
 
-        // this allows assist handle to be drawn outside its bound so that it can align screen
-        // bottom by translating its y position.
+        // this allows assist handle and custom wide/glow gesture pills to be drawn without clip.
         final boolean shouldClip =
-                !isGesturalMode(mNavBarMode) || insets.getSystemWindowInsetBottom() == 0;
+                !isGesturalMode(mNavBarMode)
+                        || (insets.getSystemWindowInsetBottom() == 0
+                                && !YasSystemEffectsPolicy.getCurrentNavbar().isCustomized());
         setClipChildren(shouldClip);
         setClipToPadding(shouldClip);
 

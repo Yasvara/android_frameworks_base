@@ -709,7 +709,9 @@ public class KeyguardStatusBarViewController extends ViewController<KeyguardStat
             return;
         }
 
-        if (mDisableStateTracker.isDisabled()) {
+        if (mDisableStateTracker.isDisabled()
+                || com.android.systemui.yasvara.LockLayout.isLockStatusBarHidden()) {
+            alpha = 0f;
             visibility = View.INVISIBLE;
         }
         mView.setAlpha(alpha);

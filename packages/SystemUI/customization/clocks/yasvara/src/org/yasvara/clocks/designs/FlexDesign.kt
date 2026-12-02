@@ -19,9 +19,10 @@ import org.yasvara.clocks.R
  * makes the digits breathe along the weight axis.
  */
 object FlexDesign : ClockDesign("YAS_FLEX", R.string.clock_flex_name, R.string.clock_flex_description) {
-    override val smallAlign = Align.START
+    override val smallAlign = Align.CENTER
     override val smallScale = 1f
     override val aspect = 1.1f
+    override val usesTextLineSmall = true
 
     override fun drawLarge(canvas: Canvas, frame: ClockFrame, width: Float, height: Float) {
         val base = frame.style.weight ?: 600f
@@ -39,5 +40,5 @@ object FlexDesign : ClockDesign("YAS_FLEX", R.string.clock_flex_name, R.string.c
     override fun smallWidth(frame: ClockFrame, height: Float) = textLineWidth(frame, height, 600f)
 
     override fun drawSmall(canvas: Canvas, frame: ClockFrame, width: Float, height: Float) =
-        drawTextLine(canvas, frame, height, 600f, listOf(frame.time.timeText to frame.colors.main))
+        drawTextLine(canvas, frame, height, 600f, listOf(frame.time.timeText to frame.colors.main), width = width)
 }

@@ -599,6 +599,16 @@ constructor(
         }
     }
 
+    /** Drives doze fraction directly in preview hosts (bypasses [isPreview] guard). */
+    fun setPreviewDozeAmount(doze: Float) {
+        val clamped = doze.coerceIn(0f, 1f)
+        dozeAmount.value = clamped
+        clock?.run {
+            smallClock.animations.doze(clamped)
+            largeClock.animations.doze(clamped)
+        }
+    }
+
     private fun handleDoze(doze: Float) {
         if (isPreview) {
             dozeAmount.value = doze
@@ -616,6 +626,7 @@ constructor(
         smallTimeListener?.update(doze < DOZE_TICKRATE_THRESHOLD)
         largeTimeListener?.update(doze < DOZE_TICKRATE_THRESHOLD)
         dozeAmount.value = doze
+        com.android.systemui.yasvara.LockLayout.liveDozeAmount.value = doze.coerceIn(0f, 1f)
     }
 
     @DeprecatedSysuiVisibleForTesting

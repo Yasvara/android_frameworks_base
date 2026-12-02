@@ -818,7 +818,8 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
                 updateInputMethodsFromSettingsLocked(enabledChanged, userId);
                 break;
             }
-            case Settings.Secure.IME_SWITCHER_BUTTON_IN_NAVBAR_ENABLED: {
+            case Settings.Secure.IME_SWITCHER_BUTTON_IN_NAVBAR_ENABLED:
+            case "yasvara_theme": {
                 final var userData = getUserData(userId);
                 updateSystemUiLocked(userId);
                 sendOnNavButtonFlagsChangedLocked(userData);
@@ -1690,6 +1691,7 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
                                 Settings.Secure.SELECTED_INPUT_METHOD_SUBTYPE,
                                 Settings.Secure.STYLUS_HANDWRITING_ENABLED,
                                 Settings.Secure.IME_SWITCHER_BUTTON_IN_NAVBAR_ENABLED,
+                                "yasvara_theme",
                         }, (key, flags, userId) -> {
                             synchronized (ImfLock.class) {
                                 onSecureSettingsChangedLocked(key, userId);

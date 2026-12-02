@@ -589,6 +589,33 @@ abstract class DigitalClockTextView(private val clockCtx: ClockContext) :
         return sizeDiff * alignment + renderCorrection
     }
 
+    /** Exact tight painted glyph rect in local view coordinates for Studio bounding box alignment. */
+    fun visualBoundsLocal(out: android.graphics.RectF): Boolean {
+        val viewW = width.toFloat()
+        val viewH = height.toFloat()
+        if (viewW <= 0f || viewH <= 0f) return false
+        val interpBounds = getInterpolatedTextBounds()
+        val bw = if (isVertical) interpBounds.height else interpBounds.width
+        val bh = if (isVertical) interpBounds.width else interpBounds.height
+        if (bw <= 1f || bh <= 1f) return false
+        val alignX =
+            when (xAlignment) {
+                XAlignment.LEFT -> 0f
+                XAlignment.CENTER -> 0.5f
+                XAlignment.RIGHT -> 1f
+            }
+        val alignY =
+            when (verticalAlignment) {
+                VerticalAlignment.TOP -> 0f
+                VerticalAlignment.CENTER, VerticalAlignment.BASELINE -> 0.5f
+                VerticalAlignment.BOTTOM -> 1f
+            }
+        val left = (viewW - bw) * alignX
+        val top = (viewH - bh) * alignY
+        out.set(left, top, left + bw, top + bh)
+        return true
+    }
+
     open fun applyStyles(textStyle: TextStyle, aodStyle: TextStyle?) {
         if (textStyle is FontTextStyle && aodStyle is FontTextStyle?) {
             this.textStyle = textStyle

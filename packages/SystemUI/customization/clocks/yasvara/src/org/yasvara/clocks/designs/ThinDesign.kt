@@ -14,9 +14,10 @@ import org.yasvara.clocks.R
 
 /** Large light numerals on one line, the date beneath. */
 object ThinDesign : ClockDesign("YAS_THIN", R.string.clock_thin_name, R.string.clock_thin_description) {
-    override val smallAlign = Align.START
+    override val smallAlign = Align.CENTER
     override val smallScale = 1f
     override val aspect = 0.62f
+    override val usesTextLineSmall = true
 
     override fun drawLarge(canvas: Canvas, frame: ClockFrame, width: Float, height: Float) {
         val time = frame.textPaint(ClockFonts.flex, height * 0.6f, weight = frame.style.weight ?: 150f)
@@ -31,5 +32,5 @@ object ThinDesign : ClockDesign("YAS_THIN", R.string.clock_thin_name, R.string.c
     override fun smallWidth(frame: ClockFrame, height: Float) = textLineWidth(frame, height, 150f)
 
     override fun drawSmall(canvas: Canvas, frame: ClockFrame, width: Float, height: Float) =
-        drawTextLine(canvas, frame, height, 150f, listOf(frame.time.timeText to frame.colors.main))
+        drawTextLine(canvas, frame, height, 150f, listOf(frame.time.timeText to frame.colors.main), width = width)
 }

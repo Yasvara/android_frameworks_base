@@ -79,10 +79,19 @@ public class KeyguardSliceView extends LinearLayout {
     /**
      * Runnable called whenever the view contents change.
      */
+    private static final Uri DATE_URI = Uri.parse(KeyguardSliceProvider.KEYGUARD_DATE_URI);
+
     private Runnable mContentChangeListener;
     private boolean mHasHeader;
     private View.OnClickListener mOnClickListener;
     private String mYasDateStyle = "stock";
+    private String mYasAodDateStyle = "same";
+    private boolean mYasShowAlarm = true;
+    private int mYasDateColor = 0;
+    private int mYasAodColor = 0;
+    private String mLastAppliedEffectiveStyle = null;
+    private long mLastAppliedMinute = -1L;
+    private View mLastStyledRowTarget = null;
     private CharSequence mRawTitle;
     private float mDefaultTitleTextSizePx = -1f;
     private android.graphics.Typeface mDefaultTitleTypeface;
@@ -114,121 +123,430 @@ public class KeyguardSliceView extends LinearLayout {
         mTitle.setBreakStrategy(LineBreaker.BREAK_STRATEGY_BALANCED);
         mDefaultTitleTextSizePx = mTitle.getTextSize();
         mDefaultTitleTypeface = mTitle.getTypeface();
+        setClipChildren(false);
+        setClipToPadding(false);
+        if (mRow != null) {
+            mRow.setClipChildren(false);
+            mRow.setClipToPadding(false);
+        }
     }
 
     /**
-     * Yasvara multi-style Lock Screen calendar/date renderer (`stock`, `full`, `pill`,
-     * `stacked`, `slash`, `mono`), shared 1:1 between real Lock Screen and Studio preview.
+     * Multi-style Lock Screen calendar/date renderer (`stock`, `full`, `pill`,
+     * `stacked`, `slash`, `mono`, `hidden`), shared 1:1 between real Lock Screen and Studio preview.
      */
     public void setYasDateStyle(String style) {
         final String next = (style == null || style.isEmpty()) ? "stock" : style;
-        if (next.equals(mYasDateStyle) && mTitle != null && mTitle.getText().length() > 0) {
+        final boolean changed = !next.equals(mYasDateStyle);
+        mYasDateStyle = next;
+        applyYasDateStyle(changed);
+    }
+
+    /**
+     * Optional AOD calendar/date style (`same`, `stock`, `full`, `pill`, `stacked`, `slash`,
+     * `mono`, `hidden`) that smoothly cross-morphs with [mYasDateStyle] across darkAmount 0..1.
+     */
+    public void setYasAodDateStyle(String aodStyle) {
+        final String next = (aodStyle == null || aodStyle.isEmpty()) ? "same" : aodStyle;
+        final boolean changed = !next.equals(mYasAodDateStyle);
+        mYasAodDateStyle = next;
+        applyYasDateStyle(changed);
+    }
+
+    /** Controls whether next-alarm slice chips beside the date are visible. */
+    public void setYasShowAlarm(boolean show) {
+        if (mYasShowAlarm == show && mRow != null) {
+            applyAlarmVisibility();
             return;
         }
-        mYasDateStyle = next;
-        applyYasDateStyle();
+        mYasShowAlarm = show;
+        applyAlarmVisibility();
+    }
+
+    private void applyAlarmVisibility() {
+        if (mRow == null) return;
+        for (int i = 0; i < mRow.getChildCount(); i++) {
+            View child = mRow.getChildAt(i);
+            Object tag = child.getTag();
+            if (tag != null && tag.toString().toLowerCase(java.util.Locale.ROOT).contains("alarm")) {
+                int desired = mYasShowAlarm ? VISIBLE : GONE;
+                if (child.getVisibility() != desired) {
+                    child.setVisibility(desired);
+                }
+            }
+        }
+    }
+
+    /**
+     * Computes the tight local bounding box of ALL visible date + alarm content inside this
+     * KeyguardSliceView (measuring exact text line widths + compound icon padding), so selection
+     * frames and rotation/scale pivots align pixel-exact with both Date and Alarm together!
+     */
+    public android.graphics.RectF computeVisibleContentBoundsLocal() {
+        android.graphics.RectF union = new android.graphics.RectF();
+        if (mTitle != null && mHasHeader && mTitle.getVisibility() == VISIBLE
+                && mTitle.getWidth() > 0 && mTitle.getHeight() > 0) {
+            unionChildTextRect(mTitle, union);
+        }
+        if (mRow != null && mRow.getVisibility() == VISIBLE) {
+            for (int i = 0; i < mRow.getChildCount(); i++) {
+                View child = mRow.getChildAt(i);
+                if (child.getVisibility() != VISIBLE || child.getWidth() <= 0 || child.getHeight() <= 0) {
+                    continue;
+                }
+                if (child instanceof TextView) {
+                    unionChildTextRect((TextView) child, union);
+                } else {
+                    android.graphics.Rect r = new android.graphics.Rect(0, 0, child.getWidth(), child.getHeight());
+                    try {
+                        offsetDescendantRectToMyCoords(child, r);
+                        union.union(r.left, r.top, r.right, r.bottom);
+                    } catch (IllegalArgumentException ignored) {
+                    }
+                }
+            }
+        }
+        return union;
+    }
+
+    private void unionChildTextRect(TextView tv, android.graphics.RectF outUnion) {
+        android.text.Layout layout = tv.getLayout();
+        float textW = 0f;
+        if (layout != null && layout.getLineCount() > 0) {
+            for (int i = 0; i < layout.getLineCount(); i++) {
+                float lw = layout.getLineWidth(i);
+                if (lw > textW) textW = lw;
+            }
+        } else {
+            CharSequence cs = tv.getText();
+            if (cs != null && cs.length() > 0) {
+                textW = tv.getPaint().measureText(cs.toString());
+            }
+        }
+        float contentW = Math.max(1f, Math.min(
+                (float) tv.getWidth(),
+                textW + tv.getCompoundPaddingLeft() + tv.getCompoundPaddingRight()));
+        int horizGravity = Gravity.getAbsoluteGravity(tv.getGravity(), tv.getLayoutDirection())
+                & Gravity.HORIZONTAL_GRAVITY_MASK;
+        float left;
+        if (horizGravity == Gravity.CENTER_HORIZONTAL) {
+            left = Math.max(0f, (tv.getWidth() - contentW) * 0.5f);
+        } else if (horizGravity == Gravity.RIGHT) {
+            left = Math.max(0f, tv.getWidth() - contentW);
+        } else {
+            left = 0f;
+        }
+        android.graphics.Rect r = new android.graphics.Rect(
+                Math.round(left), 0, Math.round(left + contentW), tv.getHeight());
+        try {
+            offsetDescendantRectToMyCoords(tv, r);
+            outUnion.union(r.left, r.top, r.right, r.bottom);
+        } catch (IllegalArgumentException ignored) {
+        }
+    }
+
+    /**
+     * Returns the actual visible date TextView (`mTitle` when header is visible, otherwise the
+     * `KEYGUARD_DATE_URI` child inside `mRow`), or null if none is currently visible.
+     */
+    public View findVisibleDateView() {
+        if (mTitle != null && mHasHeader && mTitle.getVisibility() == VISIBLE) {
+            return mTitle;
+        }
+        KeyguardSliceTextView rowDate = resolveDateRowView();
+        if (rowDate != null && rowDate.getVisibility() == VISIBLE) {
+            return rowDate;
+        }
+        return null;
+    }
+
+    private KeyguardSliceTextView resolveDateRowView() {
+        if (mRow == null) return null;
+        View tagged = mRow.findViewWithTag(DATE_URI);
+        if (tagged instanceof KeyguardSliceTextView) {
+            return (KeyguardSliceTextView) tagged;
+        }
+        if (!mHasHeader && mRow.getChildCount() > 0) {
+            View first = mRow.getChildAt(0);
+            if (first instanceof KeyguardSliceTextView) {
+                Object tag = first.getTag();
+                if (tag == null || DATE_URI.equals(tag)) {
+                    return (KeyguardSliceTextView) first;
+                }
+            }
+        }
+        return null;
     }
 
     private void applyYasDateStyle() {
-        if (mTitle == null) return;
+        applyYasDateStyle(false);
+    }
+
+    private void applyYasDateStyle(boolean force) {
+        final String baseStyle =
+                (mYasDateStyle == null || mYasDateStyle.isEmpty()) ? "stock" : mYasDateStyle;
+        final String aodStyle =
+                (mYasAodDateStyle == null || mYasAodDateStyle.isEmpty()
+                        || "same".equals(mYasAodDateStyle))
+                        ? baseStyle
+                        : mYasAodDateStyle;
+        final boolean morphs = !aodStyle.equals(baseStyle);
+        final String effectiveStyle = (morphs && mDarkAmount >= 0.5f) ? aodStyle : baseStyle;
+
+        final float morphAlpha;
+        final float morphScale;
+        if (!morphs) {
+            morphAlpha = "hidden".equals(effectiveStyle) ? 0f : 1f;
+            morphScale = 1f;
+        } else {
+            final float clamped = Math.max(0f, Math.min(1f, mDarkAmount));
+            morphScale = 1f - 0.07f * (float) Math.sin(Math.PI * clamped);
+            if (clamped <= 0.25f) {
+                morphAlpha = "hidden".equals(baseStyle) ? 0f : 1f;
+            } else if (clamped < 0.5f) {
+                final float u = (clamped - 0.25f) / 0.25f;
+                final float smooth = u * u * (3f - 2f * u);
+                morphAlpha = "hidden".equals(baseStyle) ? 0f : Math.max(0f, 1f - smooth);
+            } else if (clamped < 0.75f) {
+                final float u = (clamped - 0.5f) / 0.25f;
+                final float smooth = u * u * (3f - 2f * u);
+                morphAlpha = "hidden".equals(aodStyle) ? 0f : Math.min(1f, smooth);
+            } else {
+                morphAlpha = "hidden".equals(aodStyle) ? 0f : 1f;
+            }
+        }
+
+        final KeyguardSliceTextView rowDate = resolveDateRowView();
+        final long currentMinute = System.currentTimeMillis() / 60000L;
+        final boolean needsFullRestyle = force
+                || !effectiveStyle.equals(mLastAppliedEffectiveStyle)
+                || currentMinute != mLastAppliedMinute
+                || rowDate != mLastStyledRowTarget;
+
+        if (!needsFullRestyle) {
+            // Fast 120 Hz path during doze transitions: update morph alpha, scale breath & card fill.
+            updateDateMorphVisuals(mHasHeader ? mTitle : null, effectiveStyle, morphAlpha, morphScale);
+            updateDateMorphVisuals(rowDate, effectiveStyle, morphAlpha, morphScale);
+            return;
+        }
+
+        mLastAppliedEffectiveStyle = effectiveStyle;
+        mLastAppliedMinute = currentMinute;
+        mLastStyledRowTarget = rowDate;
+
         final float d = getResources().getDisplayMetrics().density;
         final java.util.Date now = new java.util.Date();
         final java.util.Locale loc = java.util.Locale.getDefault();
-        final String style = mYasDateStyle == null ? "stock" : mYasDateStyle;
 
-        mTitle.setLetterSpacing(0f);
-        mTitle.setSingleLine(false);
-        mTitle.setMaxLines(2);
-        mTitle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        if (mDefaultTitleTextSizePx > 0f) {
-            mTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, mDefaultTitleTextSizePx);
+        if (mTitle != null && mHasHeader) {
+            applyStyleToDateTarget(
+                    mTitle,
+                    mRawTitle,
+                    mDefaultTitleTextSizePx,
+                    mDefaultTitleTypeface,
+                    effectiveStyle,
+                    morphAlpha,
+                    morphScale,
+                    d,
+                    now,
+                    loc,
+                    false);
         }
-        if (mDefaultTitleTypeface != null) {
-            mTitle.setTypeface(mDefaultTitleTypeface);
+        if (rowDate != null) {
+            applyStyleToDateTarget(
+                    rowDate,
+                    rowDate.getRawSliceText(),
+                    rowDate.getDefaultTextSizePx(),
+                    rowDate.getDefaultTypeface(),
+                    effectiveStyle,
+                    morphAlpha,
+                    morphScale,
+                    d,
+                    now,
+                    loc,
+                    true);
         }
-        mTitle.setBackground(null);
-        mTitle.setPadding(0, 0, 0, 0);
+    }
+
+    private void updateDateMorphVisuals(
+            TextView target, String style, float morphAlpha, float morphScale) {
+        if (target == null) return;
+        if ("hidden".equals(style)) {
+            target.setVisibility(INVISIBLE);
+            target.setAlpha(0f);
+            target.setScaleX(1f);
+            target.setScaleY(1f);
+            return;
+        }
+        if (target.getVisibility() != VISIBLE) {
+            target.setVisibility(VISIBLE);
+        }
+        target.setAlpha(morphAlpha);
+        target.setScaleX(morphScale);
+        target.setScaleY(morphScale);
+        Drawable bg = target.getBackground();
+        if (bg instanceof android.graphics.drawable.GradientDrawable) {
+            android.graphics.drawable.GradientDrawable gd =
+                    (android.graphics.drawable.GradientDrawable) bg;
+            if ("pill".equals(style)) {
+                int fillA = (int) (46f * (1f - 0.65f * mDarkAmount));
+                gd.setColor(Color.argb(fillA, 255, 255, 255));
+            } else if ("stacked".equals(style)) {
+                int fillA = (int) (60f * (1f - 0.65f * mDarkAmount));
+                gd.setColor(Color.argb(fillA, 15, 20, 30));
+            }
+        }
+    }
+
+    private void applyStyleToDateTarget(
+            TextView target,
+            CharSequence rawText,
+            float defaultSizePx,
+            android.graphics.Typeface defaultTypeface,
+            String style,
+            float morphAlpha,
+            float morphScale,
+            float d,
+            java.util.Date now,
+            java.util.Locale loc,
+            boolean isRowChild) {
+        final KeyguardSliceTextView sliceTextView =
+                (target instanceof KeyguardSliceTextView) ? (KeyguardSliceTextView) target : null;
+
+        if ("hidden".equals(style)) {
+            target.setVisibility(INVISIBLE);
+            target.setAlpha(0f);
+            target.setScaleX(1f);
+            target.setScaleY(1f);
+            return;
+        }
+
+        target.setVisibility(VISIBLE);
+        target.setAlpha(morphAlpha);
+        target.setScaleX(morphScale);
+        target.setScaleY(morphScale);
+
+        // Reset defaults before applying the chosen style.
+        if (sliceTextView != null) {
+            sliceTextView.setUseYasCustomPadding(false);
+        }
+        target.setLetterSpacing(0f);
+        target.setFontFeatureSettings(null);
+        target.setSingleLine(false);
+        target.setMaxLines(2);
+        target.setLineSpacing(0f, 1f);
+        target.setGravity(Gravity.CENTER);
+        if (defaultSizePx > 0f) {
+            target.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, defaultSizePx);
+        }
+        if (defaultTypeface != null) {
+            target.setTypeface(defaultTypeface);
+        }
+        target.setBackground(null);
+        if (!isRowChild) {
+            target.setPadding(0, 0, 0, 0);
+        }
 
         switch (style) {
             case "full": {
-                String fmt = new java.text.SimpleDateFormat("EEEE, MMMM d", loc).format(now);
-                mTitle.setText(fmt);
-                mTitle.setLetterSpacing(0.01f);
+                // Editorial: full weekday + month ("Wednesday, Dec 2"), subtle tracking
+                String fmt = new java.text.SimpleDateFormat("EEEE, MMM d", loc).format(now);
+                target.setText(fmt);
+                target.setLetterSpacing(0.02f);
                 break;
             }
             case "pill": {
+                // Glass Pill: uppercase "WED · DEC 2" inside a translucent rounded pill
+                if (sliceTextView != null) {
+                    sliceTextView.setUseYasCustomPadding(true);
+                }
                 String fmt = new java.text.SimpleDateFormat("EEE · MMM d", loc)
                         .format(now).toUpperCase(loc);
-                mTitle.setText(fmt);
-                mTitle.setLetterSpacing(0.08f);
-                if (mDefaultTitleTextSizePx > 0f) {
-                    mTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
-                            mDefaultTitleTextSizePx * 0.78f);
+                target.setSingleLine(true);
+                target.setMaxLines(1);
+                target.setText(fmt);
+                target.setLetterSpacing(0.08f);
+                target.setGravity(Gravity.CENTER);
+                if (defaultSizePx > 0f) {
+                    target.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                            defaultSizePx * 0.78f);
                 }
-                mTitle.setTypeface(android.graphics.Typeface.create(
+                target.setTypeface(android.graphics.Typeface.create(
                         "sans-serif-medium", android.graphics.Typeface.NORMAL));
                 android.graphics.drawable.GradientDrawable bg =
                         new android.graphics.drawable.GradientDrawable();
-                bg.setColor(Color.argb(46, 255, 255, 255));
-                bg.setStroke((int) Math.max(1f, d), Color.argb(92, 255, 255, 255));
+                int fillA = (int) (46f * (1f - 0.65f * mDarkAmount));
+                bg.setColor(Color.argb(fillA, 255, 255, 255));
+                bg.setStroke((int) Math.max(1f, d), Color.argb(104, 255, 255, 255));
                 bg.setCornerRadius(999f * d);
-                mTitle.setBackground(bg);
-                int px = (int) (13f * d);
-                int py = (int) (5f * d);
-                mTitle.setPadding(px, py, px, py);
+                target.setBackground(bg);
+                int px = Math.round(12f * d);
+                int py = Math.round(5f * d);
+                target.setPadding(px, py, px, py);
                 break;
             }
             case "stacked": {
-                String dayNum = new java.text.SimpleDateFormat("dd", loc).format(now);
-                String monthDay = new java.text.SimpleDateFormat("MMM · EEE", loc)
+                // Cal Card: compact calendar badge ("DEC\n02") with translucent card + border
+                if (sliceTextView != null) {
+                    sliceTextView.setUseYasCustomPadding(true);
+                }
+                String monthLabel = new java.text.SimpleDateFormat("MMM", loc)
                         .format(now).toUpperCase(loc);
+                String dayNum = new java.text.SimpleDateFormat("dd", loc).format(now);
                 android.text.SpannableStringBuilder sb =
-                        new android.text.SpannableStringBuilder(dayNum + "\n" + monthDay);
-                sb.setSpan(new android.text.style.RelativeSizeSpan(1.55f), 0, dayNum.length(),
+                        new android.text.SpannableStringBuilder(monthLabel + "\n" + dayNum);
+                sb.setSpan(new android.text.style.RelativeSizeSpan(0.68f), 0, monthLabel.length(),
                         android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 sb.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
-                        0, dayNum.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                sb.setSpan(new android.text.style.RelativeSizeSpan(0.72f),
-                        dayNum.length() + 1, sb.length(),
+                        monthLabel.length() + 1, sb.length(),
                         android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                mTitle.setText(sb);
-                mTitle.setGravity(Gravity.CENTER_HORIZONTAL);
-                mTitle.setLineSpacing(0f, 0.92f);
+                sb.setSpan(new android.text.style.RelativeSizeSpan(1.42f),
+                        monthLabel.length() + 1, sb.length(),
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                target.setText(sb);
+                target.setMaxLines(2);
+                target.setGravity(Gravity.CENTER_HORIZONTAL);
+                target.setLetterSpacing(0.06f);
+                target.setLineSpacing(0f, 0.90f);
                 android.graphics.drawable.GradientDrawable bg =
                         new android.graphics.drawable.GradientDrawable();
-                bg.setColor(Color.argb(56, 15, 20, 30));
-                bg.setStroke((int) Math.max(1f, d), Color.argb(84, 255, 255, 255));
-                bg.setCornerRadius(16f * d);
-                mTitle.setBackground(bg);
-                int px = (int) (14f * d);
-                int py = (int) (8f * d);
-                mTitle.setPadding(px, py, px, py);
+                int fillA = (int) (60f * (1f - 0.65f * mDarkAmount));
+                bg.setColor(Color.argb(fillA, 15, 20, 30));
+                bg.setStroke((int) Math.max(1f, d), Color.argb(96, 255, 255, 255));
+                bg.setCornerRadius(14f * d);
+                target.setBackground(bg);
+                int px = Math.round(13f * d);
+                int py = Math.round(7f * d);
+                target.setPadding(px, py, px, py);
                 break;
             }
             case "slash": {
-                String fmt = new java.text.SimpleDateFormat("MM / dd · EEE", loc)
-                        .format(now).toUpperCase(loc);
-                mTitle.setText(fmt);
-                mTitle.setLetterSpacing(0.06f);
-                mTitle.setTypeface(android.graphics.Typeface.create(
+                // Numeric: clean tabular "02 / 12 / 2026"
+                String fmt = new java.text.SimpleDateFormat("dd / MM / yyyy", loc).format(now);
+                target.setText(fmt);
+                target.setFontFeatureSettings("tnum");
+                target.setLetterSpacing(0.04f);
+                target.setTypeface(android.graphics.Typeface.create(
                         "sans-serif-medium", android.graphics.Typeface.NORMAL));
                 break;
             }
             case "mono": {
-                String fmt = new java.text.SimpleDateFormat("EEE // dd MMM yyyy", loc)
+                // Tech Mono: "WED // 02 DEC" in monospace with subtle tracking
+                String fmt = new java.text.SimpleDateFormat("EEE // dd MMM", loc)
                         .format(now).toUpperCase(loc);
-                mTitle.setText(fmt);
-                mTitle.setLetterSpacing(0.05f);
-                if (mDefaultTitleTextSizePx > 0f) {
-                    mTitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
-                            mDefaultTitleTextSizePx * 0.80f);
+                target.setText(fmt);
+                target.setLetterSpacing(0.06f);
+                if (defaultSizePx > 0f) {
+                    target.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                            defaultSizePx * 0.84f);
                 }
-                mTitle.setTypeface(android.graphics.Typeface.MONOSPACE);
+                target.setTypeface(android.graphics.Typeface.MONOSPACE);
                 break;
             }
             default: {
-                if (mRawTitle != null) {
-                    mTitle.setText(mRawTitle);
+                // Stock default formatted date (e.g. "Wed, Dec 2")
+                if (rawText != null) {
+                    target.setText(rawText);
                 }
                 break;
             }
@@ -271,9 +589,6 @@ public class KeyguardSliceView extends LinearLayout {
             CharSequence title = mainTitle != null ? mainTitle.getText() : null;
             mRawTitle = title;
             mTitle.setText(title);
-            if (!"stock".equals(mYasDateStyle)) {
-                applyYasDateStyle();
-            }
             if (header.getPrimaryAction() != null
                     && header.getPrimaryAction().getAction() != null) {
                 clickActions.put(mTitle, header.getPrimaryAction().getAction());
@@ -309,7 +624,9 @@ public class KeyguardSliceView extends LinearLayout {
             clickActions.put(button, pendingIntent);
 
             final SliceItem titleItem = rc.getTitleItem();
-            button.setText(titleItem == null ? null : titleItem.getText());
+            final CharSequence rawRowText = titleItem == null ? null : titleItem.getText();
+            button.setRawSliceText(rawRowText);
+            button.setText(rawRowText);
             button.setContentDescription(rc.getContentDescription());
 
             Drawable iconDrawable = null;
@@ -343,6 +660,10 @@ public class KeyguardSliceView extends LinearLayout {
             }
         }
 
+        // Re-apply active calendar/date style & alarm visibility onto mTitle and mRow children.
+        applyAlarmVisibility();
+        applyYasDateStyle(true);
+
         if (mContentChangeListener != null) {
             mContentChangeListener.run();
         }
@@ -355,6 +676,7 @@ public class KeyguardSliceView extends LinearLayout {
         mDarkAmount = darkAmount;
         mRow.setDarkAmount(darkAmount);
         updateTextColors();
+        applyYasDateStyle(false);
     }
 
     private void updateTextColors() {
@@ -377,9 +699,25 @@ public class KeyguardSliceView extends LinearLayout {
         mContentChangeListener = contentChangeListener;
     }
 
+    /** Optional per-component awake color override (`0` = follow theme default). */
+    public void setYasDateColor(@ColorInt int color) {
+        if (mYasDateColor == color) return;
+        mYasDateColor = color;
+        updateTextColors();
+    }
+
+    /** Optional AOD accent color override (`0` = pure white). */
+    public void setYasAodColor(@ColorInt int color) {
+        if (mYasAodColor == color) return;
+        mYasAodColor = color;
+        updateTextColors();
+    }
+
     @VisibleForTesting
     int getTextColor() {
-        return ColorUtils.blendARGB(mTextColor, Color.WHITE, mDarkAmount);
+        final int awake = (mYasDateColor != 0) ? mYasDateColor : mTextColor;
+        final int aod = (mYasAodColor != 0) ? mYasAodColor : Color.WHITE;
+        return ColorUtils.blendARGB(awake, aod, mDarkAmount);
     }
 
     @VisibleForTesting
@@ -398,6 +736,7 @@ public class KeyguardSliceView extends LinearLayout {
                 ((KeyguardSliceTextView) child).onDensityOrFontScaleChanged();
             }
         }
+        applyYasDateStyle(true);
     }
 
     void onOverlayChanged() {
@@ -407,6 +746,7 @@ public class KeyguardSliceView extends LinearLayout {
                 ((KeyguardSliceTextView) child).onOverlayChanged();
             }
         }
+        applyYasDateStyle(true);
     }
     public void dump(PrintWriter pw, String[] args) {
         pw.println("KeyguardSliceView:");
@@ -552,19 +892,49 @@ public class KeyguardSliceView extends LinearLayout {
 
         @StyleRes
         private static int sStyleId = R.style.TextAppearance_Keyguard_Secondary;
+        private boolean mUseYasCustomPadding = false;
+        private float mDefaultTextSizePx = -1f;
+        private android.graphics.Typeface mDefaultTypeface;
+        private CharSequence mRawSliceText;
 
         KeyguardSliceTextView(Context context) {
             super(context, null /* attrs */, 0 /* styleAttr */, sStyleId);
+            mDefaultTextSizePx = getTextSize();
+            mDefaultTypeface = getTypeface();
             onDensityOrFontScaleChanged();
             setEllipsize(TruncateAt.END);
         }
 
+        void setUseYasCustomPadding(boolean useCustomPadding) {
+            mUseYasCustomPadding = useCustomPadding;
+        }
+
+        void setRawSliceText(CharSequence rawText) {
+            mRawSliceText = rawText;
+        }
+
+        CharSequence getRawSliceText() {
+            return mRawSliceText;
+        }
+
+        float getDefaultTextSizePx() {
+            return mDefaultTextSizePx;
+        }
+
+        android.graphics.Typeface getDefaultTypeface() {
+            return mDefaultTypeface;
+        }
+
         public void onDensityOrFontScaleChanged() {
-            updatePadding();
+            if (!mUseYasCustomPadding) {
+                updatePadding();
+            }
         }
 
         public void onOverlayChanged() {
             setTextAppearance(sStyleId);
+            mDefaultTextSizePx = getTextSize();
+            mDefaultTypeface = getTypeface();
         }
 
         @Override
@@ -574,6 +944,9 @@ public class KeyguardSliceView extends LinearLayout {
         }
 
         private void updatePadding() {
+            if (mUseYasCustomPadding) {
+                return;
+            }
             boolean hasText = !TextUtils.isEmpty(getText());
             boolean isDate = Uri.parse(KeyguardSliceProvider.KEYGUARD_DATE_URI).equals(getTag());
             int padding = (int) getContext().getResources()

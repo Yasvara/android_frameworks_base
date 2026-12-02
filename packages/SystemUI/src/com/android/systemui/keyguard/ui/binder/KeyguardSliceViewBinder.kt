@@ -21,6 +21,7 @@ import android.view.ViewGroup
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.android.app.tracing.coroutines.launchTraced as launch
+import com.android.keyguard.KeyguardSliceView
 import com.android.keyguard.KeyguardSliceViewController
 import com.android.systemui.keyguard.domain.interactor.KeyguardInteractor
 import com.android.systemui.keyguard.ui.viewmodel.AodBurnInViewModel
@@ -51,6 +52,14 @@ object KeyguardSliceViewBinder {
                             burnInModel.translationX,
                             burnInModel.translationY,
                         )
+                    }
+                }
+
+                if (view is KeyguardSliceView) {
+                    launch {
+                        keyguardInteractor.dozeAmount.collect { doze ->
+                            view.setDarkAmount(doze)
+                        }
                     }
                 }
             }

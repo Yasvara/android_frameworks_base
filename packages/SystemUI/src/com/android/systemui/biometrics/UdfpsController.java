@@ -1111,6 +1111,7 @@ public class UdfpsController implements DozeReceiver, Dumpable {
             mDeviceEntryFaceAuthInteractor.onUdfpsSensorTouched();
         }
         mOnFingerDown = true;
+        com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.setUdfpsFingerDown(true);
         mFingerprintManager.onPointerDown(requestId, mSensorProps.sensorId, pointerId, x, y,
                 minor, major, orientation, time, gestureStart, isAod);
         Trace.endAsyncSection("UdfpsController.e2e.onPointerDown", 0);
@@ -1171,6 +1172,7 @@ public class UdfpsController implements DozeReceiver, Dumpable {
             }
         }
         mOnFingerDown = false;
+        com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.setUdfpsFingerDown(false);
         unconfigureDisplay(view);
         cancelAodSendFingerUpAction();
     }

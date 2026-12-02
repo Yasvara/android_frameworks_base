@@ -86,6 +86,7 @@ public abstract class ClockRegistryModule {
                 /* subTag = */ "System",
                 new ThreadAssert());
         registry.registerListeners();
+        safeMode.addClearedListener(registry::refreshCurrentClock);
         return registry;
     }
 }

@@ -57,7 +57,7 @@ constructor(
         binding?.dispose()
         binding = view.repeatWhenAttached {
             val bouncer = bouncerView(view.rootView)
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
+            repeatOnLifecycle(Lifecycle.State.CREATED) {
                 launch {
                     depth.subject.collect {
                         view.subject = it
@@ -87,6 +87,27 @@ constructor(
                         (lockscreen + alternate).coerceAtMost(1f) * (1f - expansion)
                     }
                         .collect { view.shownFraction = it }
+                }
+                launch {
+                    // Drive live dozeAmount (0 awake .. 1 full AOD) from both transitions AND
+                    // ClockEventController's authoritative LockLayout.liveDozeAmount so Depth Cutout,
+                    // Custom AOD Wallpaper, Stickers, and Independent AOD Clock & Date always match.
+                    combine(
+                        transitions.transitionValue(KeyguardState.AOD),
+                        transitions.transitionValue(KeyguardState.DOZING),
+                        com.android.systemui.yasvara.LockLayout.liveDozeAmount,
+                    ) { aod, dozing, clockDoze ->
+                        maxOf(aod, dozing, clockDoze).coerceIn(0f, 1f)
+                    }
+                        .collect { doze ->
+                            view.dozeAmount = doze
+                        }
+                }
+                launch {
+                    // Repaint immediately when the user switches AOD wallpaper mode in Laras.
+                    com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.aod.collect {
+                        view.invalidate()
+                    }
                 }
                 if (bouncer != null) {
                     // Fades in as the lock screen fades out, and out as the device unlocks.

@@ -31,9 +31,13 @@ import android.os.SystemProperties
 import android.util.AttributeSet
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import androidx.compose.runtime.Immutable
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.android.systemui.CoreStartable
 import com.android.systemui.dagger.SysUISingleton
 import com.android.systemui.dagger.qualifiers.Application
@@ -54,23 +58,56 @@ import org.json.JSONObject
 
 @Immutable
 data class YasNavbarConfig(
-    val pillLengthDp: Int = 108,
-    val pillThicknessDp: Int = 4,
+    val style: String = "stock",
+    val pillLengthDp: Float = 108f,
+    val pillThicknessDp: Float = 4f,
+    val bottomOffsetDp: Float = 10f,
+    val cornerRadiusDp: Float = -1f,
     val pillOpacity: Int = 85,
     val hideImeSpace: Boolean = false,
     val showImeArrows: Boolean = false,
 ) {
     val isCustomized: Boolean
-        get() = pillLengthDp != 108 || pillThicknessDp != 4 || pillOpacity != 85
+        get() =
+            style != "stock" ||
+                pillLengthDp != 108f ||
+                pillThicknessDp != 4f ||
+                bottomOffsetDp != 10f ||
+                cornerRadiusDp >= 0f ||
+                pillOpacity != 85
 
     companion object {
         val DEFAULT = YasNavbarConfig()
+        private val STYLES = setOf("stock", "capsule", "split", "dot", "glow", "hairline")
 
         fun parse(obj: JSONObject?): YasNavbarConfig {
             if (obj == null) return DEFAULT
+            val style =
+                obj.optString("style", "stock").trim().lowercase().takeIf { it in STYLES }
+                    ?: "stock"
+            val rawLen = obj.optDouble("pillLengthDp", 108.0)
+            val pillLengthDp =
+                if (rawLen.isNaN()) 108f else rawLen.toFloat().coerceIn(24f, 240f)
+            val rawThick = obj.optDouble("pillThicknessDp", 4.0)
+            val pillThicknessDp =
+                if (rawThick.isNaN()) 4f else rawThick.toFloat().coerceIn(1.5f, 10f)
+            val rawOffset = obj.optDouble("bottomOffsetDp", 10.0)
+            val bottomOffsetDp =
+                if (rawOffset.isNaN()) 10f else rawOffset.toFloat().coerceIn(2f, 20f)
+            val cornerRadiusDp =
+                if (obj.has("cornerRadiusDp")) {
+                    val rawRadius = obj.optDouble("cornerRadiusDp", -1.0)
+                    if (rawRadius.isNaN() || rawRadius < 0.0) -1f
+                    else rawRadius.toFloat().coerceIn(0f, 10f)
+                } else {
+                    -1f
+                }
             return YasNavbarConfig(
-                pillLengthDp = obj.optInt("pillLengthDp", 108).coerceIn(48, 220),
-                pillThicknessDp = obj.optInt("pillThicknessDp", 4).coerceIn(2, 8),
+                style = style,
+                pillLengthDp = pillLengthDp,
+                pillThicknessDp = pillThicknessDp,
+                bottomOffsetDp = bottomOffsetDp,
+                cornerRadiusDp = cornerRadiusDp,
                 pillOpacity = obj.optInt("pillOpacity", 85).coerceIn(0, 100),
                 hideImeSpace = obj.optBoolean("hideImeSpace", false),
                 showImeArrows = obj.optBoolean("showImeArrows", false),
@@ -108,9 +145,10 @@ data class YasUdfpsConfig(
     val icon: String = "aosp",
     val animation: String = "none",
     val customUri: String = "",
+    val color: Int = 0,
 ) {
     val isCustomActive: Boolean
-        get() = icon != "aosp" || animation != "none"
+        get() = icon != "aosp" || animation != "none" || color != 0
 
     /** True when YasUdfpsOverlayView draws its own distinct interior artwork/image instead of stock AOSP glyph. */
     val replacesStockGlyph: Boolean
@@ -140,17 +178,26 @@ data class YasUdfpsConfig(
         private val ANIMS =
             setOf(
                 "none",
-                "pulse_ring",
-                "ripple_glass",
-                "prism_burst",
-                "cyber_scan",
-                "aura_glow",
-                "starlight_vortex",
-                "radar_sweep",
-                "energy_helix",
-                "quantum_dots",
-                "iris_aperture",
-                "warp_bloom",
+                "aurora_bloom",
+                "starlight_burst",
+                "neon_vortex",
+                "liquid_ripple",
+                "cyber_hex",
+                "cosmos_nebula",
+            )
+        private val LEGACY_ANIM_MAP =
+            mapOf(
+                "pulse_ring" to "aurora_bloom",
+                "warp_bloom" to "aurora_bloom",
+                "prism_burst" to "starlight_burst",
+                "iris_aperture" to "starlight_burst",
+                "starlight_vortex" to "neon_vortex",
+                "energy_helix" to "neon_vortex",
+                "ripple_glass" to "liquid_ripple",
+                "cyber_scan" to "cyber_hex",
+                "radar_sweep" to "cyber_hex",
+                "aura_glow" to "cosmos_nebula",
+                "quantum_dots" to "cosmos_nebula",
             )
 
         fun parse(obj: JSONObject?): YasUdfpsConfig {
@@ -158,9 +205,12 @@ data class YasUdfpsConfig(
             val rawIcon = obj.optString("icon", "aosp").trim().lowercase()
             val mappedIcon = LEGACY_ICON_MAP[rawIcon] ?: rawIcon
             val icon = mappedIcon.takeIf { it in ICONS } ?: "aosp"
-            val anim = obj.optString("animation", "none").takeIf { it in ANIMS } ?: "none"
+            val rawAnim = obj.optString("animation", "none").trim().lowercase()
+            val mappedAnim = LEGACY_ANIM_MAP[rawAnim] ?: rawAnim
+            val anim = mappedAnim.takeIf { it in ANIMS } ?: "none"
             val uri = obj.optString("customUri", "").take(256)
-            return YasUdfpsConfig(icon = icon, animation = anim, customUri = uri)
+            val color = obj.optInt("color", 0)
+            return YasUdfpsConfig(icon = icon, animation = anim, customUri = uri, color = color)
         }
     }
 }
@@ -173,18 +223,50 @@ data class YasAodConfig(
     val showNotifications: Boolean = true,
     val signature: String = "",
     val accentColor: Int = 0,
+    val clockFace: String = "same",
+    val dateStyle: String = "same",
+    val wallpaperMode: String = "",
+    val wallpaperPath: String = "",
+    val fullScreen: Boolean = false,
 ) {
-    val isFullScreen: Boolean get() = mode == "fullscreen"
+    val effectiveFullScreen: Boolean
+        get() = wallpaperMode == "fullscreen" || (wallpaperMode.isEmpty() && fullScreen)
+
+    val isFullScreen: Boolean
+        get() = effectiveFullScreen
+
+    val effectiveWallpaperMode: String
+        get() = wallpaperMode.ifEmpty { if (fullScreen) "fullscreen" else "partial" }
 
     companion object {
         val DEFAULT = YasAodConfig()
         private val MODES = setOf("partial", "fullscreen")
+        private val WALLPAPER_MODES = setOf("partial", "fullscreen", "depth_oled", "custom")
         private val MORPHS = setOf("fade", "outline", "thin", "scale_glide")
 
         fun parse(obj: JSONObject?): YasAodConfig {
             if (obj == null) return DEFAULT
-            val mode = obj.optString("mode", "partial").takeIf { it in MODES } ?: "partial"
+            val rawWallpaperMode = obj.optString("wallpaperMode", "").trim().lowercase()
+            val wallpaperMode = rawWallpaperMode.takeIf { it in WALLPAPER_MODES } ?: ""
+            val rawMode = obj.optString("mode", "").trim().lowercase()
+            val fullScreen =
+                if (obj.has("fullScreen")) {
+                    obj.optBoolean("fullScreen", false)
+                } else {
+                    rawMode == "fullscreen" || wallpaperMode == "fullscreen"
+                }
+            val mode =
+                when {
+                    rawMode in MODES -> rawMode
+                    wallpaperMode == "fullscreen" || fullScreen -> "fullscreen"
+                    else -> "partial"
+                }
             val morph = obj.optString("clockMorph", "outline").takeIf { it in MORPHS } ?: "outline"
+            val clockFace =
+                obj.optString("clockFace", "same").trim().ifEmpty { "same" }.take(32)
+            val dateStyle =
+                obj.optString("dateStyle", "same").trim().lowercase().ifEmpty { "same" }.take(32)
+            val wallpaperPath = obj.optString("wallpaperPath", "").trim().take(256)
             return YasAodConfig(
                 mode = mode,
                 clockMorph = morph,
@@ -192,6 +274,11 @@ data class YasAodConfig(
                 showNotifications = obj.optBoolean("showNotifications", true),
                 signature = obj.optString("signature", "").take(64),
                 accentColor = obj.optInt("accentColor", 0),
+                clockFace = clockFace,
+                dateStyle = dateStyle,
+                wallpaperMode = wallpaperMode,
+                wallpaperPath = wallpaperPath,
+                fullScreen = fullScreen,
             )
         }
     }
@@ -270,12 +357,18 @@ object YasSystemEffectsPolicy {
     val navbar = MutableStateFlow(YasNavbarConfig.DEFAULT)
     val transitions = MutableStateFlow(YasTransitionsConfig.DEFAULT)
     val udfps = MutableStateFlow(YasUdfpsConfig.DEFAULT)
+    val udfpsFingerDown = MutableStateFlow(false)
     val aod = MutableStateFlow(YasAodConfig.DEFAULT)
     val lockChargingStyle = MutableStateFlow("none")
     val edgeLightingPulsing = MutableStateFlow(false)
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val navbarListeners = java.util.concurrent.CopyOnWriteArrayList<Runnable>()
+
+    @JvmStatic
+    fun setUdfpsFingerDown(down: Boolean) {
+        udfpsFingerDown.value = down
+    }
 
     @JvmStatic
     val currentNavbar: YasNavbarConfig
@@ -537,13 +630,23 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
     private var config = YasUdfpsConfig.DEFAULT
     private var phase = 0f
     private var recognizing = false
+    private var releaseEnergy = 0f
     private var previewLoop = false
     private var fingerprintActive = true
     private var aodMode = false
     private var loadedUri: String = ""
     @Volatile private var customBitmap: Bitmap? = null
+
+    /** Optional per-component ARGB tint from Lock Screen Studio (`0` = default palette). */
+    var customColorOverride: Int = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            syncVisibility()
+            invalidate()
+        }
+
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val bitmapMatrix = Matrix()
     private val clipPath = Path()
     private val strokePaint =
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -552,17 +655,39 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
             strokeJoin = Paint.Join.ROUND
             color = Color.WHITE
         }
+    private val glowStrokePaint =
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = Color.WHITE
+        }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shaderMatrix = Matrix()
     private val hexPath = Path()
+    private val ribbonPath = Path()
+    private val flarePath = Path()
     private val arcRect = RectF()
+    private val hsvBuf = FloatArray(3)
 
     private val animator =
         ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1100L
+            duration = 1350L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
                 phase = it.animatedValue as Float
+                invalidate()
+            }
+        }
+
+    private val releaseAnimator =
+        ValueAnimator.ofFloat(1f, 0f).apply {
+            duration = 380L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                releaseEnergy = it.animatedValue as Float
                 invalidate()
             }
         }
@@ -572,21 +697,44 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
         isClickable = false
         isFocusable = false
         repeatWhenAttached {
-            lifecycleScope.launch {
-                YasSystemEffectsPolicy.udfps.collect { cfg ->
-                    config = cfg
-                    if (cfg.icon == "custom_image" && cfg.customUri.isNotBlank()) {
-                        loadCustomBitmapAsync(cfg.customUri)
-                    } else {
-                        loadedUri = ""
-                        customBitmap = null
+            repeatOnLifecycle(Lifecycle.State.CREATED) {
+                launch {
+                    YasSystemEffectsPolicy.udfps.collect { cfg ->
+                        config = cfg
+                        if (cfg.icon == "custom_image" && cfg.customUri.isNotBlank()) {
+                            loadCustomBitmapAsync(cfg.customUri)
+                        } else {
+                            loadedUri = ""
+                            customBitmap = null
+                        }
+                        syncVisibility()
+                        syncAnimator()
+                        invalidate()
                     }
-                    syncVisibility()
-                    syncAnimator()
-                    invalidate()
+                }
+                launch {
+                    // Direct real-hardware UdfpsController finger-down trigger (works on Lock Screen AND AOD!)
+                    YasSystemEffectsPolicy.udfpsFingerDown.collect { down ->
+                        if (!previewLoop) {
+                            setRecognizing(down)
+                        }
+                    }
                 }
             }
         }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        var p = parent as? ViewGroup
+        var depth = 0
+        while (p != null && depth < 2) {
+            p.clipChildren = false
+            p.clipToPadding = false
+            p = p.parent as? ViewGroup
+            depth++
+        }
+        syncAnimator()
     }
 
     fun setFingerprintState(isFingerprint: Boolean, isAod: Boolean) {
@@ -594,11 +742,14 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
         fingerprintActive = isFingerprint
         aodMode = isAod
         syncVisibility()
+        syncAnimator()
         invalidate()
     }
 
+    private fun effectiveCustomActive(): Boolean = config.isCustomActive || customColorOverride != 0
+
     private fun syncVisibility() {
-        visibility = if (fingerprintActive && config.isCustomActive) VISIBLE else GONE
+        visibility = if (fingerprintActive && effectiveCustomActive()) VISIBLE else GONE
     }
 
     private fun loadCustomBitmapAsync(uriStr: String) {
@@ -621,6 +772,16 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
     fun setRecognizing(active: Boolean) {
         if (recognizing == active) return
         recognizing = active
+        if (active) {
+            releaseAnimator.cancel()
+            releaseEnergy = 1f
+        } else if (config.animation != "none" && isAttachedToWindow) {
+            releaseAnimator.cancel()
+            releaseAnimator.setFloatValues(releaseEnergy.coerceAtLeast(0.25f), 0f)
+            releaseAnimator.start()
+        } else {
+            releaseEnergy = 0f
+        }
         syncAnimator()
         invalidate()
     }
@@ -629,13 +790,17 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
     fun setPreviewLoop(enabled: Boolean) {
         if (previewLoop == enabled) return
         previewLoop = enabled
+        if (enabled) releaseEnergy = 1f
         syncAnimator()
         invalidate()
     }
 
     private fun syncAnimator() {
         val shouldRun =
-            fingerprintActive && config.animation != "none" && (recognizing || previewLoop) && isAttachedToWindow
+            fingerprintActive &&
+                config.animation != "none" &&
+                (recognizing || previewLoop || releaseEnergy > 0.01f) &&
+                isAttachedToWindow
         if (shouldRun && !animator.isRunning) {
             animator.start()
         } else if (!shouldRun && animator.isRunning) {
@@ -646,30 +811,61 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         animator.cancel()
+        releaseAnimator.cancel()
         super.onDetachedFromWindow()
     }
 
+    private fun resolvePalette(defaultPrimary: Int, defaultSecondary: Int): Pair<Int, Int> {
+        val override = if (customColorOverride != 0) customColorOverride else config.color
+        if (override == 0) return defaultPrimary to defaultSecondary
+        Color.colorToHSV(override, hsvBuf)
+        hsvBuf[0] = (hsvBuf[0] + 42f) % 360f
+        hsvBuf[1] = (hsvBuf[1] * 0.85f).coerceIn(0.35f, 1f)
+        hsvBuf[2] = (hsvBuf[2] * 1.08f).coerceIn(0.75f, 1f)
+        return override to Color.HSVToColor(255, hsvBuf)
+    }
+
+    private fun argbWithAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+
     override fun onDraw(canvas: Canvas) {
-        if (!fingerprintActive || !config.isCustomActive) return
+        if (!fingerprintActive || !effectiveCustomActive()) return
         val cx = width * 0.5f
         val cy = height * 0.5f
-        val r = min(width, height) * 0.45f
         val density = resources.displayMetrics.density
-        val aodAlpha = if (aodMode) 215 else 255
+        // Derive icon radius from parent sensor container so icon hugs hardware sensor 1:1
+        // while GPU unlock bloom expands freely across the entire 240dp unclipped canvas!
+        val parentMin = (parent as? View)?.let { min(it.width, it.height).toFloat() } ?: 0f
+        val r =
+            if (parentMin > 16f * density && parentMin < min(width, height) * 0.75f) {
+                parentMin * 0.45f
+            } else {
+                min(min(width, height) * 0.45f, 34f * density)
+            }
+        val maxBloomR = min(width, height) * 0.48f
+        val aodAlpha = if (aodMode) 220 else 255
+        val customIconTint = if (customColorOverride != 0) customColorOverride else config.color
 
-        // 1. Distinct interior biometric artwork OR user-uploaded custom icon
+        // 1. Flagship GPU Biometric Unlock Animation (painted BEHIND icon with full volumetric bloom!)
+        val activeEnergy = if (recognizing || previewLoop) 1f else releaseEnergy
+        if (activeEnergy > 0.01f && config.animation != "none") {
+            drawFlagshipAnimation(canvas, cx, cy, r, maxBloomR, density, activeEnergy)
+        } else if (!recognizing && !previewLoop && releaseEnergy <= 0.01f && animator.isRunning) {
+            animator.cancel()
+        }
+
+        // 2. Crisp Interior Biometric Artwork OR User-Uploaded Custom Icon
         when (config.icon) {
             "prism_ridges" -> {
-                // Sculpted optical glass outer double ring + distinct layered biometric arches & core dot
+                val base = if (customIconTint != 0) customIconTint else Color.WHITE
                 strokePaint.strokeWidth = 2.0f * density
-                strokePaint.color = Color.argb(aodAlpha, 255, 255, 255)
+                strokePaint.color = argbWithAlpha(base, aodAlpha)
                 canvas.drawCircle(cx, cy, r * 0.96f, strokePaint)
                 strokePaint.strokeWidth = 1.2f * density
-                strokePaint.color = Color.argb((aodAlpha * 0.52f).toInt(), 255, 255, 255)
+                strokePaint.color = argbWithAlpha(base, (aodAlpha * 0.52f).toInt())
                 canvas.drawCircle(cx, cy, r * 0.80f, strokePaint)
-                // Interior concentric fingerprint ridges (3 sculpted symmetric arches + core)
                 strokePaint.strokeWidth = 1.85f * density
-                strokePaint.color = Color.argb(aodAlpha, 255, 255, 255)
+                strokePaint.color = argbWithAlpha(base, aodAlpha)
                 val scales = floatArrayOf(0.58f, 0.40f, 0.23f)
                 val starts = floatArrayOf(-150f, -162f, -145f)
                 val sweeps = floatArrayOf(120f, 144f, 110f)
@@ -679,24 +875,26 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
                     canvas.drawArc(arcRect, starts[i], sweeps[i], false, strokePaint)
                     canvas.drawArc(arcRect, starts[i] + 180f, sweeps[i] * 0.86f, false, strokePaint)
                 }
-                fillPaint.color = Color.argb(aodAlpha, 255, 255, 255)
+                fillPaint.color = argbWithAlpha(base, aodAlpha)
                 canvas.drawCircle(cx, cy, r * 0.085f, fillPaint)
             }
             "emerald_swirl" -> {
-                val green = if (aodMode) Color.argb(225, 167, 243, 208) else Color.rgb(52, 211, 153)
+                val green =
+                    if (customIconTint != 0) argbWithAlpha(customIconTint, aodAlpha)
+                    else if (aodMode) Color.argb(225, 167, 243, 208)
+                    else Color.rgb(52, 211, 153)
                 strokePaint.strokeWidth = 2.4f * density
                 strokePaint.color = green
                 arcRect.set(cx - r * 0.94f, cy - r * 0.94f, cx + r * 0.94f, cy + r * 0.94f)
                 canvas.drawArc(arcRect, -55f, 125f, false, strokePaint)
                 canvas.drawArc(arcRect, 125f, 125f, false, strokePaint)
-                // Interior interlocking spiral biometric swirls
                 strokePaint.strokeWidth = 1.9f * density
                 for (i in 0 until 3) {
                     val ri = r * (0.62f - i * 0.18f)
                     arcRect.set(cx - ri, cy - ri, cx + ri, cy + ri)
                     val baseAng = i * 48f
                     canvas.drawArc(arcRect, baseAng, 145f, false, strokePaint)
-                    strokePaint.color = Color.argb(180, Color.red(green), Color.green(green), Color.blue(green))
+                    strokePaint.color = argbWithAlpha(green, 180)
                     canvas.drawArc(arcRect, baseAng + 180f, 130f, false, strokePaint)
                     strokePaint.color = green
                 }
@@ -704,14 +902,16 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
                 canvas.drawCircle(cx, cy, r * 0.09f, fillPaint)
             }
             "dot_matrix" -> {
-                val cyan = if (aodMode) Color.argb(225, 224, 242, 254) else Color.rgb(56, 189, 248)
-                val violet = if (aodMode) Color.argb(190, 243, 232, 255) else Color.rgb(232, 121, 249)
-                // Concentric precision radial dot-matrix rings (12 outer, 8 mid, 5 inner, 1 center)
+                val (cyan, violet) =
+                    resolvePalette(
+                        defaultPrimary = if (aodMode) Color.rgb(224, 242, 254) else Color.rgb(56, 189, 248),
+                        defaultSecondary = if (aodMode) Color.rgb(243, 232, 255) else Color.rgb(232, 121, 249),
+                    )
                 val ringCounts = intArrayOf(12, 8, 5)
                 val ringRadii = floatArrayOf(0.82f, 0.54f, 0.27f)
                 val dotSizes = floatArrayOf(0.068f, 0.062f, 0.056f)
                 for (ring in ringCounts.indices) {
-                    fillPaint.color = if (ring % 2 == 0) cyan else violet
+                    fillPaint.color = argbWithAlpha(if (ring % 2 == 0) cyan else violet, aodAlpha)
                     val rr = r * ringRadii[ring]
                     val dr = r * dotSizes[ring]
                     val count = ringCounts[ring]
@@ -729,8 +929,10 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
                 canvas.drawCircle(cx, cy, r * 0.085f, fillPaint)
             }
             "circuit_hex" -> {
-                val mint = if (aodMode) Color.argb(220, 167, 243, 208) else Color.rgb(80, 255, 190)
-                // Nested geometric hexagons + central diamond core
+                val mint =
+                    if (customIconTint != 0) argbWithAlpha(customIconTint, aodAlpha)
+                    else if (aodMode) Color.argb(220, 167, 243, 208)
+                    else Color.rgb(80, 255, 190)
                 val scales = floatArrayOf(0.95f, 0.64f, 0.34f)
                 val widths = floatArrayOf(2.1f, 1.7f, 1.5f)
                 for (sIdx in scales.indices) {
@@ -744,33 +946,30 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
                     }
                     hexPath.close()
                     strokePaint.strokeWidth = widths[sIdx] * density
-                    strokePaint.color =
-                        if (sIdx == 1) Color.argb(175, Color.red(mint), Color.green(mint), Color.blue(mint))
-                        else mint
+                    strokePaint.color = if (sIdx == 1) argbWithAlpha(mint, 175) else mint
                     canvas.drawPath(hexPath, strokePaint)
                 }
                 fillPaint.color = mint
                 canvas.drawCircle(cx, cy, r * 0.09f, fillPaint)
             }
             "minimal_core" -> {
+                val base = if (customIconTint != 0) customIconTint else Color.WHITE
                 strokePaint.strokeWidth = 1.4f * density
-                strokePaint.color = Color.argb((aodAlpha * 0.65f).toInt(), 255, 255, 255)
+                strokePaint.color = argbWithAlpha(base, (aodAlpha * 0.65f).toInt())
                 canvas.drawCircle(cx, cy, r * 0.90f, strokePaint)
                 strokePaint.strokeWidth = 1.9f * density
-                strokePaint.color = Color.argb(aodAlpha, 255, 255, 255)
+                strokePaint.color = argbWithAlpha(base, aodAlpha)
                 arcRect.set(cx - r * 0.48f, cy - r * 0.48f, cx + r * 0.48f, cy + r * 0.48f)
                 canvas.drawArc(arcRect, -135f, 95f, false, strokePaint)
                 canvas.drawArc(arcRect, 45f, 95f, false, strokePaint)
-                fillPaint.color = Color.argb(aodAlpha, 255, 255, 255)
+                fillPaint.color = argbWithAlpha(base, aodAlpha)
                 canvas.drawCircle(cx, cy, r * 0.11f, fillPaint)
             }
             "star_lens" -> {
-                val starCol = Color.argb(aodAlpha, 255, 255, 255)
-                val accentCol = if (aodMode) Color.argb(190, 224, 242, 254) else Color.rgb(125, 211, 252)
+                val (accentCol, _) = resolvePalette(Color.rgb(125, 211, 252), Color.WHITE)
                 strokePaint.strokeWidth = 1.7f * density
-                strokePaint.color = accentCol
+                strokePaint.color = argbWithAlpha(accentCol, aodAlpha)
                 canvas.drawCircle(cx, cy, r * 0.88f, strokePaint)
-                // Crisp 4-point optical star burst inside sensor
                 hexPath.reset()
                 val outer = r * 0.64f
                 val inner = r * 0.18f
@@ -782,7 +981,7 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
                     if (i == 0) hexPath.moveTo(px, py) else hexPath.lineTo(px, py)
                 }
                 hexPath.close()
-                fillPaint.color = starCol
+                fillPaint.color = argbWithAlpha(if (customIconTint != 0) customIconTint else Color.WHITE, aodAlpha)
                 canvas.drawPath(hexPath, fillPaint)
             }
             "custom_image" -> {
@@ -798,167 +997,359 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
                     canvas.drawBitmap(bmp, null, arcRect, bitmapPaint)
                     canvas.restore()
                 } else {
-                    // Fallback subtle ring while bitmap decodes
                     strokePaint.strokeWidth = 1.6f * density
                     strokePaint.color = Color.argb(180, 255, 255, 255)
                     canvas.drawCircle(cx, cy, r * 0.72f, strokePaint)
                 }
             }
         }
+    }
 
-        // 2. Pure Canvas recognizing animation (12 distinct 120 Hz biometric effects!)
-        if ((recognizing || previewLoop) && config.animation != "none") {
-            val animR = r * (0.92f + phase * 1.05f)
-            val animAlpha = ((1f - phase) * 235f).toInt().coerceIn(0, 235)
-            strokePaint.strokeWidth = 2.6f * density
-            when (config.animation) {
-                "pulse_ring" -> {
-                    strokePaint.color = Color.argb(animAlpha, 255, 255, 255)
-                    canvas.drawCircle(cx, cy, animR, strokePaint)
-                }
-                "ripple_glass" -> {
-                    strokePaint.color = Color.argb(animAlpha, 170, 225, 255)
-                    canvas.drawCircle(cx, cy, animR, strokePaint)
-                    val p2 = (phase + 0.5f) % 1f
-                    val r2 = r * (0.92f + p2 * 1.05f)
-                    val a2 = ((1f - p2) * 195f).toInt().coerceIn(0, 195)
-                    strokePaint.color = Color.argb(a2, 255, 255, 255)
-                    canvas.drawCircle(cx, cy, r2, strokePaint)
-                }
-                "prism_burst" -> {
-                    val innerR = r * (0.95f + phase * 0.35f)
-                    val outerR = r * (1.15f + phase * 0.95f)
-                    strokePaint.strokeWidth = 2.4f * density
-                    for (i in 0 until 8) {
-                        val ang = (i * 45.0 + phase * 28.0) * PI / 180.0
-                        val cA = cos(ang).toFloat()
-                        val sA = sin(ang).toFloat()
-                        strokePaint.color =
-                            if (i % 2 == 0) Color.argb(animAlpha, 125, 211, 252)
-                            else Color.argb(animAlpha, 240, 171, 252)
-                        canvas.drawLine(
-                            cx + innerR * cA,
-                            cy + innerR * sA,
-                            cx + outerR * cA,
-                            cy + outerR * sA,
-                            strokePaint,
-                        )
+    private fun drawFlagshipAnimation(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        r: Float,
+        maxBloomR: Float,
+        density: Float,
+        energy: Float,
+    ) {
+        val reach = min(maxBloomR, r * 3.15f)
+        val p = phase
+        val breathe = 0.5f + 0.5f * sin(p * 2.0 * PI).toFloat()
+
+        when (config.animation) {
+            "aurora_bloom" -> {
+                val (c1, c2) = resolvePalette(Color.rgb(56, 189, 248), Color.rgb(192, 132, 252))
+                val c3 = Color.rgb(52, 211, 153)
+                // 1. Volumetric radial bloom halo
+                val haloR = (r * (1.85f + 0.55f * breathe)).coerceAtMost(reach)
+                shaderPaint.style = Paint.Style.FILL
+                shaderPaint.shader = RadialGradient(
+                    cx, cy, haloR,
+                    intArrayOf(
+                        argbWithAlpha(Color.WHITE, (130 * energy).toInt()),
+                        argbWithAlpha(c1, (145 * energy).toInt()),
+                        argbWithAlpha(c2, (72 * energy).toInt()),
+                        Color.TRANSPARENT,
+                    ),
+                    floatArrayOf(0f, 0.34f, 0.68f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawCircle(cx, cy, haloR, shaderPaint)
+
+                // 2. Rotating prismatic SweepGradient plasma ring (soft glow + crisp core)
+                val ringR = (r * (1.18f + 0.16f * breathe)).coerceAtMost(reach * 0.85f)
+                val sweep = SweepGradient(
+                    cx, cy,
+                    intArrayOf(c1, c2, Color.WHITE, c3, c1),
+                    floatArrayOf(0f, 0.28f, 0.52f, 0.76f, 1f),
+                )
+                shaderMatrix.setRotate(p * 360f, cx, cy)
+                sweep.setLocalMatrix(shaderMatrix)
+                shaderPaint.style = Paint.Style.STROKE
+                shaderPaint.shader = sweep
+                shaderPaint.strokeWidth = 9.5f * density
+                shaderPaint.alpha = (115 * energy).toInt().coerceIn(0, 255)
+                canvas.drawCircle(cx, cy, ringR, shaderPaint)
+                shaderPaint.strokeWidth = 2.6f * density
+                shaderPaint.alpha = (245 * energy).toInt().coerceIn(0, 255)
+                canvas.drawCircle(cx, cy, ringR, shaderPaint)
+                shaderPaint.shader = null
+
+                // 3. Expanding outer shockwave + 24 sparkling orbital stardust particles
+                val waveR = r * 1.05f + (reach - r * 1.05f) * p
+                val waveA = ((1f - p) * (1f - p) * 210f * energy).toInt()
+                glowStrokePaint.strokeWidth = 5.5f * density
+                glowStrokePaint.color = argbWithAlpha(c2, waveA / 2)
+                canvas.drawCircle(cx, cy, waveR, glowStrokePaint)
+                strokePaint.strokeWidth = 1.6f * density
+                strokePaint.color = argbWithAlpha(Color.WHITE, waveA)
+                canvas.drawCircle(cx, cy, waveR, strokePaint)
+
+                for (i in 0 until 24) {
+                    val u = (p + i / 24f) % 1f
+                    val ease = 1f - (1f - u) * (1f - u)
+                    val pr = r * 0.96f + (reach - r * 0.96f) * ease
+                    val ang = (i * 137.508 + p * 65.0) * PI / 180.0
+                    val pa = (sin(u * PI).toFloat() * 245f * energy).toInt()
+                    val dotR = (2.6f - u * 1.5f).coerceAtLeast(0.8f) * density
+                    val col = when (i % 3) {
+                        0 -> Color.WHITE
+                        1 -> c1
+                        else -> c2
                     }
+                    fillPaint.color = argbWithAlpha(col, pa / 3)
+                    canvas.drawCircle(cx + (pr * cos(ang)).toFloat(), cy + (pr * sin(ang)).toFloat(), dotR * 2.4f, fillPaint)
+                    fillPaint.color = argbWithAlpha(col, pa)
+                    canvas.drawCircle(cx + (pr * cos(ang)).toFloat(), cy + (pr * sin(ang)).toFloat(), dotR, fillPaint)
                 }
-                "cyber_scan" -> {
-                    val startDeg = phase * 360f
-                    strokePaint.color = Color.argb(235, 80, 255, 190)
-                    arcRect.set(cx - r * 1.22f, cy - r * 1.22f, cx + r * 1.22f, cy + r * 1.22f)
-                    canvas.drawArc(arcRect, startDeg, 120f, false, strokePaint)
-                    strokePaint.color = Color.argb(195, 168, 85, 247)
-                    canvas.drawArc(arcRect, startDeg + 180f, 95f, false, strokePaint)
+            }
+
+            "starlight_burst" -> {
+                val (c1, c2) = resolvePalette(Color.rgb(253, 224, 71), Color.rgb(125, 211, 252))
+                // 1. Blazing radial star core
+                val coreR = (r * (2.05f + 0.35f * breathe)).coerceAtMost(reach)
+                shaderPaint.style = Paint.Style.FILL
+                shaderPaint.shader = RadialGradient(
+                    cx, cy, coreR,
+                    intArrayOf(
+                        argbWithAlpha(Color.WHITE, (180 * energy).toInt()),
+                        argbWithAlpha(c1, (140 * energy).toInt()),
+                        argbWithAlpha(c2, (60 * energy).toInt()),
+                        Color.TRANSPARENT,
+                    ),
+                    floatArrayOf(0f, 0.28f, 0.62f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawCircle(cx, cy, coreR, shaderPaint)
+                shaderPaint.shader = null
+
+                // 2. 16 tapered volumetric diamond starlight rays radiating outward
+                for (i in 0 until 16) {
+                    val isMajor = i % 2 == 0
+                    val rayPhase = (p + if (isMajor) 0f else 0.25f) % 1f
+                    val ease = 1f - (1f - rayPhase) * (1f - rayPhase)
+                    val innerR = r * (0.78f + 0.20f * ease)
+                    val outerR = (r * (if (isMajor) 1.55f else 1.25f) + (reach - r * 1.25f) * ease).coerceAtMost(reach)
+                    val ang = (i * 22.5 + p * 18.0) * PI / 180.0
+                    val ca = cos(ang).toFloat()
+                    val sa = sin(ang).toFloat()
+                    val px = -sa
+                    val py = ca
+                    val halfW = (if (isMajor) 3.4f else 2.0f) * density * (1f - rayPhase * 0.45f)
+                    val midR = innerR + (outerR - innerR) * 0.28f
+                    flarePath.reset()
+                    flarePath.moveTo(cx + innerR * ca, cy + innerR * sa)
+                    flarePath.lineTo(cx + midR * ca + px * halfW, cy + midR * sa + py * halfW)
+                    flarePath.lineTo(cx + outerR * ca, cy + outerR * sa)
+                    flarePath.lineTo(cx + midR * ca - px * halfW, cy + midR * sa - py * halfW)
+                    flarePath.close()
+                    val rayA = (sin(rayPhase * PI).toFloat() * (if (isMajor) 235f else 175f) * energy).toInt()
+                    fillPaint.color = argbWithAlpha(if (isMajor) c1 else c2, rayA)
+                    canvas.drawPath(flarePath, fillPaint)
+                    fillPaint.color = argbWithAlpha(Color.WHITE, (rayA * 0.72f).toInt())
+                    canvas.drawLine(cx + innerR * ca, cy + innerR * sa, cx + outerR * 0.85f * ca, cy + outerR * 0.85f * sa, strokePaint.apply {
+                        strokeWidth = 1.1f * density
+                        color = argbWithAlpha(Color.WHITE, (rayA * 0.75f).toInt())
+                    })
                 }
-                "aura_glow" -> {
-                    val breathe = 0.65f + 0.35f * sin(phase * 2f * PI).toFloat()
-                    fillPaint.color = Color.argb((125f * breathe).toInt(), 110, 195, 255)
-                    canvas.drawCircle(cx, cy, r * (1.12f + 0.42f * breathe), fillPaint)
+
+                // 3. Dual shockwave rings + 20 shooting diamond sparks
+                for (k in 0 until 2) {
+                    val pk = (p + k * 0.5f) % 1f
+                    val rk = r * 0.98f + (reach - r * 0.98f) * (1f - (1f - pk) * (1f - pk))
+                    val ak = ((1f - pk) * 215f * energy).toInt()
+                    glowStrokePaint.strokeWidth = 6f * density
+                    glowStrokePaint.color = argbWithAlpha(if (k == 0) c1 else c2, ak / 3)
+                    canvas.drawCircle(cx, cy, rk, glowStrokePaint)
+                    strokePaint.strokeWidth = 1.8f * density
+                    strokePaint.color = argbWithAlpha(Color.WHITE, ak)
+                    canvas.drawCircle(cx, cy, rk, strokePaint)
                 }
-                "starlight_vortex" -> {
-                    val orbitR = r * 1.28f
+                for (i in 0 until 20) {
+                    val u = (p * 1.4f + i / 20f) % 1f
+                    val pr = r * 1.0f + (reach - r * 0.9f) * u
+                    val ang = (i * 18.0 + sin(i.toDouble()) * 14.0) * PI / 180.0
+                    val sa = ((1f - u) * 245f * energy).toInt()
+                    val sr = (2.4f * (1f - u * 0.5f)) * density
+                    fillPaint.color = argbWithAlpha(if (i % 2 == 0) Color.WHITE else c1, sa)
+                    canvas.drawCircle(cx + (pr * cos(ang)).toFloat(), cy + (pr * sin(ang)).toFloat(), sr, fillPaint)
+                }
+            }
+
+            "neon_vortex" -> {
+                val (c1, c2) = resolvePalette(Color.rgb(56, 189, 248), Color.rgb(232, 121, 249))
+                // 1. Electric core glow
+                val glowR = (r * (2.15f + 0.30f * breathe)).coerceAtMost(reach)
+                shaderPaint.style = Paint.Style.FILL
+                shaderPaint.shader = RadialGradient(
+                    cx, cy, glowR,
+                    intArrayOf(
+                        argbWithAlpha(Color.WHITE, (135 * energy).toInt()),
+                        argbWithAlpha(c1, (135 * energy).toInt()),
+                        argbWithAlpha(c2, (65 * energy).toInt()),
+                        Color.TRANSPARENT,
+                    ),
+                    floatArrayOf(0f, 0.30f, 0.65f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawCircle(cx, cy, glowR, shaderPaint)
+                shaderPaint.shader = null
+
+                // 2. 3-arm glowing logarithmic spiral plasma ribbons
+                val baseSpin = p * 2.0 * PI
+                for (arm in 0 until 3) {
+                    val armOffset = arm * (2.0 * PI / 3.0)
+                    val col = if (arm % 2 == 0) c1 else c2
+                    ribbonPath.reset()
+                    val segs = 28
+                    for (s in 0..segs) {
+                        val u = s / segs.toFloat()
+                        val sr = r * 0.92f + (reach * 0.92f - r * 0.92f) * u
+                        val ang = baseSpin + armOffset + u * 2.35
+                        val px = cx + (sr * cos(ang)).toFloat()
+                        val py = cy + (sr * sin(ang)).toFloat()
+                        if (s == 0) ribbonPath.moveTo(px, py) else ribbonPath.lineTo(px, py)
+                    }
+                    glowStrokePaint.strokeWidth = 9.0f * density
+                    glowStrokePaint.color = argbWithAlpha(col, (85 * energy).toInt())
+                    canvas.drawPath(ribbonPath, glowStrokePaint)
+                    strokePaint.strokeWidth = 2.6f * density
+                    strokePaint.color = argbWithAlpha(col, (220 * energy).toInt())
+                    canvas.drawPath(ribbonPath, strokePaint)
+                    strokePaint.strokeWidth = 1.1f * density
+                    strokePaint.color = argbWithAlpha(Color.WHITE, (200 * energy).toInt())
+                    canvas.drawPath(ribbonPath, strokePaint)
+                }
+
+                // 3. Swirling luminous orbital sparks
+                for (i in 0 until 18) {
+                    val u = (p + i / 18f) % 1f
+                    val sr = r * 1.05f + (reach * 0.88f - r * 1.05f) * u
+                    val ang = baseSpin * 1.3 + i * 0.9 + u * 2.0
+                    val a = (sin(u * PI).toFloat() * 240f * energy).toInt()
+                    fillPaint.color = argbWithAlpha(if (i % 2 == 0) Color.WHITE else c2, a)
+                    canvas.drawCircle(cx + (sr * cos(ang)).toFloat(), cy + (sr * sin(ang)).toFloat(), 2.2f * density, fillPaint)
+                }
+            }
+
+            "liquid_ripple" -> {
+                val (c1, c2) = resolvePalette(Color.rgb(186, 230, 253), Color.rgb(216, 180, 254))
+                // 1. Soft liquid glass ambient pool
+                val poolR = (r * 2.2f).coerceAtMost(reach)
+                shaderPaint.style = Paint.Style.FILL
+                shaderPaint.shader = RadialGradient(
+                    cx, cy, poolR,
+                    intArrayOf(
+                        argbWithAlpha(c1, (95 * energy).toInt()),
+                        argbWithAlpha(c2, (48 * energy).toInt()),
+                        Color.TRANSPARENT,
+                    ),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawCircle(cx, cy, poolR, shaderPaint)
+                shaderPaint.shader = null
+
+                // 2. 4 phase-offset translucent glass refraction ripples with chromatic fringe & specular crescent
+                for (k in 0 until 4) {
+                    val pk = (p + k * 0.25f) % 1f
+                    val ease = 1f - (1f - pk) * (1f - pk)
+                    val rk = r * 0.94f + (reach - r * 0.94f) * ease
+                    val fade = sin(pk * PI).toFloat() * (1f - pk * 0.35f) * energy
+                    val alpha = (230f * fade).toInt()
+                    // Chromatic cyan/magenta dispersion halo
+                    glowStrokePaint.strokeWidth = (7.5f - pk * 3.5f) * density
+                    glowStrokePaint.color = argbWithAlpha(c1, (alpha * 0.42f).toInt())
+                    canvas.drawCircle(cx - 1.2f * density, cy - 1.2f * density, rk, glowStrokePaint)
+                    glowStrokePaint.color = argbWithAlpha(c2, (alpha * 0.34f).toInt())
+                    canvas.drawCircle(cx + 1.2f * density, cy + 1.2f * density, rk, glowStrokePaint)
+                    // Primary liquid rim
+                    strokePaint.strokeWidth = (2.4f - pk * 1.1f).coerceAtLeast(0.9f) * density
+                    strokePaint.color = argbWithAlpha(Color.WHITE, (alpha * 0.85f).toInt())
+                    canvas.drawCircle(cx, cy, rk, strokePaint)
+                    // Top-left specular highlight crescent
+                    arcRect.set(cx - rk, cy - rk, cx + rk, cy + rk)
+                    strokePaint.strokeWidth = (3.4f - pk * 1.4f).coerceAtLeast(1.2f) * density
+                    strokePaint.color = argbWithAlpha(Color.WHITE, alpha)
+                    canvas.drawArc(arcRect, -150f + k * 14f, 68f, false, strokePaint)
+                }
+            }
+
+            "cyber_hex" -> {
+                val (c1, c2) = resolvePalette(Color.rgb(52, 211, 153), Color.rgb(56, 189, 248))
+                // 1. Rotating SweepGradient holographic radar cone
+                val coneR = (r * 2.55f).coerceAtMost(reach)
+                val sweep = SweepGradient(
+                    cx, cy,
+                    intArrayOf(
+                        Color.TRANSPARENT,
+                        Color.TRANSPARENT,
+                        argbWithAlpha(c2, (75 * energy).toInt()),
+                        argbWithAlpha(c1, (185 * energy).toInt()),
+                        Color.TRANSPARENT,
+                    ),
+                    floatArrayOf(0f, 0.58f, 0.80f, 0.98f, 1f),
+                )
+                shaderMatrix.setRotate(p * 360f, cx, cy)
+                sweep.setLocalMatrix(shaderMatrix)
+                shaderPaint.style = Paint.Style.FILL
+                shaderPaint.shader = sweep
+                canvas.drawCircle(cx, cy, coneR, shaderPaint)
+                shaderPaint.shader = null
+
+                // 2. 3 expanding glowing holographic hexagon meshes + blazing vertex nodes
+                for (k in 0 until 3) {
+                    val pk = (p + k * 0.333f) % 1f
+                    val hr = r * 0.96f + (reach * 0.95f - r * 0.96f) * pk
+                    val ha = ((1f - pk) * 235f * energy).toInt()
+                    hexPath.reset()
+                    val rotDeg = -30.0 + pk * 24.0
                     for (i in 0 until 6) {
-                        val baseAng = (phase * 360.0 + i * 60.0) * PI / 180.0
-                        for (tail in 0 until 3) {
-                            val a = baseAng - tail * 0.14
-                            val tr = orbitR - tail * r * 0.06f
-                            fillPaint.color =
-                                if (i % 2 == 0) Color.argb(230 - tail * 70, 255, 255, 255)
-                                else Color.argb(230 - tail * 70, 147, 197, 253)
-                            canvas.drawCircle(
-                                cx + (tr * cos(a)).toFloat(),
-                                cy + (tr * sin(a)).toFloat(),
-                                (3.6f - tail * 0.9f) * density,
-                                fillPaint,
-                            )
-                        }
+                        val ang = (i * 60.0 + rotDeg) * PI / 180.0
+                        val vx = cx + (hr * cos(ang)).toFloat()
+                        val vy = cy + (hr * sin(ang)).toFloat()
+                        if (i == 0) hexPath.moveTo(vx, vy) else hexPath.lineTo(vx, vy)
+                        // Vertex flare node
+                        fillPaint.color = argbWithAlpha(Color.WHITE, ha)
+                        canvas.drawCircle(vx, vy, 2.2f * density, fillPaint)
                     }
+                    hexPath.close()
+                    glowStrokePaint.strokeWidth = 6.5f * density
+                    glowStrokePaint.color = argbWithAlpha(if (k % 2 == 0) c1 else c2, ha / 3)
+                    canvas.drawPath(hexPath, glowStrokePaint)
+                    strokePaint.strokeWidth = 1.8f * density
+                    strokePaint.color = argbWithAlpha(if (k % 2 == 0) c1 else Color.WHITE, ha)
+                    canvas.drawPath(hexPath, strokePaint)
                 }
-                "radar_sweep" -> {
-                    val sweepR = r * 1.38f
-                    strokePaint.strokeWidth = 1.4f * density
-                    strokePaint.color = Color.argb(95, 52, 211, 153)
-                    canvas.drawCircle(cx, cy, sweepR, strokePaint)
-                    arcRect.set(cx - sweepR, cy - sweepR, cx + sweepR, cy + sweepR)
-                    strokePaint.strokeWidth = 4.2f * density
-                    strokePaint.color = Color.argb(225, 52, 211, 153)
-                    canvas.drawArc(arcRect, phase * 360f, 68f, false, strokePaint)
-                    val tipAng = (phase * 360.0 + 68.0) * PI / 180.0
-                    strokePaint.strokeWidth = 2.0f * density
-                    canvas.drawLine(
-                        cx + (r * 0.94f * cos(tipAng)).toFloat(),
-                        cy + (r * 0.94f * sin(tipAng)).toFloat(),
-                        cx + (sweepR * cos(tipAng)).toFloat(),
-                        cy + (sweepR * sin(tipAng)).toFloat(),
-                        strokePaint,
-                    )
+            }
+
+            else -> { // "cosmos_nebula"
+                val (c1, c2) = resolvePalette(Color.rgb(99, 102, 241), Color.rgb(244, 114, 182))
+                // 1. Deep multi-stop radial nebula cloud
+                val nebR = (r * (2.55f + 0.35f * breathe)).coerceAtMost(reach)
+                shaderPaint.style = Paint.Style.FILL
+                shaderPaint.shader = RadialGradient(
+                    cx, cy, nebR,
+                    intArrayOf(
+                        argbWithAlpha(Color.WHITE, (145 * energy).toInt()),
+                        argbWithAlpha(c2, (150 * energy).toInt()),
+                        argbWithAlpha(c1, (95 * energy).toInt()),
+                        Color.TRANSPARENT,
+                    ),
+                    floatArrayOf(0f, 0.26f, 0.58f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawCircle(cx, cy, nebR, shaderPaint)
+                shaderPaint.shader = null
+
+                // 2. Dual counter-rotating orbital plasma wisps
+                for (ring in 0 until 2) {
+                    val rr = (r * (1.35f + ring * 0.48f)).coerceAtMost(reach * 0.9f)
+                    arcRect.set(cx - rr, cy - rr, cx + rr, cy + rr)
+                    val startDeg = if (ring == 0) p * 360f else -p * 270f + 60f
+                    val col = if (ring == 0) c1 else c2
+                    glowStrokePaint.strokeWidth = 8.0f * density
+                    glowStrokePaint.color = argbWithAlpha(col, (95 * energy).toInt())
+                    canvas.drawArc(arcRect, startDeg, 130f, false, glowStrokePaint)
+                    canvas.drawArc(arcRect, startDeg + 180f, 110f, false, glowStrokePaint)
+                    strokePaint.strokeWidth = 2.1f * density
+                    strokePaint.color = argbWithAlpha(Color.WHITE, (215 * energy).toInt())
+                    canvas.drawArc(arcRect, startDeg, 130f, false, strokePaint)
+                    canvas.drawArc(arcRect, startDeg + 180f, 110f, false, strokePaint)
                 }
-                "energy_helix" -> {
-                    val baseR = r * 1.25f
-                    val amp = r * 0.22f
-                    val deg = phase * 360f
-                    strokePaint.strokeWidth = 2.4f * density
-                    val rA = baseR + amp * sin(phase * 2.0 * PI).toFloat()
-                    val rB = baseR - amp * sin(phase * 2.0 * PI).toFloat()
-                    arcRect.set(cx - rA, cy - rA, cx + rA, cy + rA)
-                    strokePaint.color = Color.argb(220, 56, 189, 248)
-                    canvas.drawArc(arcRect, deg, 160f, false, strokePaint)
-                    arcRect.set(cx - rB, cy - rB, cx + rB, cy + rB)
-                    strokePaint.color = Color.argb(220, 232, 121, 249)
-                    canvas.drawArc(arcRect, -deg + 90f, 160f, false, strokePaint)
-                }
-                "quantum_dots" -> {
-                    val ringR = r * (0.98f + phase * 0.78f)
-                    val dotR = (3.4f * (1f - phase * 0.55f)) * density
-                    for (i in 0 until 12) {
-                        val ang = (i * 30.0 + phase * 45.0) * PI / 180.0
-                        fillPaint.color =
-                            if (i % 3 == 0) Color.argb(animAlpha, 56, 189, 248)
-                            else if (i % 3 == 1) Color.argb(animAlpha, 167, 139, 250)
-                            else Color.argb(animAlpha, 255, 255, 255)
-                        canvas.drawCircle(
-                            cx + (ringR * cos(ang)).toFloat(),
-                            cy + (ringR * sin(ang)).toFloat(),
-                            dotR,
-                            fillPaint,
-                        )
-                    }
-                }
-                "iris_aperture" -> {
-                    val bladeR = r * (1.06f + 0.34f * sin(phase * PI).toFloat())
-                    strokePaint.strokeWidth = 2.2f * density
-                    strokePaint.color = Color.argb(225, 224, 242, 254)
-                    for (i in 0 until 6) {
-                        val a1 = (i * 60.0 + phase * 120.0) * PI / 180.0
-                        val a2 = a1 + 0.85
-                        canvas.drawLine(
-                            cx + (bladeR * cos(a1)).toFloat(),
-                            cy + (bladeR * sin(a1)).toFloat(),
-                            cx + (bladeR * 1.18f * cos(a2)).toFloat(),
-                            cy + (bladeR * 1.18f * sin(a2)).toFloat(),
-                            strokePaint,
-                        )
-                    }
-                }
-                "warp_bloom" -> {
-                    val tints =
-                        intArrayOf(
-                            Color.rgb(56, 189, 248),
-                            Color.rgb(192, 132, 252),
-                            Color.rgb(255, 255, 255),
-                        )
-                    for (k in 0 until 3) {
-                        val pk = (phase + k * 0.33f) % 1f
-                        val rk = r * (0.90f + pk * pk * 1.18f)
-                        val ak = ((1f - pk) * 225f).toInt().coerceIn(0, 225)
-                        strokePaint.strokeWidth = (3.2f - pk * 1.8f) * density
-                        strokePaint.color =
-                            Color.argb(ak, Color.red(tints[k]), Color.green(tints[k]), Color.blue(tints[k]))
-                        canvas.drawCircle(cx, cy, rk, strokePaint)
-                    }
+
+                // 3. 28 twinkling cosmic starfield particles
+                for (i in 0 until 28) {
+                    val u = (p + i / 28f) % 1f
+                    val sr = r * 1.0f + (reach * 0.96f - r * 1.0f) * ((i * 37 % 100) / 100f)
+                    val ang = (i * 137.5 + p * (if (i % 2 == 0) 40.0 else -28.0)) * PI / 180.0
+                    val twinkle = (0.35f + 0.65f * sin((u * 2f * PI)).toFloat().let { if (it < 0f) -it else it })
+                    val a = (245f * twinkle * energy).toInt()
+                    val dotR = (if (i % 4 == 0) 2.6f else 1.5f) * density
+                    fillPaint.color = argbWithAlpha(if (i % 3 == 0) Color.WHITE else if (i % 3 == 1) c1 else c2, a)
+                    canvas.drawCircle(cx + (sr * cos(ang)).toFloat(), cy + (sr * sin(ang)).toFloat(), dotR, fillPaint)
                 }
             }
         }
@@ -1141,6 +1532,7 @@ constructor(
                 YasSystemEffectsPolicy.aod.value = aodCfg
                 org.yasvara.clocks.ClockFaceView.globalAodMorph = aodCfg.clockMorph
                 org.yasvara.clocks.ClockFaceView.globalAodAccentColor = aodCfg.accentColor
+                org.yasvara.clocks.ClockFaceView.globalAodClockFace = aodCfg.clockFace
             }
         }
         scope.launch {

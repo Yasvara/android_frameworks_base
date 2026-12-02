@@ -412,6 +412,12 @@ open class ClockRegistry(
         }
     }
 
+    /** Re-notifies listeners when built-in provider availability changes (e.g. safe mode cleared). */
+    fun refreshCurrentClock() {
+        triggerOnAvailableClocksChanged()
+        triggerOnCurrentClockChanged()
+    }
+
     suspend fun mutateSetting(mutator: (ClockSettings) -> ClockSettings) {
         withContext(bgDispatcher) { applySettings(mutator(settings ?: ClockSettings())) }
     }

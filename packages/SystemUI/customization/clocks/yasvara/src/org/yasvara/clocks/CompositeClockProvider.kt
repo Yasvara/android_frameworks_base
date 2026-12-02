@@ -23,17 +23,20 @@ class CompositeClockProvider(
     private val others: List<ClockProvider>,
     private val isEnabled: () -> Boolean = { true },
 ) : ClockProvider {
-    private val providers get() = if (isEnabled()) listOf(primary) + others else listOf(primary)
+    private val allProviders get() = listOf(primary) + others
+    private val activeProviders get() = if (isEnabled()) allProviders else listOf(primary)
 
     override fun initialize(buffers: ClockMessageBuffers?) {
         primary.initialize(buffers)
         others.forEach { it.initialize(buffers) }
     }
 
-    override fun getClocks(): List<ClockMetadata> = providers.flatMap { it.getClocks() }
+    // Always expose built-in clock metadata so ClockRegistry registers every Yasvara face at boot,
+    // even if safe mode was active at startup; safe mode gates creation in createClock() below.
+    override fun getClocks(): List<ClockMetadata> = allProviders.flatMap { it.getClocks() }
 
     override fun createClock(ctx: Context, settings: ClockSettings): ClockController? {
-        val provider = providerOf(settings) ?: return null
+        val provider = providerOf(settings, activeProviders) ?: return null
         // A face that fails to build must never take the lock screen down with it.
         return runCatching { provider.createClock(ctx, settings) }
             .onFailure { android.util.Log.e(TAG, "Unable to create ${settings.clockId}", it) }
@@ -41,10 +44,10 @@ class CompositeClockProvider(
     }
 
     override fun getClockPickerConfig(settings: ClockSettings): ClockPickerConfig =
-        (providerOf(settings) ?: primary).getClockPickerConfig(settings)
+        (providerOf(settings, activeProviders) ?: primary).getClockPickerConfig(settings)
 
-    private fun providerOf(settings: ClockSettings) =
-        providers.firstOrNull { provider -> provider.getClocks().any { it.clockId == settings.clockId } }
+    private fun providerOf(settings: ClockSettings, pool: List<ClockProvider>) =
+        pool.firstOrNull { provider -> provider.getClocks().any { it.clockId == settings.clockId } }
 
     private companion object {
         const val TAG = "CompositeClockProvider"

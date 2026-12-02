@@ -82,7 +82,35 @@ data class YasSkinTokens(
     val overDragSpring: SpringSpec<Float>,
     val pullStartScale: Float = 0.65f,
     val pullPivotX: Float = 0.92f,
+    val tileHeightRatio: Float = 1f,
 ) {
+    fun withTileShape(tileShape: String): YasSkinTokens =
+        when (tileShape.trim().lowercase()) {
+            "rounded" ->
+                copy(
+                    tileCornerRadius = 12.dp,
+                    cardCornerRadius = 14.dp,
+                    tileHeightRatio = 1f,
+                )
+            "squircle" ->
+                copy(
+                    tileCornerRadius = 20.dp,
+                    cardCornerRadius = 22.dp,
+                    tileHeightRatio = 1f,
+                )
+            "pill" ->
+                copy(
+                    tileCornerRadius = tileSize / 2,
+                    cardCornerRadius = heroCardHeight / 2,
+                    tileHeightRatio = 0.72f,
+                )
+            "circle" ->
+                copy(
+                    tileCornerRadius = tileSize / 2,
+                    tileHeightRatio = 1f,
+                )
+            else -> this
+        }
     fun semanticAccentFor(spec: String): Color {
         val key = spec.lowercase()
         return when {

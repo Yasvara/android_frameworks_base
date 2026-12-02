@@ -110,7 +110,11 @@ constructor(
         bottomContentPaddingPx: Int,
         modifier: Modifier,
     ) {
-        CompositionLocalProvider(LocalYasSkinTokens provides DEFAULT_HYPEROS4_TOKENS) {
+        val resolvedTokens =
+            remember(qsConfig.tileShape) {
+                DEFAULT_HYPEROS4_TOKENS.withTileShape(qsConfig.tileShape)
+            }
+        CompositionLocalProvider(LocalYasSkinTokens provides resolvedTokens) {
             HyperOs4ControlCenterRoot(
                 viewModel = viewModel,
                 qsConfig = qsConfig,
@@ -142,11 +146,14 @@ fun HyperOs4ControlCenterRoot(
     bottomContentPaddingPx: Int,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = LocalYasSkinTokens.current
+    val baseTokens = LocalYasSkinTokens.current
+    val tokens =
+        remember(baseTokens, qsConfig.tileShape) {
+            baseTokens.withTileShape(qsConfig.tileShape)
+        }
     val scope = rememberCoroutineScope()
 
-    // HyperOS 4 CC tiles are wordless circles by default (Reference Photo 2 right); toggleable in Edit Mode.
-    var wordlessLocal by remember(qsConfig.wordlessTiles) { mutableStateOf(true) }
+    var wordlessLocal by remember(qsConfig.wordlessTiles) { mutableStateOf(qsConfig.wordlessTiles) }
     var activeSecondary by remember { mutableStateOf(HyperSecondarySheet.NONE) }
     var isBrightnessDragging by remember { mutableStateOf(false) }
     var isAnySliderDragging by remember { mutableStateOf(false) }
@@ -284,6 +291,7 @@ fun HyperOs4ControlCenterRoot(
     // 1:1 HyperOS 4 Edit Mode (replaces stock AOSP EditMode)
     if (isEditing) {
         CompositionLocalProvider(
+            LocalYasSkinTokens provides tokens,
             LocalYasGlassSceneVisible provides { viewModel.isQsVisibleAndAnyShadeExpanded },
             LocalYasGlassRevealAlpha provides { 1f },
         ) {
@@ -364,6 +372,7 @@ fun HyperOs4ControlCenterRoot(
     }
 
     CompositionLocalProvider(
+        LocalYasSkinTokens provides tokens,
         LocalYasGlassSceneVisible provides ccGlassVisible,
         LocalYasGlassRevealAlpha provides ccGlassAlpha,
     ) {

@@ -30,15 +30,18 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.android.app.tracing.coroutines.launchTraced as launch
 import com.android.systemui.customization.clocks.utils.ViewUtils.animateToAlpha
 import com.android.systemui.keyguard.shared.model.ClockSizeSetting
+import com.android.systemui.keyguard.ui.view.KeyguardRootView
 import com.android.systemui.keyguard.ui.viewmodel.KeyguardPreviewClockViewModel
 import com.android.systemui.lifecycle.repeatWhenAttached
 import com.android.systemui.plugins.keyguard.ui.clocks.ClockController
 import com.android.systemui.plugins.keyguard.ui.clocks.ClockFaceController.Companion.updateTheme
 import com.android.systemui.plugins.keyguard.ui.clocks.ClockPreviewConfig
 import com.android.systemui.plugins.keyguard.ui.clocks.ClockViewIds
+import com.android.systemui.res.R
 import com.android.systemui.shared.clocks.ClockRegistry
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.DIM_ALPHA
 import com.android.systemui.yasvara.ClockTransform
+import com.android.systemui.yasvara.LockLayout
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
@@ -79,26 +82,41 @@ object KeyguardPreviewClockViewBinder {
         clockPreviewConfig: ClockPreviewConfig,
         largeClockBias: Flow<Float> = flowOf(0.5f),
         clockTransform: Flow<ClockTransform> = flowOf(ClockTransform.DEFAULT),
+        aodDateStyleOverride: Flow<String?> = flowOf(null),
+        onTransformApplied: (() -> Unit)? = null,
     ) {
         rootView.repeatWhenAttached {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 var lastClock: ClockController? = null
                 launch("$TAG#viewModel.previewClock") {
                         combine(
-                                viewModel.previewClock,
-                                viewModel.previewClockSize,
-                                viewModel.showClock,
-                                largeClockBias,
-                                clockTransform,
-                                ::PreviewClockState,
-                            )
-                            .collect { (currentClock, clockSize, showClock, bias, transform) ->
+                                combine(
+                                    viewModel.previewClock,
+                                    viewModel.previewClockSize,
+                                    viewModel.showClock,
+                                    largeClockBias,
+                                    clockTransform,
+                                    ::PreviewClockState,
+                                ),
+                                aodDateStyleOverride,
+                            ) { state, aodDateStyle ->
+                                state to aodDateStyle
+                            }
+                            .collect { (state, aodDateStyle) ->
+                                val (currentClock, clockSize, showClock, bias, transform) = state
                                 if (currentClock === lastClock) {
-                                    // Only placement or stretch transform changed: update live at 120 Hz.
+                                    // Only placement or per-element transform changed: update live at 120 Hz.
                                     applyPreviewConstraints(
-                                        clockPreviewConfig, rootView, currentClock, clockSize,
-                                        showClock, bias, transform,
+                                        clockPreviewConfig,
+                                        rootView,
+                                        currentClock,
+                                        clockSize,
+                                        showClock,
+                                        bias,
+                                        transform,
+                                        aodDateStyle,
                                     )
+                                    onTransformApplied?.invoke()
                                     return@collect
                                 }
                                 lastClock?.let { clock ->
@@ -130,7 +148,9 @@ object KeyguardPreviewClockViewBinder {
                                     showClock,
                                     bias,
                                     transform,
+                                    aodDateStyle,
                                 )
+                                onTransformApplied?.invoke()
                             }
                     }
                     .invokeOnCompletion {
@@ -156,6 +176,7 @@ object KeyguardPreviewClockViewBinder {
         showClock: Boolean,
         largeClockBias: Float,
         transform: ClockTransform,
+        aodDateStyleOverride: String? = null,
     ) {
         val shouldFadeIn = (currentShowClock == false) && showClock
 
@@ -173,15 +194,15 @@ object KeyguardPreviewClockViewBinder {
         cs.applyTo(rootView)
 
         val density = rootView.resources.displayMetrics.density
-        val txPx = transform.offsetXDp * density
-        val smallTyPx =
-            if (transform.biasY in 0f..1f) ((transform.biasY - 0.18f) * 260f * density) else 0f
+        val txPx = ClockTransform.clockTxPx(transform, density)
+        val largeTyPx = ClockTransform.largeClockTyPx(transform, density)
+        val smallTyPx = ClockTransform.smallClockTyPx(transform, density)
         previewClock.largeClock.layout.views.forEach { v ->
             ClockTransform.applyClockVisuals(
                 v = v,
                 t = transform,
                 txPx = txPx,
-                tyPx = 0f,
+                tyPx = largeTyPx,
             )
         }
         previewClock.smallClock.layout.views.forEach { v ->
@@ -192,28 +213,29 @@ object KeyguardPreviewClockViewBinder {
                 tyPx = smallTyPx,
             )
         }
-        // Shift Smartspace / Date views (including keyguard_slice_view) live in preview!
-        val dateTx = transform.dateOffsetXDp * density
-        val dateTy = transform.dateOffsetYDp * density + smallTyPx
-        listOf(
-                com.android.systemui.res.R.id.keyguard_slice_view,
-                com.android.systemui.shared.R.id.date_smartspace_view,
-                com.android.systemui.shared.R.id.date_smartspace_view_large,
-                com.android.systemui.shared.R.id.weather_smartspace_view_large,
-                com.android.systemui.shared.R.id.bc_smartspace_view,
-            )
-            .forEach { id ->
-                rootView.findViewById<View>(id)?.let { dv ->
-                    dv.translationX = dateTx
-                    dv.translationY = dateTy
-                    ClockTransform.applyDateStyle(dv, transform.dateStyle)
-                }
-            }
+
+        // Apply all per-element lock screen transforms & Photoshop layer order live in preview!
+        LockLayout.applyDateTransform(
+            root = rootView,
+            transform = transform,
+            aodDateStyleOverride = aodDateStyleOverride,
+        )
+        LockLayout.applyChargingTransform(
+            rootView.findViewById(R.id.keyguard_indication_area),
+            transform,
+        )
+        LockLayout.applyShortcutsTransform(rootView, transform)
+        LockLayout.applyUdfpsTransform(rootView.findViewById(lockViewId), transform)
+        LockLayout.syncStickers(rootView, transform)
+        if (rootView is KeyguardRootView) {
+            LockLayout.applyLayerOrder(rootView, transform)
+        }
         rootView.requestLayout()
 
+        val clockHidden = "clock" in transform.hiddenLayers
         // When previewClockSize is the initial value, make both clocks invisible to avoid flicker
         val largeClockVisibility =
-            if (showClock)
+            if (showClock && !clockHidden)
                 when (clockSize) {
                     ClockSizeSetting.DYNAMIC,
                     ClockSizeSetting.LARGE -> VISIBLE
@@ -222,7 +244,7 @@ object KeyguardPreviewClockViewBinder {
                 }
             else INVISIBLE
         val smallClockVisibility =
-            if (showClock)
+            if (showClock && !clockHidden)
                 when (clockSize) {
                     ClockSizeSetting.DYNAMIC,
                     ClockSizeSetting.LARGE -> INVISIBLE

@@ -173,11 +173,32 @@ BootAnimation::~BootAnimation() {
             elapsedRealtime());
 }
 
+static bool isLiveBootEnabledEarly(bool shuttingDown) {
+    if (shuttingDown) {
+        return false;
+    }
+    int cfgFd = open("/metadata/yasvara_boot/liveboot", O_RDONLY | O_CLOEXEC);
+    if (cfgFd >= 0) {
+        char first = '\0';
+        ssize_t n = read(cfgFd, &first, 1);
+        close(cfgFd);
+        if (n > 0 && first == '1') {
+            return true;
+        }
+    }
+    std::string prop = android::base::GetProperty("persist.yasvara.liveboot", "0");
+    return !prop.empty() && prop[0] == '1';
+}
+
 void BootAnimation::onFirstRef() {
     ATRACE_CALL();
     status_t err = mSession->linkToComposerDeath(this);
     SLOGE_IF(err, "linkToComposerDeath failed (%s) ", strerror(-err));
     if (err == NO_ERROR) {
+        if (isLiveBootEnabledEarly(mShuttingDown)) {
+            ALOGD("LiveBoot enabled early; skipping bootanimation preload");
+            return;
+        }
         // Load the animation content -- this can be slow (eg 200ms)
         // called before waitForSurfaceFlinger() in main() to avoid wait
         ALOGD("%sAnimationPreloadTiming start time: %" PRId64 "ms",
@@ -747,9 +768,10 @@ GLuint linkShader(GLuint vertexShader, GLuint fragmentShader) {
     return program;
 }
 
-void BootAnimation::initShaders() {
+void BootAnimation::initShaders(bool disableDynamicColoring) {
     ATRACE_CALL();
-    bool dynamicColoringEnabled = mAnimation != nullptr && mAnimation->dynamicColoringEnabled;
+    bool dynamicColoringEnabled =
+        !disableDynamicColoring && mAnimation != nullptr && mAnimation->dynamicColoringEnabled;
     GLuint vertexShader = compileShader(GL_VERTEX_SHADER, (const GLchar *)VERTEX_SHADER_SOURCE);
     GLuint imageFragmentShader =
         compileShader(GL_FRAGMENT_SHADER, dynamicColoringEnabled
@@ -784,7 +806,6 @@ void BootAnimation::initShaders() {
 bool BootAnimation::threadLoop() {
     ATRACE_CALL();
     bool result;
-    initShaders();
 
     // Yasvara LiveBoot (`1:dmesg:logcat:color:minLevel:fontScale`):
     // Read `/metadata/yasvara_boot/liveboot` FIRST because `/metadata` is mounted during
@@ -808,7 +829,11 @@ bool BootAnimation::threadLoop() {
             liveBootProp = android::base::GetProperty("persist.yasvara.liveboot", "0");
         }
     }
-    if (!liveBootProp.empty() && liveBootProp[0] == '1') {
+    const bool useLiveBoot = !liveBootProp.empty() && liveBootProp[0] == '1';
+    // LiveBoot renders true RGBA8888 colors; never bind the 4-channel dynamic_colors mask shader!
+    initShaders(/*disableDynamicColoring=*/useLiveBoot);
+
+    if (useLiveBoot) {
         result = liveBoot(mDisplays.front(), liveBootProp);
     } else if (mZipFileName.empty()) {
         ALOGD("No animation file");

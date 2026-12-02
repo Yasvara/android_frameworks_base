@@ -102,9 +102,10 @@ constructor(
         clipToPadding = false
         addBgImageView()
         addIconImageView()
+        val overlayPx = (240f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
         addView(
             yasUdfpsOverlay,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER),
+            LayoutParams(overlayPx, overlayPx, Gravity.CENTER),
         )
         addTouchHandlingView()
         repeatWhenAttached {

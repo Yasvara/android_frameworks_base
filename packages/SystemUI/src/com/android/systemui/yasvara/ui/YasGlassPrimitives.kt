@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -216,7 +215,7 @@ private fun YasHeroCard(
             animationSpec = if (pressed) tokens.pressDownSpring else tokens.pressSpring,
             label = "YasHeroScale",
         )
-    val corner = if (heroBadgeStyle) tokens.heroCardHeight / 2 else tokens.cardCornerRadius
+    val corner = tokens.cardCornerRadius.coerceAtMost(tokens.heroCardHeight / 2)
     val shape = RoundedCornerShape(corner)
     val semantic = tokens.semanticAccentFor(tile.spec.spec)
 
@@ -450,7 +449,8 @@ fun YasSkinTileCell(
         iconStateScale.snapTo(0.84f)
         iconStateScale.animateTo(1f, tokens.pressSpring)
     }
-    val corner = tokens.tileCornerRadius.coerceAtMost(cellSize / 2)
+    val tileHeight = cellSize * tokens.tileHeightRatio
+    val corner = tokens.tileCornerRadius.coerceAtMost(minOf(cellSize, tileHeight) / 2)
     val shape = RoundedCornerShape(corner)
     var tileBounds by remember { mutableStateOf<Rect?>(null) }
 
@@ -463,8 +463,7 @@ fun YasSkinTileCell(
             color = Color.Transparent,
             shape = shape,
             modifier =
-                Modifier.size(cellSize)
-                    .aspectRatio(1f)
+                Modifier.size(width = cellSize, height = tileHeight)
                     .then(
                         if (onLongPressOverride != null) {
                             Modifier.onGloballyPositioned { tileBounds = it.boundsInRoot() }
@@ -853,7 +852,8 @@ private fun EditTileSectionGrid(
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val totalGutter = tokens.horizontalGutter * (columns - 1)
         val cellSize = ((maxWidth - totalGutter) / columns).coerceIn(48.dp, tokens.tileSize)
-        val corner = tokens.tileCornerRadius.coerceAtMost(cellSize / 2)
+        val tileHeight = cellSize * tokens.tileHeightRatio
+        val corner = tokens.tileCornerRadius.coerceAtMost(minOf(cellSize, tileHeight) / 2)
         val shape = RoundedCornerShape(corner)
 
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -894,7 +894,7 @@ private fun EditTileSectionGrid(
                         ) {
                             Box(
                                 modifier =
-                                    Modifier.size(cellSize).graphicsLayer {
+                                    Modifier.size(width = cellSize, height = tileHeight).graphicsLayer {
                                         scaleX = liftScale
                                         scaleY = liftScale
                                         rotationZ = selRot

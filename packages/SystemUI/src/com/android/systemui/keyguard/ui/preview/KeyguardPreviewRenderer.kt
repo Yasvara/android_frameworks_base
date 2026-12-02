@@ -24,8 +24,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Resources
 import android.content.theming.ThemeStyle
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.PorterDuff
 import android.graphics.Rect
+import android.graphics.RectF
 import android.hardware.display.DisplayManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Message
@@ -35,6 +41,7 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Display.DEFAULT_DISPLAY
 import android.view.DisplayInfo
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.SurfaceControlViewHost
 import android.view.View
@@ -42,6 +49,9 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.window.InputTransferToken
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
@@ -51,6 +61,7 @@ import androidx.constraintlayout.widget.ConstraintSet.TOP
 import androidx.lifecycle.lifecycleScope
 import com.android.app.tracing.coroutines.runBlockingTraced as runBlocking
 import com.android.keyguard.ClockEventController
+import com.android.keyguard.KeyguardSliceView
 import com.android.systemui.Flags
 import com.android.systemui.animation.view.LaunchableImageView
 import com.android.systemui.biometrics.domain.interactor.UdfpsOverlayInteractor
@@ -87,6 +98,8 @@ import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewC
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.MESSAGE_ID_LAYOUT
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_YAS_BOUNDS
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.MESSAGE_ID_YAS_BOUNDS
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_AOD_NOTIFS
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_CHARGING
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_CLOCK
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_DATE
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_END_SHORTCUT
@@ -109,12 +122,14 @@ import com.android.systemui.wallpapers.domain.interactor.WallpaperFocalAreaInter
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
+import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONException
@@ -163,8 +178,27 @@ constructor(
 ) {
     /** A clock placement the host is trying out, or null for the saved one. */
     private val draftClockPlacement = MutableStateFlow<ClockPlacement?>(null)
-    /** A live 8-point stretch & X/Y clock transform drafted by the host, or null for saved. */
+    /** A live per-element & layer transform drafted by the host, or null for saved. */
     private val draftClockTransform = MutableStateFlow<ClockTransform?>(null)
+    /** Live AOD preview draft controls (0 awake .. 1 full AOD). */
+    private val draftDozeAmount = MutableStateFlow(0f)
+    private val draftAodMode = MutableStateFlow<String?>(null)
+    private val draftAodClockFace = MutableStateFlow<String?>(null)
+    private val draftAodDateStyle = MutableStateFlow<String?>(null)
+    private val draftAodWallpaperPath = MutableStateFlow<String?>(null)
+
+    private var previewStatusBarView: View? = null
+    private var previewDepthSubjectView: DepthSubjectView? = null
+    private var previewUdfpsContainer: View? = null
+    private var previewUdfpsOverlay: com.android.systemui.yasvara.effects.YasUdfpsOverlayView? = null
+    private var previewUdfpsLottie: ImageView? = null
+    private var previewAodNotifIcons: LinearLayout? = null
+    private var aodBackdropContainer: FrameLayout? = null
+    private var aodBackdropImage: ImageView? = null
+    private var aodBackdropScrim: View? = null
+    private var loadedAodWallpaperPath: String? = null
+    private var loadedAodWallpaperBitmap: Bitmap? = null
+    private var boundsTrigger: (() -> Unit)? = null
 
     private lateinit var host: SurfaceControlViewHost
 
@@ -224,7 +258,11 @@ constructor(
     fun render() {
         mainHandler.post {
             val previewContext = previewViewModel.previewContext
-            val rootView = ConstraintLayout(previewContext)
+            val rootView =
+                ConstraintLayout(previewContext).apply {
+                    clipChildren = false
+                    clipToPadding = false
+                }
 
             setupKeyguardRootView(previewContext, rootView)
             if (isFullLockScreen) {
@@ -304,9 +342,44 @@ constructor(
         draftClockPlacement.value = placement
     }
 
-    /** Previews the clock with live 8-point stretch & X/Y [transform], or saved when null. */
+    /** Previews the clock with live per-element & layer [transform], or saved when null. */
     fun onClockTransformDraft(transform: ClockTransform?) {
         draftClockTransform.value = transform
+        boundsTrigger?.invoke()
+    }
+
+    /** Previews continuous AOD doze progress (0 awake .. 1 full AOD). */
+    fun onDozeAmountDraft(doze: Float) {
+        draftDozeAmount.value = doze.coerceIn(0f, 1f)
+    }
+
+    /** Previews AOD display mode ("partial", "depth_oled", "fullscreen", "custom"). */
+    fun onAodModeDraft(mode: String?) {
+        draftAodMode.value = mode
+    }
+
+    /** Previews an optional secondary AOD clock face ID ("same" or blank uses lock clock). */
+    fun onAodClockFaceDraft(clockFace: String?) {
+        draftAodClockFace.value = clockFace
+    }
+
+    /** Previews an optional AOD date style ("same", "stock", "full", "pill", "stacked", "slash", "mono", "hidden"). */
+    fun onAodDateStyleDraft(dateStyle: String?) {
+        draftAodDateStyle.value = dateStyle
+    }
+
+    /** Previews a custom AOD wallpaper image file/URI path for "custom" AOD mode. */
+    fun onAodWallpaperPathDraft(path: String?) {
+        draftAodWallpaperPath.value = path
+    }
+
+    /** Clears all live AOD preview drafts back to awake/saved defaults. */
+    fun onClearAodDrafts() {
+        draftDozeAmount.value = 0f
+        draftAodMode.value = null
+        draftAodClockFace.value = null
+        draftAodDateStyle.value = null
+        draftAodWallpaperPath.value = null
     }
 
     /** Restyles the clock shown, for a draft that changes only its axes. */
@@ -408,7 +481,9 @@ constructor(
             ),
         )
 
+        setUpAodBackdrop(previewContext, keyguardRootView)
         setUpUdfps(previewContext, keyguardRootView)
+        setUpChargingIndicator(previewContext, keyguardRootView)
         setUpDepthSubject(previewContext, keyguardRootView)
 
         setupShortcuts(keyguardRootView)
@@ -433,12 +508,373 @@ constructor(
                 combine(lockLayout.clockPlacement, draftClockPlacement) { saved, draft ->
                     (draft ?: saved).largeClockBias()
                 },
-                combine(lockLayout.clockTransform, draftClockTransform) { saved, draft ->
-                    draft ?: saved
+                combine(lockLayout.clockTransform, draftClockTransform, draftDozeAmount) {
+                    saved,
+                    draft,
+                    doze ->
+                    (draft ?: saved).interpolatedForDoze(doze)
                 },
+                draftAodDateStyle,
+                onTransformApplied = { boundsTrigger?.invoke() },
             )
         }
+        setUpAodNotificationIcons(previewContext, keyguardRootView)
+        bindAodPreviewState(previewContext, keyguardRootView)
     }
+
+    /**
+     * Live monochrome AOD notification app icon row matching real AOD's
+     * [R.id.aod_notification_icon_container], driven by doze progress, AOD showNotifications
+     * toggle, AOD accent color, and notification layer transforms.
+     */
+    private fun setUpAodNotificationIcons(previewContext: Context, parentView: ConstraintLayout) {
+        val density = previewContext.resources.displayMetrics.density
+        val iconPx = (20f * density).toInt().coerceAtLeast(1)
+        val gapPx = (14f * density).toInt().coerceAtLeast(1)
+        val padPx = (4f * density).toInt().coerceAtLeast(1)
+        val rowId = R.id.aod_notification_icon_container
+        val row =
+            LinearLayout(previewContext).apply {
+                id = rowId
+                tag = "yas_notifications"
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(padPx, padPx, padPx, padPx)
+                visibility = View.GONE
+                alpha = 0f
+                isClickable = false
+                isFocusable = false
+            }
+        val sampleDrawables =
+            intArrayOf(
+                R.drawable.ic_message,
+                R.drawable.ic_notification_bell,
+                R.drawable.ic_alarm,
+            )
+        sampleDrawables.forEachIndexed { idx, resId ->
+            val iv =
+                ImageView(previewContext).apply {
+                    setImageResource(resId)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+                }
+            val lp =
+                LinearLayout.LayoutParams(iconPx, iconPx).apply {
+                    if (idx < sampleDrawables.lastIndex) {
+                        marginEnd = gapPx
+                    }
+                }
+            row.addView(iv, lp)
+        }
+        previewAodNotifIcons = row
+        parentView.addView(row)
+
+        val topMargin = (12f * density).toInt()
+        val sliceAnchor = parentView.findViewById<View>(R.id.keyguard_slice_view)
+        val dateAnchor = smallDateView?.takeIf { it.parent === parentView }
+
+        ConstraintSet().apply {
+            clone(parentView)
+            constrainWidth(rowId, ConstraintSet.WRAP_CONTENT)
+            constrainHeight(rowId, ConstraintSet.WRAP_CONTENT)
+            connect(rowId, START, PARENT_ID, START)
+            connect(rowId, ConstraintSet.END, PARENT_ID, ConstraintSet.END)
+            when {
+                sliceAnchor != null ->
+                    connect(rowId, TOP, R.id.keyguard_slice_view, ConstraintSet.BOTTOM, topMargin)
+                dateAnchor != null ->
+                    connect(rowId, TOP, dateAnchor.id, ConstraintSet.BOTTOM, topMargin)
+                else ->
+                    connect(rowId, TOP, PARENT_ID, TOP, (230f * density).toInt())
+            }
+            applyTo(parentView)
+        }
+    }
+
+    /**
+     * Adds an AOD backdrop layer behind all lock screen elements (always painted furthest back by
+     * [KeyguardRootView]) supporting `"partial"`, `"depth_oled"`, `"fullscreen"`, and `"custom"`.
+     */
+    private fun setUpAodBackdrop(previewContext: Context, parentView: KeyguardRootView) {
+        val img =
+            ImageView(previewContext).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                visibility = View.GONE
+            }
+        val scrim =
+            View(previewContext).apply {
+                setBackgroundColor(Color.BLACK)
+            }
+        val backdropId = View.generateViewId()
+        val container =
+            FrameLayout(previewContext).apply {
+                id = backdropId
+                tag = "yas_aod_backdrop"
+                visibility = View.GONE
+                alpha = 0f
+                isClickable = false
+                isFocusable = false
+                addView(
+                    img,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+                addView(
+                    scrim,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            }
+        aodBackdropImage = img
+        aodBackdropScrim = scrim
+        aodBackdropContainer = container
+        parentView.addView(
+            container,
+            0,
+            ConstraintLayout.LayoutParams(
+                ConstraintLayout.LayoutParams.MATCH_PARENT,
+                ConstraintLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        ConstraintSet().apply {
+            clone(parentView)
+            constrainWidth(backdropId, ConstraintSet.MATCH_CONSTRAINT)
+            constrainHeight(backdropId, ConstraintSet.MATCH_CONSTRAINT)
+            connect(backdropId, ConstraintSet.START, PARENT_ID, ConstraintSet.START)
+            connect(backdropId, ConstraintSet.END, PARENT_ID, ConstraintSet.END)
+            connect(backdropId, ConstraintSet.TOP, PARENT_ID, ConstraintSet.TOP)
+            connect(backdropId, ConstraintSet.BOTTOM, PARENT_ID, ConstraintSet.BOTTOM)
+            applyTo(parentView)
+        }
+    }
+
+    private fun bindAodPreviewState(previewContext: Context, keyguardRootView: KeyguardRootView) {
+        val aodDraftFlow =
+            combine(
+                draftDozeAmount,
+                draftAodMode,
+                draftAodClockFace,
+                draftAodDateStyle,
+                draftAodWallpaperPath,
+                ::AodDraftState,
+            )
+        disposables +=
+            keyguardRootView.repeatWhenAttached {
+                lifecycleScope.launch {
+                    combine(
+                            aodDraftFlow,
+                            com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.aod,
+                            combine(lockLayout.clockTransform, draftClockTransform) { s, d -> d ?: s },
+                        ) { draft, savedAod, transform ->
+                            Triple(draft, savedAod, transform)
+                        }
+                        .collect { (draft, savedAod, transform) ->
+                            val doze = draft.doze.coerceIn(0f, 1f)
+                            val mode =
+                                draft.mode?.takeIf { it.isNotBlank() }
+                                    ?: savedAod.effectiveWallpaperMode
+                            val effectiveAodClockFace =
+                                draft.clockFace?.takeIf { it.isNotBlank() } ?: savedAod.clockFace
+                            val effectiveAodDateStyle =
+                                draft.dateStyle?.takeIf { it.isNotBlank() }
+                                    ?: savedAod.dateStyle.takeIf { it.isNotBlank() && it != "same" }
+                                    ?: transform.aodDateStyle
+
+                            // 1. AOD backdrop overlay (solid OLED black, 76% scrim, or custom wallpaper)
+                            updateAodBackdrop(previewContext, doze, mode, draft.wallpaperPath ?: savedAod.wallpaperPath)
+
+                            // 2. Depth subject visibility in depth_oled and fullscreen AOD modes
+                            previewDepthSubjectView?.aodModeOverride = mode
+                            previewDepthSubjectView?.dozeAmount = doze
+
+                            // 3. Drive active clock doze + secondary AOD clock face & morph live!
+                            clockController.setPreviewDozeAmount(doze)
+                            applyAodClockFaceOverride(
+                                clock = clockController.clock,
+                                clockFace = effectiveAodClockFace,
+                                morph = savedAod.clockMorph,
+                            )
+
+                            // 4. Drive KeyguardSliceView doze, AOD date style morph & custom colors
+                            keyguardRootView
+                                .findViewById<KeyguardSliceView>(R.id.keyguard_slice_view)
+                                ?.let { sliceView ->
+                                    sliceView.setYasDateColor(transform.dateColor)
+                                    sliceView.setYasAodColor(savedAod.accentColor)
+                                    sliceView.setYasAodDateStyle(effectiveAodDateStyle)
+                                    sliceView.setDarkAmount(doze)
+                                }
+
+                            // 5. UDFPS AOD state & custom color override
+                            previewUdfpsOverlay?.customColorOverride = transform.udfpsColor
+                            previewUdfpsOverlay?.setFingerprintState(
+                                isFingerprint = true,
+                                isAod = doze >= 0.5f,
+                            )
+                            previewUdfpsContainer?.background?.mutate()?.alpha =
+                                ((1f - doze) * 255f).roundToInt().coerceIn(0, 255)
+                            previewUdfpsLottie?.let { fp ->
+                                when {
+                                    transform.udfpsColor != 0 -> fp.setColorFilter(transform.udfpsColor)
+                                    doze >= 0.5f -> fp.setColorFilter(Color.WHITE)
+                                    else -> fp.clearColorFilter()
+                                }
+                            }
+
+                            // 6. Status bar (also respects "status_bar" hide toggle!) & shortcuts
+                            val awakeAlpha = (1f - doze).coerceIn(0f, 1f)
+                            val hideSb = "status_bar" in transform.hiddenLayers
+                            previewStatusBarView?.alpha = if (hideSb) 0f else awakeAlpha
+                            previewStatusBarView?.visibility = if (hideSb) View.INVISIBLE else View.VISIBLE
+                            keyguardRootView.findViewById<View>(R.id.start_button)?.alpha = awakeAlpha
+                            keyguardRootView.findViewById<View>(R.id.end_button)?.alpha = awakeAlpha
+
+                            // 6b. Live monochrome AOD notification app icon row
+                            previewAodNotifIcons?.let { row ->
+                                val allowAodNotifs =
+                                    savedAod.showNotifications &&
+                                        "notifications" !in transform.hiddenLayers
+                                val iconFade = ((doze - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                                val targetAlpha = if (allowAodNotifs) iconFade else 0f
+                                row.alpha = targetAlpha
+                                row.visibility = if (targetAlpha > 0.01f) View.VISIBLE else View.GONE
+                                val iconTint =
+                                    if (savedAod.accentColor != 0) savedAod.accentColor else Color.WHITE
+                                for (i in 0 until row.childCount) {
+                                    (row.getChildAt(i) as? ImageView)?.setColorFilter(
+                                        iconTint,
+                                        PorterDuff.Mode.SRC_IN,
+                                    )
+                                }
+                                LockLayout.applyAodNotifTransform(row, transform)
+                            }
+
+                            // 7. Sync multi-photo stickers with live AOD doze cross-fade
+                            LockLayout.syncStickers(
+                                root = keyguardRootView,
+                                transform = transform,
+                                dozeAmount = doze,
+                                onBoundsReady = { boundsTrigger?.invoke() },
+                            )
+                            boundsTrigger?.invoke()
+                        }
+                }
+            }
+    }
+
+    private fun applyAodClockFaceOverride(
+        clock: ClockController?,
+        clockFace: String?,
+        morph: String? = null,
+    ) {
+        if (clock == null) return
+        (clock.largeClock.layout.views + clock.smallClock.layout.views).forEach { v ->
+            if (v is org.yasvara.clocks.ClockFaceView) {
+                v.aodClockFaceOverride = clockFace
+                if (!morph.isNullOrBlank()) v.aodMorphOverride = morph
+                v.invalidate()
+            }
+        }
+    }
+
+    private fun updateAodBackdrop(
+        previewContext: Context,
+        doze: Float,
+        mode: String,
+        wallpaperPath: String?,
+    ) {
+        val container = aodBackdropContainer ?: return
+        val image = aodBackdropImage ?: return
+        val scrim = aodBackdropScrim ?: return
+        if (doze <= 0.001f) {
+            container.visibility = View.GONE
+            container.alpha = 0f
+            return
+        }
+        container.visibility = View.VISIBLE
+        container.alpha = doze
+        when (mode) {
+            "fullscreen" -> {
+                image.visibility = View.GONE
+                scrim.setBackgroundColor(Color.argb(194, 0, 0, 0))
+            }
+            "custom" -> {
+                if (wallpaperPath.isNullOrBlank()) {
+                    image.visibility = View.GONE
+                    scrim.setBackgroundColor(Color.BLACK)
+                } else if (wallpaperPath == loadedAodWallpaperPath) {
+                    val bmp = loadedAodWallpaperBitmap
+                    if (bmp != null && !bmp.isRecycled) {
+                        image.setImageBitmap(bmp)
+                        image.visibility = View.VISIBLE
+                        scrim.setBackgroundColor(Color.argb(140, 0, 0, 0))
+                    } else {
+                        image.visibility = View.GONE
+                        scrim.setBackgroundColor(Color.BLACK)
+                    }
+                } else {
+                    loadedAodWallpaperPath = wallpaperPath
+                    scrim.setBackgroundColor(Color.BLACK)
+                    applicationScope.launch(backgroundDispatcher) {
+                        val decoded = decodeAodWallpaperSampled(previewContext, wallpaperPath)
+                        withContext(mainDispatcher) {
+                            if (isDestroyed || loadedAodWallpaperPath != wallpaperPath) return@withContext
+                            loadedAodWallpaperBitmap = decoded
+                            if (decoded != null) {
+                                image.setImageBitmap(decoded)
+                                image.visibility = View.VISIBLE
+                                scrim.setBackgroundColor(Color.argb(140, 0, 0, 0))
+                            } else {
+                                image.visibility = View.GONE
+                                scrim.setBackgroundColor(Color.BLACK)
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {
+                // "partial" and "depth_oled": pure OLED black backdrop behind subject & clock
+                image.visibility = View.GONE
+                scrim.setBackgroundColor(Color.BLACK)
+            }
+        }
+    }
+
+    private fun decodeAodWallpaperSampled(previewContext: Context, path: String): Bitmap? =
+        runCatching {
+            val reqW = previewViewModel.targetWidth.coerceAtLeast(540)
+            val reqH = previewViewModel.targetHeight.coerceAtLeast(960)
+            val isUri = path.startsWith("content://") || path.startsWith("file://")
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            if (isUri) {
+                previewContext.contentResolver.openInputStream(Uri.parse(path))?.use {
+                    BitmapFactory.decodeStream(it, null, boundsOpts)
+                }
+            } else {
+                val f = File(path)
+                if (!f.exists() || !f.canRead()) return@runCatching null
+                BitmapFactory.decodeFile(f.absolutePath, boundsOpts)
+            }
+            var sample = 1
+            while (
+                boundsOpts.outWidth / (sample * 2) >= reqW &&
+                    boundsOpts.outHeight / (sample * 2) >= reqH
+            ) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            if (isUri) {
+                previewContext.contentResolver.openInputStream(Uri.parse(path))?.use {
+                    BitmapFactory.decodeStream(it, null, decodeOpts)
+                }
+            } else {
+                BitmapFactory.decodeFile(path, decodeOpts)
+            }
+        }.getOrNull()
 
     /** Adds the depth wallpaper's subject, drawn as on the lock screen but without motion. */
     private fun setUpDepthSubject(previewContext: Context, parentView: ConstraintLayout) {
@@ -447,7 +883,10 @@ constructor(
             live = false
             subject = depth.subject.value
             config = depth.config.value
+            dozeAmount = draftDozeAmount.value
+            aodModeOverride = draftAodMode.value
         }
+        previewDepthSubjectView = view
         parentView.addView(
             view,
             FrameLayout.LayoutParams(
@@ -476,12 +915,19 @@ constructor(
                 }
             }
         )
+        val beforeCount = rootView.childCount
         disposables += statusBarPreviewBinder.bind(previewContext, rootView)
+        if (rootView.childCount > beforeCount) {
+            previewStatusBarView =
+                rootView.getChildAt(rootView.childCount - 1).also { sb ->
+                    sb.alpha = (1f - draftDozeAmount.value).coerceIn(0f, 1f)
+                }
+        }
     }
 
     /**
-     * Tells the host where notifications start, so content it draws over the preview lines up
-     * with the real lock screen: below the date line, as the notification stack is placed.
+     * Tells the host where lock screen elements & notifications sit, using tight matrix-mapped
+     * bounds (incorporating scale, rotation, pivot, and translation) in [rootView] coordinates.
      */
     private fun reportLayout(rootView: ViewGroup) {
         val host =
@@ -494,68 +940,195 @@ constructor(
         val reportedClock = Rect()
         val reportedDate = Rect()
         val reportedUdfps = Rect()
+        val reportedCharge = Rect()
         val reportedStart = Rect()
         val reportedEnd = Rect()
-        fun viewRectInRoot(v: View?): Rect {
-            if (v == null || !v.isShown || v.width <= 0 || v.height <= 0 || v.parent == null) return Rect()
-            val r = Rect()
-            v.getDrawingRect(r)
-            rootView.offsetDescendantRectToMyCoords(v, r)
-            if (v.translationX != 0f || v.translationY != 0f) {
-                r.offset(v.translationX.toInt(), v.translationY.toInt())
-            }
-            return r
-        }
-        val listener =
-            ViewTreeObserver.OnGlobalLayoutListener {
-                val clock = visibleClockBounds(rootView)
-                val dateView =
-                    rootView.findViewById<View>(R.id.keyguard_slice_view)
-                        ?: smallDateView
-                val dateRect = viewRectInRoot(dateView)
-                val udfpsRect =
-                    viewRectInRoot(rootView.findViewById(KeyguardPreviewClockViewBinder.lockViewId))
-                        .takeIf { !it.isEmpty }
-                        ?: Rect(udfpsOverlayInteractor.udfpsOverlayParams.value.sensorBounds)
-                val startRect = viewRectInRoot(rootView.findViewById(R.id.start_button))
-                val endRect = viewRectInRoot(rootView.findViewById(R.id.end_button))
+        val reportedAodNotif = Rect()
 
-                if (
-                    clock != reportedClock ||
-                        dateRect != reportedDate ||
-                        udfpsRect != reportedUdfps ||
-                        startRect != reportedStart ||
-                        endRect != reportedEnd
-                ) {
-                    reportedClock.set(clock)
-                    reportedDate.set(dateRect)
-                    reportedUdfps.set(udfpsRect)
-                    reportedStart.set(startRect)
-                    reportedEnd.set(endRect)
-                    val elements =
-                        Bundle().apply {
-                            putParcelable(YAS_ELEMENT_CLOCK, Rect(clock))
-                            if (!dateRect.isEmpty) putParcelable(YAS_ELEMENT_DATE, Rect(dateRect))
-                            if (!udfpsRect.isEmpty) putParcelable(YAS_ELEMENT_UDFPS, Rect(udfpsRect))
-                            if (!startRect.isEmpty) putParcelable(YAS_ELEMENT_START_SHORTCUT, Rect(startRect))
-                            if (!endRect.isEmpty) putParcelable(YAS_ELEMENT_END_SHORTCUT, Rect(endRect))
-                        }
-                    send(host, MESSAGE_ID_YAS_BOUNDS, Bundle().apply {
-                        putBundle(KEY_YAS_BOUNDS, elements)
-                    })
-                }
-                val date = dateView ?: return@OnGlobalLayoutListener
-                date.getDrawingRect(bounds)
-                rootView.offsetDescendantRectToMyCoords(date, bounds)
-                val top = bounds.bottom + margin
-                if (top == reportedTop) return@OnGlobalLayoutListener
-                reportedTop = top
-                send(host, MESSAGE_ID_LAYOUT, Bundle().apply { putInt(KEY_NOTIFICATION_TOP, top) })
+        fun viewRectInRoot(v: View?): Rect {
+            if (v == null || !v.isShown || v.width <= 0 || v.height <= 0 || v.parent == null) {
+                return Rect()
             }
+            return mappedRectInRoot(v, RectF(0f, 0f, v.width.toFloat(), v.height.toFloat()), rootView)
+        }
+
+        fun tightDateRectInRoot(): Rect {
+            val sliceView = rootView.findViewById<KeyguardSliceView>(R.id.keyguard_slice_view)
+            if (sliceView != null && sliceView.isShown && sliceView.width > 0 && sliceView.height > 0) {
+                val content = sliceView.computeVisibleContentBoundsLocal()
+                if (!content.isEmpty) {
+                    return mappedRectInRoot(sliceView, content, rootView)
+                }
+            }
+            return viewRectInRoot(smallDateView)
+        }
+
+        fun tightChargeRectInRoot(): Rect {
+            val area = rootView.findViewById<View>(R.id.keyguard_indication_area) ?: return Rect()
+            if (!area.isShown || area.width <= 0 || area.height <= 0) return Rect()
+            val textView: TextView? =
+                if (area is TextView) area
+                else if (area is ViewGroup) {
+                    (0 until area.childCount)
+                        .map { area.getChildAt(it) }
+                        .filterIsInstance<TextView>()
+                        .firstOrNull { it.isShown && !it.text.isNullOrBlank() && it.width > 0 }
+                } else null
+            if (textView != null && textView.height > 0) {
+                val layout = textView.layout
+                val textW =
+                    if (layout != null && layout.lineCount > 0) {
+                        var maxW = 0f
+                        for (i in 0 until layout.lineCount) {
+                            val lw = layout.getLineWidth(i)
+                            if (lw > maxW) maxW = lw
+                        }
+                        maxW
+                    } else {
+                        textView.paint.measureText(textView.text?.toString().orEmpty())
+                    }
+                val contentW =
+                    (textW + textView.compoundPaddingLeft + textView.compoundPaddingRight)
+                        .coerceIn(1f, textView.width.toFloat())
+                val horizGravity =
+                    Gravity.getAbsoluteGravity(textView.gravity, textView.layoutDirection) and
+                        Gravity.HORIZONTAL_GRAVITY_MASK
+                val left =
+                    when (horizGravity) {
+                        Gravity.CENTER_HORIZONTAL -> ((textView.width - contentW) * 0.5f).coerceAtLeast(0f)
+                        Gravity.RIGHT -> (textView.width - contentW).coerceAtLeast(0f)
+                        else -> 0f
+                    }
+                return mappedRectInRoot(
+                    textView,
+                    RectF(left, 0f, left + contentW, textView.height.toFloat()),
+                    rootView,
+                )
+            }
+            return viewRectInRoot(area)
+        }
+
+        var reportedStickers: Map<String, Rect> = emptyMap()
+
+        fun emitBoundsIfChanged() {
+            if (isDestroyed) return
+            val clock = visibleClockBounds(rootView)
+            val dateView =
+                rootView.findViewById<View>(R.id.keyguard_slice_view)
+                    ?: smallDateView
+            val dateRect = tightDateRectInRoot()
+            val udfpsRect =
+                viewRectInRoot(rootView.findViewById(KeyguardPreviewClockViewBinder.lockViewId))
+                    .takeIf { !it.isEmpty }
+                    ?: Rect(udfpsOverlayInteractor.udfpsOverlayParams.value.sensorBounds)
+            val chargeRect = tightChargeRectInRoot()
+            val startRect = viewRectInRoot(rootView.findViewById(R.id.start_button))
+            val endRect = viewRectInRoot(rootView.findViewById(R.id.end_button))
+            val aodNotifRect =
+                viewRectInRoot(rootView.findViewById(R.id.aod_notification_icon_container))
+            val stickerRects = buildMap<String, Rect> {
+                for (i in 0 until rootView.childCount) {
+                    val child = rootView.getChildAt(i)
+                    val tag = child.tag as? String ?: continue
+                    if (!tag.startsWith("yas_sticker:")) continue
+                    val rect = viewRectInRoot(child)
+                    if (!rect.isEmpty) {
+                        put(tag.removePrefix("yas_"), rect)
+                    }
+                }
+            }
+
+            if (
+                clock != reportedClock ||
+                    dateRect != reportedDate ||
+                    udfpsRect != reportedUdfps ||
+                    chargeRect != reportedCharge ||
+                    startRect != reportedStart ||
+                    endRect != reportedEnd ||
+                    aodNotifRect != reportedAodNotif ||
+                    stickerRects != reportedStickers
+            ) {
+                reportedClock.set(clock)
+                reportedDate.set(dateRect)
+                reportedUdfps.set(udfpsRect)
+                reportedCharge.set(chargeRect)
+                reportedStart.set(startRect)
+                reportedEnd.set(endRect)
+                reportedAodNotif.set(aodNotifRect)
+                reportedStickers = stickerRects
+                val elements =
+                    Bundle().apply {
+                        putParcelable(YAS_ELEMENT_CLOCK, Rect(clock))
+                        if (!dateRect.isEmpty) putParcelable(YAS_ELEMENT_DATE, Rect(dateRect))
+                        if (!udfpsRect.isEmpty) putParcelable(YAS_ELEMENT_UDFPS, Rect(udfpsRect))
+                        if (!chargeRect.isEmpty) putParcelable(YAS_ELEMENT_CHARGING, Rect(chargeRect))
+                        if (!startRect.isEmpty) putParcelable(YAS_ELEMENT_START_SHORTCUT, Rect(startRect))
+                        if (!endRect.isEmpty) putParcelable(YAS_ELEMENT_END_SHORTCUT, Rect(endRect))
+                        if (!aodNotifRect.isEmpty) {
+                            putParcelable(YAS_ELEMENT_AOD_NOTIFS, Rect(aodNotifRect))
+                        }
+                        for ((layerId, rect) in stickerRects) {
+                            putParcelable(layerId, Rect(rect))
+                        }
+                    }
+                send(host, MESSAGE_ID_YAS_BOUNDS, Bundle().apply {
+                    putBundle(KEY_YAS_BOUNDS, elements)
+                })
+            }
+            val date = dateView ?: return
+            date.getDrawingRect(bounds)
+            rootView.offsetDescendantRectToMyCoords(date, bounds)
+            val top = bounds.bottom + margin
+            if (top == reportedTop) return
+            reportedTop = top
+            send(host, MESSAGE_ID_LAYOUT, Bundle().apply { putInt(KEY_NOTIFICATION_TOP, top) })
+        }
+
+        boundsTrigger = {
+            if (!isDestroyed) {
+                rootView.post { emitBoundsIfChanged() }
+            }
+        }
+        val listener = ViewTreeObserver.OnGlobalLayoutListener { emitBoundsIfChanged() }
         rootView.viewTreeObserver.addOnGlobalLayoutListener(listener)
         disposables += DisposableHandle {
+            boundsTrigger = null
             rootView.viewTreeObserver.removeOnGlobalLayoutListener(listener)
         }
+    }
+
+    /**
+     * Maps [localRect] from [v]'s local coordinates into [rootView] as an UNROTATED scaled rect
+     * centered at the view's true visual screen center. This prevents inflating into a large
+     * axis-aligned bounding box (AABB) when [v] is rotated, so Laras's rotated selection frame
+     * aligns pixel-exact with the element at any angle (`-180°..+180°`).
+     */
+    private fun mappedRectInRoot(v: View, localRect: RectF, rootView: ViewGroup): Rect {
+        if (!v.isShown || v.width <= 0 || v.height <= 0 || v.parent == null) return Rect()
+        val pt = floatArrayOf(localRect.centerX(), localRect.centerY())
+        var totalScaleX = 1f
+        var totalScaleY = 1f
+        var cur: View? = v
+        while (cur != null && cur !== rootView) {
+            cur.matrix.mapPoints(pt)
+            totalScaleX *= kotlin.math.abs(cur.scaleX)
+            totalScaleY *= kotlin.math.abs(cur.scaleY)
+            val parentView = cur.parent as? View
+            val scrollX = parentView?.scrollX ?: 0
+            val scrollY = parentView?.scrollY ?: 0
+            pt[0] += (cur.left - scrollX).toFloat()
+            pt[1] += (cur.top - scrollY).toFloat()
+            cur = parentView
+        }
+        if (cur !== rootView) return Rect()
+        val halfW = localRect.width() * totalScaleX * 0.5f
+        val halfH = localRect.height() * totalScaleY * 0.5f
+        return Rect(
+            (pt[0] - halfW).roundToInt(),
+            (pt[1] - halfH).roundToInt(),
+            (pt[0] + halfW).roundToInt(),
+            (pt[1] + halfH).roundToInt(),
+        )
     }
 
     private fun send(host: Messenger, what: Int, data: Bundle) {
@@ -566,30 +1139,85 @@ constructor(
         }
     }
 
-    /** The area the shown clock face covers in [rootView], empty while no face is shown. */
+    private fun isEffectivelyVisible(v: View, rootView: ViewGroup): Boolean {
+        var cur: View? = v
+        while (cur != null && cur !== rootView) {
+            if (cur.visibility != View.VISIBLE || cur.alpha <= 0.05f) return false
+            cur = cur.parent as? View
+        }
+        return cur === rootView
+    }
+
+    private fun tightClockLocalBounds(v: View, out: RectF): Boolean {
+        if (v is org.yasvara.clocks.ClockFaceView && v.visualBoundsLocal(out)) return true
+        if (
+            v is com.android.systemui.customization.clocks.view.DigitalClockTextView &&
+                v.visualBoundsLocal(out)
+        ) {
+            return true
+        }
+        if (v is ViewGroup && v.childCount > 0) {
+            val childLocal = RectF()
+            var hasAny = false
+            out.setEmpty()
+            for (i in 0 until v.childCount) {
+                val c = v.getChildAt(i)
+                if (c.visibility != View.VISIBLE || c.alpha <= 0.05f || c.width <= 0 || c.height <= 0) {
+                    continue
+                }
+                if (!tightClockLocalBounds(c, childLocal)) {
+                    childLocal.set(0f, 0f, c.width.toFloat(), c.height.toFloat())
+                }
+                childLocal.offset(c.left + c.translationX, c.top + c.translationY)
+                if (!hasAny) {
+                    out.set(childLocal)
+                    hasAny = true
+                } else {
+                    out.union(childLocal)
+                }
+            }
+            if (hasAny && !out.isEmpty) return true
+        }
+        if (v.width > 0 && v.height > 0) {
+            out.set(0f, 0f, v.width.toFloat(), v.height.toFloat())
+            return true
+        }
+        return false
+    }
+
+    /** The matrix-mapped tight area the shown clock face covers in [rootView], empty while hidden. */
     private fun visibleClockBounds(rootView: ViewGroup): Rect {
         val clock = clockController.clock ?: return Rect()
-        val union = Rect()
-        val view = Rect()
-        (clock.largeClock.layout.views + clock.smallClock.layout.views)
-            .filter { it.isShown && it.width > 0 && it.parent != null }
-            .forEach { v ->
-                v.getDrawingRect(view)
-                rootView.offsetDescendantRectToMyCoords(v, view)
-                if (v.scaleX != 1f || v.scaleY != 1f || v.translationX != 0f || v.translationY != 0f) {
-                    val cx = view.exactCenterX()
-                    val cy = view.exactCenterY()
-                    val hw = view.width() * 0.5f * v.scaleX
-                    val hh = view.height() * 0.5f * v.scaleY
-                    view.set(
-                        (cx - hw + v.translationX).toInt(),
-                        (cy - hh + v.translationY).toInt(),
-                        (cx + hw + v.translationX).toInt(),
-                        (cy + hh + v.translationY).toInt(),
-                    )
-                }
-                union.union(view)
+        val largeVisible =
+            clock.largeClock.layout.views.filter {
+                it.width > 0 && it.height > 0 && isEffectivelyVisible(it, rootView)
             }
+        val smallVisible =
+            clock.smallClock.layout.views.filter {
+                it.width > 0 && it.height > 0 && isEffectivelyVisible(it, rootView)
+            }
+        // Never union crossfading/hidden large + small clocks; pick the active clock phase
+        val activeViews =
+            when {
+                largeVisible.isNotEmpty() && smallVisible.isEmpty() -> largeVisible
+                smallVisible.isNotEmpty() && largeVisible.isEmpty() -> smallVisible
+                largeVisible.isNotEmpty() && smallVisible.isNotEmpty() -> {
+                    val largeAlpha = largeVisible.maxOf { it.alpha }
+                    val smallAlpha = smallVisible.maxOf { it.alpha }
+                    if (largeAlpha >= smallAlpha) largeVisible else smallVisible
+                }
+                else -> return Rect()
+            }
+        val union = Rect()
+        val localRect = RectF()
+        activeViews.forEach { v ->
+            if (tightClockLocalBounds(v, localRect)) {
+                val mapped = mappedRectInRoot(v, localRect, rootView)
+                if (!mapped.isEmpty) {
+                    union.union(mapped)
+                }
+            }
+        }
         return union
     }
 
@@ -601,12 +1229,13 @@ constructor(
         defaultShortcutsSection.applyConstraints(cs)
         cs.applyTo(keyguardRootView)
 
+        val shortcutAlphaFlow = draftDozeAmount.map { (1f - it).coerceIn(0f, 1f) }
         keyguardRootView.findViewById<LaunchableImageView?>(R.id.start_button)?.let { imageView ->
             shortcutsBindings.add(
                 keyguardQuickAffordanceViewBinder.bind(
                     view = imageView,
                     viewModel = quickAffordancesCombinedViewModel.startButton,
-                    alpha = flowOf(1f),
+                    alpha = shortcutAlphaFlow,
                 ) { message ->
                     indicationController.showTransientIndication(message)
                 }
@@ -618,7 +1247,7 @@ constructor(
                 keyguardQuickAffordanceViewBinder.bind(
                     view = imageView,
                     viewModel = quickAffordancesCombinedViewModel.endButton,
-                    alpha = flowOf(1f),
+                    alpha = shortcutAlphaFlow,
                 ) { message ->
                     indicationController.showTransientIndication(message)
                 }
@@ -642,6 +1271,8 @@ constructor(
         // so the Lock Screen preview renders the exact 1:1 sensor geometry, icon style & animation.
         val lockViewId = KeyguardPreviewClockViewBinder.lockViewId
         finger.id = lockViewId
+        finger.tag = "yas_udfps"
+        previewUdfpsContainer = finger
         parentView.clipChildren = false
         parentView.clipToPadding = false
         if (finger is ViewGroup) {
@@ -649,21 +1280,33 @@ constructor(
             finger.clipToPadding = false
             val yasOverlay =
                 com.android.systemui.yasvara.effects.YasUdfpsOverlayView(previewContext).apply {
-                    setFingerprintState(isFingerprint = true, isAod = false)
+                    setFingerprintState(isFingerprint = true, isAod = draftDozeAmount.value >= 0.5f)
                     setPreviewLoop(true)
                 }
-            finger.addView(
-                yasOverlay,
-                ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                ),
-            )
+            previewUdfpsOverlay = yasOverlay
+            val overlayPx = (240f * previewContext.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+            val overlayLp: ViewGroup.LayoutParams =
+                if (finger is ConstraintLayout) {
+                    ConstraintLayout.LayoutParams(overlayPx, overlayPx).apply {
+                        startToStart = ConstraintLayout.LayoutParams.PARENT_ID
+                        endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
+                        topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+                        bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+                    }
+                } else {
+                    FrameLayout.LayoutParams(
+                        overlayPx,
+                        overlayPx,
+                        Gravity.CENTER,
+                    )
+                }
+            finger.addView(yasOverlay, overlayLp)
             // Hide stock fingerprint glyph whenever a custom interior artwork or uploaded PNG is active
             val fpLottie =
                 (0 until finger.childCount)
                     .map { finger.getChildAt(it) }
-                    .firstOrNull { it is android.widget.ImageView } as? android.widget.ImageView
+                    .firstOrNull { it is ImageView } as? ImageView
+            previewUdfpsLottie = fpLottie
             if (fpLottie != null) {
                 disposables +=
                     finger.repeatWhenAttached {
@@ -674,7 +1317,11 @@ constructor(
                                     fpLottie.clearColorFilter()
                                 } else {
                                     fpLottie.alpha = 1f
-                                    fpLottie.clearColorFilter()
+                                    if (draftDozeAmount.value >= 0.5f) {
+                                        fpLottie.setColorFilter(Color.WHITE)
+                                    } else {
+                                        fpLottie.clearColorFilter()
+                                    }
                                 }
                             }
                         }
@@ -690,11 +1337,16 @@ constructor(
             connect(lockViewId, START, PARENT_ID, START, sensorBounds.left)
             applyTo(parentView)
         }
+        LockLayout.applyUdfpsTransform(finger, draftClockTransform.value ?: lockLayout.clockTransform.value)
+    }
 
-        // Realistic Lock Screen charging indication directly above UDFPS (matches real Lock Screen 1:1!)
+    /** Realistic Lock Screen charging indication directly above UDFPS (matches real Lock Screen 1:1). */
+    private fun setUpChargingIndicator(previewContext: Context, parentView: ConstraintLayout) {
         val density = previewContext.resources.displayMetrics.density
         val bm = previewContext.getSystemService(android.os.BatteryManager::class.java)
-        val pct = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } ?: 100
+        val pct =
+            bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                ?.takeIf { it in 0..100 } ?: 100
         val chargingNow = bm?.isCharging ?: false
         val baseLabel =
             when {
@@ -702,16 +1354,17 @@ constructor(
                 chargingNow -> "Charging · $pct%"
                 else -> "Charged · $pct%"
             }
-        val chargeViewId = View.generateViewId()
+        val chargeViewId = R.id.keyguard_indication_area
         val chargeTv =
-            android.widget.TextView(previewContext).apply {
+            TextView(previewContext).apply {
                 id = chargeViewId
+                tag = "yas_charging"
                 text = baseLabel
-                setTextColor(android.graphics.Color.WHITE)
+                setTextColor(Color.WHITE)
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14f)
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                gravity = android.view.Gravity.CENTER
-                setShadowLayer(4f * density, 0f, 1.5f * density, android.graphics.Color.argb(140, 0, 0, 0))
+                gravity = Gravity.CENTER
+                setShadowLayer(4f * density, 0f, 1.5f * density, Color.argb(140, 0, 0, 0))
             }
         disposables +=
             chargeTv.repeatWhenAttached {
@@ -724,19 +1377,36 @@ constructor(
                                 "minimal" -> "$pct%"
                                 else -> baseLabel
                             }
+                        boundsTrigger?.invoke()
                     }
                 }
             }
         parentView.addView(chargeTv)
+        val lockViewId = KeyguardPreviewClockViewBinder.lockViewId
+        val hasUdfps = parentView.findViewById<View>(lockViewId) != null
         ConstraintSet().apply {
-            clone(parentView as ConstraintLayout)
+            clone(parentView)
             constrainWidth(chargeViewId, ConstraintSet.WRAP_CONTENT)
             constrainHeight(chargeViewId, ConstraintSet.WRAP_CONTENT)
             connect(chargeViewId, ConstraintSet.START, PARENT_ID, ConstraintSet.START)
             connect(chargeViewId, ConstraintSet.END, PARENT_ID, ConstraintSet.END)
-            connect(chargeViewId, ConstraintSet.BOTTOM, lockViewId, TOP, (18f * density).toInt())
+            if (hasUdfps) {
+                connect(chargeViewId, ConstraintSet.BOTTOM, lockViewId, TOP, (18f * density).toInt())
+            } else {
+                connect(
+                    chargeViewId,
+                    ConstraintSet.BOTTOM,
+                    PARENT_ID,
+                    ConstraintSet.BOTTOM,
+                    (96f * density).toInt(),
+                )
+            }
             applyTo(parentView)
         }
+        LockLayout.applyChargingTransform(
+            chargeTv,
+            draftClockTransform.value ?: lockLayout.clockTransform.value,
+        )
     }
 
     private fun setUpClock(previewContext: Context, parentView: ViewGroup) {
@@ -791,6 +1461,9 @@ constructor(
         clock.largeClock.events.onFontSettingChanged(
             resources.getDimensionPixelSize(clocksR.dimen.large_clock_text_size).toFloat()
         )
+        // Re-apply active preview doze amount & optional AOD clock face override onto the new clock
+        applyAodClockFaceOverride(clock, draftAodClockFace.value)
+        clockController.setPreviewDozeAmount(draftDozeAmount.value)
     }
 
     @ThemeStyle.Type
@@ -814,6 +1487,14 @@ constructor(
             ThemeStyle.TONAL_SPOT
         }
     }
+
+    private data class AodDraftState(
+        val doze: Float,
+        val mode: String?,
+        val clockFace: String?,
+        val dateStyle: String?,
+        val wallpaperPath: String?,
+    )
 
     companion object {
         private const val TAG = "KeyguardPreviewRenderer"

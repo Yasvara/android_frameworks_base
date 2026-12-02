@@ -47,6 +47,7 @@ import com.android.systemui.shade.LargeScreenHeaderHelper
 import com.android.systemui.shade.ShadeDisplayAware
 import com.android.systemui.shared.R as sharedR
 import com.android.systemui.util.ui.value
+import com.android.systemui.yasvara.ClockTransform
 import com.android.systemui.yasvara.LockLayout
 import com.android.systemui.yasvara.LockLayout.Companion.largeClockBias
 import dagger.Lazy
@@ -115,8 +116,20 @@ constructor(
         getNonTargetClockFace(clock).applyConstraints(constraintSet)
         getTargetClockFace(clock).applyConstraints(constraintSet)
         // Yasvara: a face may size its small clock itself; notifications start below it.
-        constraintSet.getHeight(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL).let { height ->
-            if (height > 0) setNotificationStackDefaultTop(height)
+        val yasSmallFace = clock.smallClock.layout.views.firstOrNull() as? org.yasvara.clocks.ClockFaceView
+        if (yasSmallFace != null) {
+            val yasT = lockLayout.clockTransform.value.interpolatedForDoze(LockLayout.liveDozeAmount.value)
+            yasSmallFace.setDynamicTransform(
+                yasT.scaleX,
+                yasT.scaleY,
+                yasT.resizeMode == "dynamic",
+                yasT.effect,
+            )
+            setNotificationStackDefaultTop(yasSmallFace.expectedSmallHeightPx())
+        } else {
+            constraintSet.getHeight(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL).let { height ->
+                if (height > 0) setNotificationStackDefaultTop(height)
+            }
         }
 
         // Add constraint between elements in clock and clock container
@@ -143,36 +156,44 @@ constructor(
                     )
                 }
             }
-            val yasT = lockLayout.clockTransform.value
+            val rawYasT = lockLayout.clockTransform.value
+            val yasT = rawYasT.interpolatedForDoze(LockLayout.liveDozeAmount.value)
             val isLarge = keyguardClockViewModel.isLargeClockVisible.value
             val burnScale =
                 if (isLarge && aodBurnInViewModel.movement.value.scaleClockOnly) {
                     aodBurnInViewModel.movement.value.scale
                 } else 1f
             val targetViews = getTargetClockFace(clock).views
-            if (!yasT.isIdentity()) {
-                setScaleX(targetViews, yasT.scaleX * burnScale)
-                setScaleY(targetViews, yasT.scaleY * burnScale)
+            val isDynamic = yasT.resizeMode == "dynamic"
+            if (!rawYasT.isIdentity()) {
                 val density = context.resources.displayMetrics.density
-                val txPx = yasT.offsetXDp * density
-                val smallTyPx =
-                    if (!isLarge && yasT.biasY in 0f..1f) ((yasT.biasY - 0.18f) * 280f * density)
-                    else 0f
-                targetViews.forEach {
-                    setTranslationX(it.id, txPx)
-                    if (smallTyPx != 0f) setTranslationY(it.id, smallTyPx)
-                }
-                when (yasT.effect) {
-                    "blend" -> setAlpha(targetViews, 0.66f)
-                    "overlap" -> setAlpha(targetViews, 0.88f)
-                    else -> {}
+                val txPx = ClockTransform.clockTxPx(yasT, density)
+                val tyPx =
+                    if (isLarge) ClockTransform.largeClockTyPx(yasT, density)
+                    else ClockTransform.smallClockTyPx(yasT, density)
+                val effAlpha =
+                    if ("clock" in yasT.hiddenLayers) 0f else ClockTransform.effectAlpha(yasT.effect)
+                targetViews.forEach { v ->
+                    if (v is org.yasvara.clocks.ClockFaceView && isDynamic) {
+                        v.setDynamicTransform(yasT.scaleX, yasT.scaleY, true, yasT.effect)
+                        setScaleX(v.id, burnScale * v.dynamicOverflowScaleX)
+                        setScaleY(v.id, burnScale * v.dynamicOverflowScaleY)
+                    } else {
+                        setScaleX(v.id, yasT.scaleX * burnScale)
+                        setScaleY(v.id, yasT.scaleY * burnScale)
+                    }
+                    setTranslationX(v.id, txPx)
+                    setTranslationY(v.id, tyPx)
+                    setRotation(v.id, yasT.rotationDeg)
+                    setAlpha(v.id, effAlpha)
                 }
             } else {
                 setScaleX(targetViews, burnScale)
                 setScaleY(targetViews, burnScale)
-                targetViews.forEach {
-                    setTranslationX(it.id, 0f)
-                    setTranslationY(it.id, 0f)
+                targetViews.forEach { v ->
+                    setTranslationX(v.id, 0f)
+                    setTranslationY(v.id, 0f)
+                    setRotation(v.id, 0f)
                 }
             }
         }
@@ -307,11 +328,9 @@ constructor(
     private fun setNotificationStackDefaultTop(smallClockHeight: Int) {
         val yasT = lockLayout.clockTransform.value
         val d = context.resources.displayMetrics.density
-        val yasShift =
-            (if (yasT.biasY in 0f..1f) ((yasT.biasY - 0.18f) * 260f * d) else 0f) +
-                yasT.notifOffsetYDp * d
+        val yasShift = yasT.notifOffsetYDp * d
         val smallClockBottom =
-            (keyguardClockViewModel.getSmallClockTopMargin() + smallClockHeight * yasT.scaleY + yasShift)
+            (keyguardClockViewModel.getSmallClockTopMargin() + smallClockHeight + yasShift)
                 .coerceAtLeast(80f * d)
         val marginBetweenSmartspaceAndNotification =
             context.resources.getDimensionPixelSize(

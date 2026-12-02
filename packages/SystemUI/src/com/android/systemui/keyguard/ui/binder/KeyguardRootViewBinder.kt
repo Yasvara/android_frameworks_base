@@ -45,6 +45,7 @@ import com.android.systemui.common.ui.view.onTouchListener
 import com.android.systemui.deviceentry.domain.interactor.DeviceEntryHapticsInteractor
 import com.android.systemui.initOnBackPressedDispatcherOwner
 import com.android.systemui.keyguard.shared.model.KeyguardState
+import com.android.systemui.keyguard.ui.view.KeyguardRootView
 import com.android.systemui.keyguard.ui.view.layout.sections.AodPromotedNotificationSection
 import com.android.systemui.keyguard.ui.viewmodel.BurnInParameters
 import com.android.systemui.keyguard.ui.viewmodel.KeyguardBlueprintViewModel
@@ -78,6 +79,7 @@ import kotlin.math.min
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 
@@ -196,11 +198,17 @@ object KeyguardRootViewBinder {
                         }
                     }
 
-                    fun applyYasLockElements(t: ClockTransform) {
+                    var lastRootTranslationX = 0f
+                    var lastRootTranslationY = 0f
+                    var lastLayoutHadYasTransform = false
+
+                    fun applyYasLockElements(rawT: ClockTransform) {
+                        val liveDoze = LockLayout.liveDozeAmount.value
+                        val t = rawT.interpolatedForDoze(liveDoze)
                         val d = view.resources.displayMetrics.density
-                        val txPx = t.offsetXDp * d
-                        val smallTyPx =
-                            if (t.biasY in 0f..1f) ((t.biasY - 0.18f) * 260f * d) else 0f
+                        val txPx = ClockTransform.clockTxPx(t, d)
+                        val largeTyPx = lastRootTranslationY + ClockTransform.largeClockTyPx(t, d)
+                        val smallTyPx = lastRootTranslationY + ClockTransform.smallClockTyPx(t, d)
                         listOfNotNull(
                                 view.findViewById<View>(largeClockId),
                                 childViews[largeClockId],
@@ -211,8 +219,9 @@ object KeyguardRootViewBinder {
                                     v = v,
                                     t = t,
                                     txPx = txPx,
-                                    tyPx = v.translationY,
+                                    tyPx = largeTyPx,
                                 )
+                                ClockTransform.recordAppliedLargeClockTy(v, t, d)
                             }
                         listOfNotNull(
                                 view.findViewById<View>(smallClockId),
@@ -223,33 +232,56 @@ object KeyguardRootViewBinder {
                                 ClockTransform.applyClockVisuals(
                                     v = v,
                                     t = t,
-                                    txPx = txPx,
+                                    txPx = lastRootTranslationX + txPx,
                                     tyPx = smallTyPx,
                                 )
                             }
-                        val dateTx = t.dateOffsetXDp * d
-                        val dateTy = t.dateOffsetYDp * d + smallTyPx
-                        listOf(
-                                sliceViewId,
-                                sharedR.id.date_smartspace_view,
-                                largeClockDateId,
-                                largeClockWeatherId,
-                                bcSmartspaceId,
-                            )
-                            .forEach { id ->
-                                val dv = view.findViewById<View>(id) ?: childViews[id]
-                                if (dv != null) {
-                                    dv.translationX = dateTx
-                                    dv.translationY = dateTy
-                                    ClockTransform.applyDateStyle(dv, t.dateStyle)
-                                }
+                        LockLayout.applyDateTransform(
+                            root = view,
+                            transform = t,
+                            baseTxPx = lastRootTranslationX,
+                            baseTyPx = lastRootTranslationY,
+                        )
+                        (view.findViewById<View>(sliceViewId) as? com.android.keyguard.KeyguardSliceView)
+                            ?.setDarkAmount(liveDoze)
+                        val hideStatusBar = "status_bar" in rawT.hiddenLayers
+                        view.rootView?.findViewById<View>(R.id.keyguard_header)?.let { sb ->
+                            if (hideStatusBar) {
+                                sb.alpha = 0f
+                                sb.visibility = View.INVISIBLE
+                            } else if (sb.visibility == View.INVISIBLE && liveDoze < 0.5f) {
+                                sb.visibility = View.VISIBLE
+                                sb.alpha = 1f
                             }
-                        // Shift Lock Screen notification stack ONLY while keyguard is visible
+                        }
+                        LockLayout.applyChargingTransform(
+                            view.findViewById<View>(indicationArea) ?: childViews[indicationArea],
+                            t,
+                        )
+                        LockLayout.applyShortcutsTransform(view, t)
+                        LockLayout.applyUdfpsTransform(
+                            view.findViewById<View>(deviceEntryIcon) ?: childViews[deviceEntryIcon],
+                            t,
+                        )
+                        // Apply Lock Screen notification transform ONLY while keyguard is visible
                         val kgVisible = view.visibility == View.VISIBLE && view.alpha > 0.01f
-                        val notifShiftPx = if (kgVisible) (t.notifOffsetYDp * d + smallTyPx) else 0f
-                        view.rootView
-                            ?.findViewById<View>(R.id.shared_notification_container)
-                            ?.translationY = notifShiftPx
+                        LockLayout.applyNotifTransform(
+                            view.rootView?.findViewById(R.id.shared_notification_container),
+                            t,
+                            keyguardVisible = kgVisible,
+                        )
+                        LockLayout.applyAodNotifTransform(
+                            view.findViewById<View>(aodNotificationIconContainerId)
+                                ?: childViews[aodNotificationIconContainerId],
+                            t,
+                            baseTxPx = lastRootTranslationX,
+                            baseTyPx = lastRootTranslationY,
+                        )
+                        LockLayout.syncStickers(view, t, dozeAmount = liveDoze)
+                        if (view is KeyguardRootView) {
+                            LockLayout.applyLayerOrder(view, t)
+                        }
+                        lastLayoutHadYasTransform = !rawT.isIdentity()
                     }
 
                     // ConstraintLayout's burnInLayer.updatePostLayout() calls Layer.transform(),
@@ -258,7 +290,7 @@ object KeyguardRootViewBinder {
                     val yasLayoutListener =
                         View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                             val t = LockLayout.liveTransform.value
-                            if (!t.isIdentity()) {
+                            if (!t.isIdentity() || lastLayoutHadYasTransform) {
                                 applyYasLockElements(t)
                             }
                         }
@@ -268,13 +300,29 @@ object KeyguardRootViewBinder {
                     }
 
                     launch("$TAG#yasLockTransform") {
-                        LockLayout.liveTransform.collect { t -> applyYasLockElements(t) }
+                        combine(
+                                LockLayout.liveTransform,
+                                LockLayout.liveDozeAmount,
+                                com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.aod,
+                            ) { t, _, _ ->
+                                t
+                            }
+                            .collect { t ->
+                                applyYasLockElements(t)
+                                listOfNotNull(
+                                        view.findViewById<View>(largeClockId),
+                                        view.findViewById<View>(smallClockId),
+                                    )
+                                    .forEach { it.invalidate() }
+                            }
                     }
 
                     launch("$TAG#nonAuthUIAlpha") {
                         viewModel.nonAuthUIAlpha.collect { alpha ->
                             val yasT = LockLayout.liveTransform.value
-                            val clockMult = ClockTransform.effectAlpha(yasT.effect)
+                            val clockMult =
+                                if ("clock" in yasT.hiddenLayers) 0f
+                                else ClockTransform.effectAlpha(yasT.effect)
                             for (childView in childViews) {
                                 if (!authUiIds.contains(childView.key)) {
                                     val isClock =
@@ -298,41 +346,50 @@ object KeyguardRootViewBinder {
                         // clock isn't added to burnInLayer due to its scale transition so we also
                         // need to add translation to it here same as translationX
                         viewModel.translationY.collect { y ->
-                            val yasT = LockLayout.liveTransform.value
+                            lastRootTranslationY = y
+                            val rawT = LockLayout.liveTransform.value
+                            val yasT = rawT.interpolatedForDoze(LockLayout.liveDozeAmount.value)
                             val d = view.resources.displayMetrics.density
-                            val smallTy =
-                                if (yasT.biasY in 0f..1f) ((yasT.biasY - 0.18f) * 260f * d) else 0f
-                            val dateTy = yasT.dateOffsetYDp * d + smallTy
+                            val largeTy = ClockTransform.largeClockTyPx(yasT, d)
+                            val smallTy = ClockTransform.smallClockTyPx(yasT, d)
+                            val dateTy = yasT.dateOffsetYDp * d
                             childViews[burnInLayerId]?.translationY = y
                             // Layer.setTranslationY() wipes scaleX/scaleY/translationX on children
-                            if (!yasT.isIdentity()) applyYasLockElements(yasT)
+                            if (!rawT.isIdentity()) applyYasLockElements(rawT)
                             childViews[sliceViewId]?.translationY = y + dateTy
-                            childViews[largeClockId]?.translationY = y
+                            childViews[largeClockId]?.let { v ->
+                                v.translationY = y + largeTy
+                                ClockTransform.recordAppliedLargeClockTy(v, yasT, d)
+                            }
                             childViews[smallClockId]?.translationY = y + smallTy
                             childViews[largeClockDateId]?.translationY = y + dateTy
                             childViews[bcSmartspaceId]?.translationY = y + dateTy
                             childViews[aodPromotedNotificationId]?.translationY = y
-                            childViews[aodNotificationIconContainerId]?.translationY = y
+                            childViews[aodNotificationIconContainerId]?.translationY =
+                                y + yasT.aodNotifOffsetYDp * d
                         }
                     }
 
                     launch("$TAG#translationX") {
                         viewModel.translationX.collect { state ->
                             val px = state.value ?: return@collect
-                            val yasT = LockLayout.liveTransform.value
+                            val rawT = LockLayout.liveTransform.value
+                            val yasT = rawT.interpolatedForDoze(LockLayout.liveDozeAmount.value)
                             val d = view.resources.displayMetrics.density
-                            val clockTx = yasT.offsetXDp * d
+                            val clockTx = ClockTransform.clockTxPx(yasT, d)
                             val dateTx = yasT.dateOffsetXDp * d
                             when {
                                 state.isToOrFrom(KeyguardState.AOD) -> {
+                                    lastRootTranslationX = px
                                     // Large Clock is not translated in the x direction
                                     childViews[burnInLayerId]?.translationX = px
-                                    if (!yasT.isIdentity()) applyYasLockElements(yasT)
+                                    if (!rawT.isIdentity()) applyYasLockElements(rawT)
                                     childViews[sliceViewId]?.translationX = px + dateTx
                                     childViews[largeClockId]?.translationX = clockTx
                                     childViews[smallClockId]?.translationX = px + clockTx
                                     childViews[aodPromotedNotificationId]?.translationX = px
-                                    childViews[aodNotificationIconContainerId]?.translationX = px
+                                    childViews[aodNotificationIconContainerId]?.translationX =
+                                        px + yasT.aodNotifOffsetXDp * d
                                 }
 
                                 state.isToOrFrom(KeyguardState.GLANCEABLE_HUB) -> {
@@ -369,14 +426,15 @@ object KeyguardRootViewBinder {
 
                     launch {
                         viewModel.burnInLayerVisibility.collect { visibility ->
+                            val rawT = LockLayout.liveTransform.value
+                            val yasT = rawT.interpolatedForDoze(LockLayout.liveDozeAmount.value)
                             childViews[burnInLayerId]?.visibility = visibility
-                            childViews[sliceViewId]?.visibility = visibility
-                            val yasT = LockLayout.liveTransform.value
-                            if (!yasT.isIdentity()) {
+                            childViews[sliceViewId]?.visibility =
+                                if ("date" in yasT.hiddenLayers) INVISIBLE else visibility
+                            if (!rawT.isIdentity()) {
                                 val d = view.resources.displayMetrics.density
-                                val txPx = yasT.offsetXDp * d
-                                val smallTyPx =
-                                    if (yasT.biasY in 0f..1f) ((yasT.biasY - 0.18f) * 260f * d) else 0f
+                                val txPx = ClockTransform.clockTxPx(yasT, d)
+                                val smallTyPx = ClockTransform.smallClockTyPx(yasT, d)
                                 (view.findViewById<View>(smallClockId) ?: childViews[smallClockId])?.let { v ->
                                     ClockTransform.applyClockVisuals(
                                         v = v,
@@ -395,17 +453,28 @@ object KeyguardRootViewBinder {
                             if (scaleViewModel.scaleClockOnly) {
                                 // For clocks except weather clock, we have scale transition besides
                                 // translate
-                                val yasT = LockLayout.liveTransform.value
+                                val yasT =
+                                    LockLayout.liveTransform.value.interpolatedForDoze(
+                                        LockLayout.liveDozeAmount.value
+                                    )
                                 childViews[largeClockId]?.let { v ->
                                     val dynamicYas =
                                         yasT.resizeMode == "dynamic" &&
                                             v is org.yasvara.clocks.ClockFaceView
                                     v.scaleX =
-                                        if (dynamicYas) scaleViewModel.scale
-                                        else scaleViewModel.scale * yasT.scaleX
+                                        if (dynamicYas) {
+                                            scaleViewModel.scale *
+                                                (v as org.yasvara.clocks.ClockFaceView).dynamicOverflowScaleX
+                                        } else {
+                                            scaleViewModel.scale * yasT.scaleX
+                                        }
                                     v.scaleY =
-                                        if (dynamicYas) scaleViewModel.scale
-                                        else scaleViewModel.scale * yasT.scaleY
+                                        if (dynamicYas) {
+                                            scaleViewModel.scale *
+                                                (v as org.yasvara.clocks.ClockFaceView).dynamicOverflowScaleY
+                                        } else {
+                                            scaleViewModel.scale * yasT.scaleY
+                                        }
                                 }
                             }
                         }
@@ -432,18 +501,24 @@ object KeyguardRootViewBinder {
                             configuration
                                 .getDimensionPixelSize(R.dimen.shelf_appear_translation)
                                 .stateIn(this)
-                        viewModel.isNotifIconContainerVisible.collect { isVisible ->
-                            if (isVisible.value) {
-                                blueprintViewModel.refreshBlueprint()
+                        kotlinx.coroutines.flow
+                            .combine(
+                                viewModel.isNotifIconContainerVisible,
+                                com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.aod,
+                                LockLayout.liveTransform,
+                            ) { isVisible, aodCfg, transform ->
+                                Triple(isVisible, aodCfg.showNotifications, "notifications" !in transform.hiddenLayers)
                             }
-                            val allowAodNotifs =
-                                com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.currentAod.showNotifications
-                            val effectiveVis =
-                                if (allowAodNotifs) isVisible
-                                else com.android.systemui.util.ui.AnimatedValue.NotAnimating(false)
-                            childViews[aodNotificationIconContainerId]
-                                ?.setAodNotifIconContainerIsVisible(effectiveVis)
-                        }
+                            .collect { (isVisible, allowAodNotifs, notHidden) ->
+                                if (isVisible.value) {
+                                    blueprintViewModel.refreshBlueprint()
+                                }
+                                val effectiveVis =
+                                    if (allowAodNotifs && notHidden) isVisible
+                                    else com.android.systemui.util.ui.AnimatedValue.NotAnimating(false)
+                                childViews[aodNotificationIconContainerId]
+                                    ?.setAodNotifIconContainerIsVisible(effectiveVis)
+                            }
                     }
 
                     launch {
@@ -465,6 +540,11 @@ object KeyguardRootViewBinder {
                                 } else {
                                     VISIBLE
                                 }
+                            LockLayout.applyNotifTransform(
+                                view.rootView?.findViewById(R.id.shared_notification_container),
+                                LockLayout.liveTransform.value,
+                                keyguardVisible = !isFullyAnyExpanded && view.alpha > 0.01f,
+                            )
                         }
                     }
 
@@ -492,14 +572,30 @@ object KeyguardRootViewBinder {
             )
 
         // Ensure the view reflects the final state after items are added.
-        fun onViewAdded(id: Int, view: View) {
+        fun onViewAdded(id: Int, addedView: View) {
             when (id) {
                 aodPromotedNotificationId ->
-                    view.setAodPromotedNotifIsVisible(viewModel.isAodPromotedNotifVisible.value)
-                aodNotificationIconContainerId ->
-                    view.setAodNotifIconContainerIsVisible(
+                    addedView.setAodPromotedNotifIsVisible(viewModel.isAodPromotedNotifVisible.value)
+                aodNotificationIconContainerId -> {
+                    addedView.setAodNotifIconContainerIsVisible(
                         viewModel.isNotifIconContainerVisible.value
                     )
+                    LockLayout.applyAodNotifTransform(addedView, LockLayout.effectiveLiveTransform)
+                }
+                indicationArea ->
+                    LockLayout.applyChargingTransform(addedView, LockLayout.effectiveLiveTransform)
+                deviceEntryIcon ->
+                    LockLayout.applyUdfpsTransform(addedView, LockLayout.effectiveLiveTransform)
+                startButton,
+                endButton -> LockLayout.applyShortcutsTransform(view, LockLayout.effectiveLiveTransform)
+                sliceViewId ->
+                    LockLayout.applyDateTransform(view, LockLayout.effectiveLiveTransform)
+            }
+            if (view is KeyguardRootView) {
+                val t = LockLayout.effectiveLiveTransform
+                if (!LockLayout.liveTransform.value.isIdentity()) {
+                    LockLayout.applyLayerOrder(view, t)
+                }
             }
         }
 

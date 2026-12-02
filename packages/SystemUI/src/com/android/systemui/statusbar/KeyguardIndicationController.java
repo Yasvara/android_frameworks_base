@@ -1168,6 +1168,7 @@ public class KeyguardIndicationController {
 
         // A few places might need to hide the indication, so always start by making it visible
         mIndicationArea.setVisibility(VISIBLE);
+        com.android.systemui.yasvara.LockLayout.applyLiveChargingTransform(mIndicationArea);
 
         // Walk down a precedence-ordered list of what indication
         // should be shown based on device state

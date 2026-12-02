@@ -72,6 +72,7 @@ constructor(
             )
             .init()
 
+        val horizMargin = KeyguardSmartspaceViewModel.getDateWeatherStartMargin(themed)
         ConstraintSet().apply {
             clone(parent)
             connect(
@@ -79,13 +80,14 @@ constructor(
                 ConstraintSet.START,
                 ConstraintSet.PARENT_ID,
                 ConstraintSet.START,
-                KeyguardSmartspaceViewModel.getDateWeatherStartMargin(themed),
+                horizMargin,
             )
             connect(
                 R.id.keyguard_slice_view,
                 ConstraintSet.END,
                 ConstraintSet.PARENT_ID,
                 ConstraintSet.END,
+                horizMargin,
             )
             constrainHeight(R.id.keyguard_slice_view, ConstraintSet.WRAP_CONTENT)
             connect(

@@ -62,6 +62,57 @@ class DepthSubjectView(
             invalidate()
         }
 
+    /** Current doze progress (0 awake .. 1 full AOD), driven by preview or live lock screen. */
+    var dozeAmount = 0f
+        set(value) {
+            val clamped = value.coerceIn(0f, 1f)
+            if (field == clamped) return
+            field = clamped
+            if (live) {
+                val t = LockLayout.liveTransform.value
+                (parent as? android.view.ViewGroup)?.let { root ->
+                    if (t.stickers.isNotEmpty()) {
+                        LockLayout.syncStickers(root, t, dozeAmount = clamped)
+                    }
+                    if (t.aodCustomClock || t.aodCustomDate) {
+                        val interp = t.interpolatedForDoze(clamped)
+                        val d = root.resources.displayMetrics.density
+                        if (t.aodCustomClock) {
+                            val tx = ClockTransform.clockTxPx(interp, d)
+                            val largeTy = ClockTransform.largeClockTyPx(interp, d)
+                            val smallTy = ClockTransform.smallClockTyPx(interp, d)
+                            root.findViewById<View>(
+                                com.android.systemui.plugins.keyguard.ui.clocks.ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE
+                            )?.let { v ->
+                                ClockTransform.applyClockVisuals(v, interp, txPx = tx, tyPx = largeTy, applyAlpha = false)
+                            }
+                            root.findViewById<View>(
+                                com.android.systemui.plugins.keyguard.ui.clocks.ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL
+                            )?.let { v ->
+                                ClockTransform.applyClockVisuals(v, interp, txPx = tx, tyPx = smallTy, applyAlpha = false)
+                            }
+                        }
+                        if (t.aodCustomDate) {
+                            LockLayout.applyDateTransform(root, interp)
+                        }
+                    }
+                }
+            }
+            invalidate()
+        }
+
+    /** Optional AOD mode override (used in preview): "partial", "depth_oled", "fullscreen", "custom". */
+    var aodModeOverride: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    /** True when the clock is currently layered behind this subject under default Z-order. */
+    val isClockBehind: Boolean
+        get() = clockBehind
+
     /** Where the window manager shows the wallpaper; the subject stays on it. */
     var wallpaper = WallpaperPlacement.State()
         set(value) {
@@ -95,6 +146,10 @@ class DepthSubjectView(
 
     @Volatile private var tiltX = 0f
     @Volatile private var tiltY = 0f
+    @Volatile private var customAodPathLoaded: String? = null
+    @Volatile private var customAodBitmap: android.graphics.Bitmap? = null
+    private val customAodPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val customAodDest = RectF()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val dest = RectF()
     private val frame = RectF()
@@ -185,14 +240,88 @@ class DepthSubjectView(
         postInvalidateOnAnimation()
     }
 
+    private fun ensureCustomAodBitmap(path: String) {
+        if (path == customAodPathLoaded) return
+        customAodPathLoaded = path
+        if (path.isBlank()) {
+            customAodBitmap = null
+            return
+        }
+        val appCtx = context.applicationContext
+        Thread {
+            val decoded = runCatching {
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                fun openStream(): java.io.InputStream? =
+                    if (path.startsWith("content://")) {
+                        appCtx.contentResolver.openInputStream(android.net.Uri.parse(path))
+                    } else {
+                        java.io.File(path).takeIf { it.exists() }?.inputStream()
+                    }
+                openStream()?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+                val maxDim = 1080
+                var sample = 1
+                while ((opts.outWidth / sample) > maxDim * 2 || (opts.outHeight / sample) > maxDim * 2) {
+                    sample *= 2
+                }
+                val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                openStream()?.use { android.graphics.BitmapFactory.decodeStream(it, null, decodeOpts) }
+            }.getOrNull()
+            if (customAodPathLoaded == path) {
+                customAodBitmap = decoded
+                postInvalidate()
+            }
+        }.start()
+    }
+
     override fun onDraw(canvas: Canvas) {
+        val aodCfg = com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.currentAod
+        val aodMode = aodModeOverride ?: aodCfg.effectiveWallpaperMode
+        val isDepthOled = aodMode == "depth_oled"
+        val isFullScreenAod = aodMode == "fullscreen"
+        val isCustomAod = aodMode == "custom"
+        val aodPresence = dozeAmount.coerceIn(0f, 1f)
+
+        // Custom AOD Wallpaper photo rendered cleanly on REAL AOD even without Depth cutout.
+        if (live && isCustomAod && aodPresence > 0.01f && aodCfg.wallpaperPath.isNotBlank()) {
+            ensureCustomAodBitmap(aodCfg.wallpaperPath)
+            customAodBitmap?.let { bmp ->
+                val vw = width.toFloat()
+                val vh = height.toFloat()
+                if (vw > 0f && vh > 0f && bmp.width > 0 && bmp.height > 0) {
+                    val scale = maxOf(vw / bmp.width, vh / bmp.height)
+                    val dw = bmp.width * scale
+                    val dh = bmp.height * scale
+                    val left = (vw - dw) * 0.5f
+                    val top = (vh - dh) * 0.5f
+                    customAodDest.set(left, top, left + dw, top + dh)
+                    customAodPaint.alpha = (0.76f * aodPresence * 255f).toInt().coerceIn(0, 255)
+                    canvas.drawBitmap(bmp, null, customAodDest, customAodPaint)
+                }
+            }
+        }
+
         val subject = subject ?: return
-        val fullScreenAod =
-            live && com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.currentAod.isFullScreen
-        val effectiveShown = if (fullScreenAod) maxOf(shownFraction, 0.26f) else shownFraction
-        val effectiveRevealed = if (fullScreenAod) maxOf(revealed, 0.26f) else revealed
-        val alpha = config.opacity * (if (live) effectiveShown * effectiveRevealed else 1f)
-        if (alpha <= 0f) return
+        val alpha =
+            if (live) {
+                val aodFloor =
+                    when {
+                        isDepthOled -> 0.86f * aodPresence
+                        isFullScreenAod -> 0.34f * aodPresence
+                        else -> 0f
+                    }
+                val effectiveShown = if (aodFloor > 0f) maxOf(shownFraction, aodFloor) else shownFraction
+                val effectiveRevealed = if (aodFloor > 0f) maxOf(revealed, aodFloor) else revealed
+                config.opacity * effectiveShown * effectiveRevealed
+            } else {
+                val previewAodFactor =
+                    when {
+                        isDepthOled -> 1f - 0.14f * dozeAmount
+                        isFullScreenAod -> 1f - 0.62f * dozeAmount
+                        else -> 1f - dozeAmount
+                    }
+                config.opacity * previewAodFactor.coerceIn(0f, 1f)
+            }
+        if (alpha <= 0.005f) return
         val parent = parent as? ViewGroup ?: return
         val w = width.toFloat()
         val h = height.toFloat()
@@ -205,17 +334,19 @@ class DepthSubjectView(
         )
 
         revealDrawn = if (live) revealShown() else 1f
-        val scrim = lightReveal.takeIf { revealDrawn < 1f }
+        // In depth_oled AOD mode the cutout subject floats cleanly over pure black without being erased.
+        val scrim = lightReveal.takeIf { revealDrawn < 1f && !(isDepthOled && aodPresence > 0.01f) }
         if (scrim != null) canvas.saveLayer(null, null)
         canvas.save()
         // The window manager zooms the wallpaper around the display centre (more at rest, less
         // as the shade or bouncer comes in); the lock screen may be zoomed itself already.
         val rootScale = (parent as View).scaleX.takeIf { it > 0f } ?: 1f
-        val zoom = placement.scale(if (live) wallpaper else AT_REST) / rootScale
+        val effectiveWall = if (live && wallpaper.lockVisible) wallpaper else AT_REST
+        val zoom = placement.scale(effectiveWall) / rootScale
         canvas.scale(zoom, zoom, w / 2f, h / 2f)
 
         // Follow the wallpaper's parallax, with the subject moving further than it.
-        if (live && parallax.isEnabled(lock = true) && (tiltX != 0f || tiltY != 0f)) {
+        if (live && parallax.isEnabled(lock = true) && aodPresence < 0.5f && (tiltX != 0f || tiltY != 0f)) {
             val shift = parallax.maxShiftPx
             val scale = 1f + 2.2f * shift / minOf(w, h)
             val depth = 1f + config.parallax
@@ -223,12 +354,17 @@ class DepthSubjectView(
             canvas.scale(scale, scale, w / 2f, h / 2f)
         }
         paint.alpha = (alpha * 255).toInt().coerceIn(0, 255)
-        if (live && scrims.any { Color.alpha(it) != 0 }) {
+        // On AOD Depth Cutout mode, fade out the opaque black AOD scrim tint so the cutout stays crisp!
+        val scrimFade = if (isDepthOled) (1f - aodPresence).coerceIn(0f, 1f) else 1f
+        if (live && scrimFade > 0.02f && scrims.any { Color.alpha(it) != 0 }) {
             canvas.saveLayer(dest, null)
             canvas.drawBitmap(subject.bitmap, null, dest, paint)
             for (color in scrims) {
-                if (Color.alpha(color) == 0) continue
-                scrimPaint.color = color
+                val baseA = Color.alpha(color)
+                if (baseA == 0) continue
+                val fadedA = (baseA * scrimFade).toInt().coerceIn(0, 255)
+                if (fadedA == 0) continue
+                scrimPaint.color = ColorUtils.setAlphaComponent(color, fadedA)
                 canvas.drawRect(dest, scrimPaint)
             }
             canvas.restore()
@@ -250,8 +386,14 @@ class DepthSubjectView(
     /** Where the wallpaper crop the subject was cut from lies in this view, before the zoom. */
     private fun placeFrame(subject: DepthRepository.Subject) {
         // Previews (Laras) draw the wallpaper as the window manager does at rest.
-        placement.frameOnDisplay(if (live) wallpaper else AT_REST, subject.frameAspect, 1f,
-            width.toFloat(), height.toFloat(), frame)
+        placement.frameOnDisplay(
+            if (live && wallpaper.lockVisible) wallpaper else AT_REST,
+            subject.frameAspect,
+            1f,
+            width.toFloat(),
+            height.toFloat(),
+            frame,
+        )
     }
 
     /**

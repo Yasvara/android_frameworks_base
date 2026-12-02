@@ -42,8 +42,13 @@ import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewC
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_INITIALLY_SELECTED_SLOT_ID
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_QUICK_AFFORDANCE_ID
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_SLOT_ID
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_YAS_AOD_CLOCK_FACE
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_YAS_AOD_DATE_STYLE
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_YAS_AOD_MODE
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_YAS_AOD_WALLPAPER_PATH
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_YAS_CLOCK_FACE
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_YAS_CLOCK_PLACEMENT
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_YAS_DOZE_AMOUNT
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_YAS_PROTOCOL
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.MESSAGE_ID_DEFAULT_PREVIEW
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.MESSAGE_ID_HIDE_SMART_SPACE
@@ -57,6 +62,7 @@ import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewC
 import com.android.systemui.util.kotlin.logD
 import com.android.systemui.yasvara.ClockPlacement
 import com.android.systemui.yasvara.ClockTransform
+import com.android.systemui.yasvara.preview.QsShadePreviewManager
 import com.android.systemui.yasvara.preview.StatusBarPreviewManager
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineDispatcher
@@ -74,6 +80,7 @@ constructor(
     @Background private val backgroundHandler: Handler,
     // Yasvara: previews of surfaces other than the lock screen.
     private val statusBarPreviewManager: StatusBarPreviewManager,
+    private val qsShadePreviewManager: QsShadePreviewManager,
 ) {
     private val activePreviews: ArrayMap<Pair<IBinder?, Int>, PreviewLifecycleObserver> =
         ArrayMap<Pair<IBinder?, Int>, PreviewLifecycleObserver>()
@@ -84,6 +91,9 @@ constructor(
         }
         // Yasvara: a host asking for another surface gets that renderer instead.
         if (request.containsKey(StatusBarPreviewManager.KEY_YAS_SURFACE)) {
+            if (request.getString(StatusBarPreviewManager.KEY_YAS_SURFACE) == QsShadePreviewManager.SURFACE_QS_SHADE) {
+                return qsShadePreviewManager.preview(request)
+            }
             return statusBarPreviewManager.preview(request)
         }
 
@@ -112,6 +122,7 @@ constructor(
             // Destroy any previous renderer associated with this token.
             activePreviews[preview.id]?.let { destroyObserver(it) }
             activePreviews[preview.id] = observer
+            applyYasDraftsToRenderer(request, preview.renderer)
             preview.renderer.render()
             preview.repository.hostToken?.linkToDeath(observer, 0)
             val result = Bundle()
@@ -143,6 +154,33 @@ constructor(
         internal const val TAG = "KeyguardRemotePreviewManager"
         @VisibleForTesting const val KEY_PREVIEW_SURFACE_PACKAGE = "surface_package"
         @VisibleForTesting const val KEY_PREVIEW_CALLBACK = "callback"
+
+        internal fun applyYasDraftsToRenderer(data: Bundle, renderer: KeyguardPreviewRenderer?) {
+            if (renderer == null) return
+            if (data.containsKey(KEY_YAS_CLOCK_PLACEMENT)) {
+                renderer.onClockPlacementDraft(
+                    ClockPlacement.entries.getOrNull(data.getInt(KEY_YAS_CLOCK_PLACEMENT))
+                )
+            }
+            data.getString("yas_clock_transform")?.let { raw ->
+                renderer.onClockTransformDraft(ClockTransform.parse(raw))
+            }
+            if (data.containsKey(KEY_YAS_DOZE_AMOUNT)) {
+                renderer.onDozeAmountDraft(data.getFloat(KEY_YAS_DOZE_AMOUNT, 0f))
+            }
+            if (data.containsKey(KEY_YAS_AOD_MODE)) {
+                renderer.onAodModeDraft(data.getString(KEY_YAS_AOD_MODE))
+            }
+            if (data.containsKey(KEY_YAS_AOD_CLOCK_FACE)) {
+                renderer.onAodClockFaceDraft(data.getString(KEY_YAS_AOD_CLOCK_FACE))
+            }
+            if (data.containsKey(KEY_YAS_AOD_DATE_STYLE)) {
+                renderer.onAodDateStyleDraft(data.getString(KEY_YAS_AOD_DATE_STYLE))
+            }
+            if (data.containsKey(KEY_YAS_AOD_WALLPAPER_PATH)) {
+                renderer.onAodWallpaperPathDraft(data.getString(KEY_YAS_AOD_WALLPAPER_PATH))
+            }
+        }
     }
 }
 
@@ -227,6 +265,7 @@ class PreviewLifecycleObserver(
                 repository.draftClockSettings.value = null
                 renderer?.onClockPlacementDraft(null)
                 renderer?.onClockTransformDraft(null)
+                renderer?.onClearAodDrafts()
             }
             else -> onDestroy?.invoke(this)
         }
@@ -236,14 +275,7 @@ class PreviewLifecycleObserver(
 
     /** Previews the drafts in [data]; a malformed draft is ignored rather than ending the preview. */
     private fun onDraft(data: Bundle) {
-        if (data.containsKey(KEY_YAS_CLOCK_PLACEMENT)) {
-            renderer?.onClockPlacementDraft(
-                ClockPlacement.entries.getOrNull(data.getInt(KEY_YAS_CLOCK_PLACEMENT))
-            )
-        }
-        data.getString("yas_clock_transform")?.let { raw ->
-            renderer?.onClockTransformDraft(ClockTransform.parse(raw))
-        }
+        KeyguardRemotePreviewManager.applyYasDraftsToRenderer(data, renderer)
         data.getString(KEY_YAS_CLOCK_FACE)?.let { json ->
             try {
                 val draft = ClockSettings.fromJson(JSONObject(json))

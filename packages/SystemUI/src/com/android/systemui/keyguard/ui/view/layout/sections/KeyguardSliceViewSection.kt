@@ -118,6 +118,7 @@ constructor(
                     R.id.split_shade_guideline
                 },
                 ConstraintSet.END,
+                dateWeatherPaddingStart,
             )
             constrainHeight(R.id.keyguard_slice_view, ConstraintSet.WRAP_CONTENT)
 

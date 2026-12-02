@@ -140,8 +140,15 @@ object KeyguardClockViewBinder {
                     }
 
                     launch {
-                        aodBurnInViewModel.movement.collect { burnInModel ->
-                            val yasT = com.android.systemui.yasvara.LockLayout.liveTransform.value
+                        combine(
+                                aodBurnInViewModel.movement,
+                                com.android.systemui.yasvara.LockLayout.liveDozeAmount,
+                            ) { burnInModel, _ ->
+                                burnInModel
+                            }
+                            .collect { burnInModel ->
+                            val rawT = com.android.systemui.yasvara.LockLayout.liveTransform.value
+                            val yasT = com.android.systemui.yasvara.LockLayout.effectiveLiveTransform
                             val largeLayout = viewModel.currentClock.value?.largeClock?.layout
                             largeLayout?.applyAodBurnIn(
                                 AodClockBurnInModel(
@@ -150,17 +157,28 @@ object KeyguardClockViewBinder {
                                     scale = burnInModel.scale,
                                 )
                             )
-                            if (!yasT.isIdentity() && largeLayout != null) {
+                            if (!rawT.isIdentity() && largeLayout != null) {
                                 val d = keyguardRootView.resources.displayMetrics.density
+                                val tx =
+                                    burnInModel.translationX.toFloat() +
+                                        com.android.systemui.yasvara.ClockTransform.clockTxPx(yasT, d)
+                                val ty =
+                                    burnInModel.translationY.toFloat() +
+                                        com.android.systemui.yasvara.ClockTransform.largeClockTyPx(yasT, d)
                                 largeLayout.views.forEach { v ->
                                     com.android.systemui.yasvara.ClockTransform.applyClockVisuals(
                                         v = v,
                                         t = yasT,
                                         baseScaleX = burnInModel.scale,
                                         baseScaleY = burnInModel.scale,
-                                        txPx = burnInModel.translationX.toFloat() + yasT.offsetXDp * d,
-                                        tyPx = v.translationY,
+                                        txPx = tx,
+                                        tyPx = ty,
                                         applyAlpha = false,
+                                    )
+                                    com.android.systemui.yasvara.ClockTransform.recordAppliedLargeClockTy(
+                                        v,
+                                        yasT,
+                                        d,
                                     )
                                 }
                             }

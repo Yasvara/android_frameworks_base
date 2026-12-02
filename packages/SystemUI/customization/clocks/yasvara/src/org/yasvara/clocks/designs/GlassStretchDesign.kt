@@ -14,6 +14,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import androidx.core.graphics.ColorUtils
+import org.yasvara.clocks.AodLook
 import org.yasvara.clocks.ClockDesign
 import org.yasvara.clocks.ClockFonts
 import org.yasvara.clocks.ClockFrame
@@ -31,6 +32,7 @@ object GlassStretchDesign :
 
     override val smallScale = 1.0f
     override val aspect = 0.96f
+    override val usesTextLineSmall = true
 
     private fun buildFittedPath(
         text: String,
@@ -67,7 +69,14 @@ object GlassStretchDesign :
     override fun drawLarge(canvas: Canvas, frame: ClockFrame, width: Float, height: Float) {
         val text = frame.time.hourText.padStart(2, '0') + ":" + frame.time.minuteText
         val d = frame.density
-        val weight = (frame.style.weight ?: 700f).coerceIn(300f, 900f)
+        val smoothDoze = frame.dozeSmooth
+        val baseWeight = (frame.style.weight ?: 700f).coerceIn(300f, 900f)
+        val weight =
+            if (frame.style.aod == AodLook.THIN) {
+                baseWeight + (baseWeight.coerceAtMost(300f) - baseWeight) * smoothDoze
+            } else {
+                baseWeight
+            }
         val baseWidth = (frame.style.width ?: 34f).coerceIn(25f, 85f)
         val effWidth =
             if (frame.dynamicReflow) (baseWidth * frame.dynamicScaleX).coerceIn(25f, 110f)
@@ -79,42 +88,48 @@ object GlassStretchDesign :
             fontVariationSettings = ClockFonts.variation(weight, effWidth, frame.style.roundness)
         }
 
-        // Pull vertically when stretched or by natural tall glass ratio (1.58x default)
+        // Pull vertically when stretched (supports monumental ultra-tall 13:28 stretch!)
+        val stretchRatio = frame.dynamicScaleY / frame.dynamicScaleX.coerceAtLeast(0.35f)
         val verticalStretch =
-            if (frame.dynamicReflow) (1.55f * frame.dynamicScaleY).coerceIn(1.0f, 3.4f)
+            if (frame.dynamicReflow) (1.55f * stretchRatio).coerceIn(0.55f, 6.5f)
             else 1.55f
 
         val bounds = RectF()
         val path = buildFittedPath(text, basePaint, width, height, verticalStretch, bounds)
         if (bounds.isEmpty) return
 
-        val awake = (1f - frame.doze).coerceIn(0f, 1f)
+        val awake = (1f - smoothDoze).coerceIn(0f, 1f)
+        val fillFactor =
+            when (frame.style.aod) {
+                AodLook.SAME -> (1f - 0.55f * smoothDoze).coerceIn(0f, 1f)
+                else -> awake
+            }
 
         // Pass 1 — Ambient depth separation shadow (fades out completely on OLED AOD)
-        if (awake > 0.05f) {
+        if (awake > 0.02f) {
             val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
                 color = ColorUtils.setAlphaComponent(Color.BLACK, (44 * awake).toInt())
             }
             canvas.save()
-            canvas.translate(0f, 2.8f * d)
+            canvas.translate(0f, 2.8f * d * awake)
             canvas.drawPath(path, shadowPaint)
             canvas.restore()
         }
 
         // Pass 2 — Frosted translucent liquid-glass vertical gradient fill
-        if (awake > 0.02f) {
+        if (fillFactor > 0.01f) {
             val topIce = ColorUtils.setAlphaComponent(
                 ColorUtils.blendARGB(frame.colors.main, Color.WHITE, 0.72f),
-                (176 * awake).toInt(),
+                (176 * fillFactor).toInt(),
             )
             val midFrost = ColorUtils.setAlphaComponent(
                 ColorUtils.blendARGB(frame.colors.main, Color.WHITE, 0.36f),
-                (122 * awake).toInt(),
+                (122 * fillFactor).toInt(),
             )
             val bottomRefract = ColorUtils.setAlphaComponent(
                 ColorUtils.blendARGB(frame.colors.accent, Color.WHITE, 0.24f),
-                (94 * awake).toInt(),
+                (94 * fillFactor).toInt(),
             )
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
@@ -132,7 +147,7 @@ object GlassStretchDesign :
         }
 
         // Pass 3 — Inner top-left refractive glass sheen clipped inside numerals
-        if (awake > 0.15f) {
+        if (awake > 0.05f) {
             val glintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 1.15f * d
@@ -146,17 +161,17 @@ object GlassStretchDesign :
         }
 
         // Pass 4 — Dual-lobe specular bevel rim (morphs smoothly into crisp OLED outline on AOD!)
-        val topRim = ColorUtils.setAlphaComponent(Color.WHITE, (238 - (28 * frame.doze)).toInt())
-        val midRim = ColorUtils.setAlphaComponent(Color.WHITE, (68 + (120 * frame.doze)).toInt())
+        val topRim = ColorUtils.setAlphaComponent(Color.WHITE, (238 - (28 * smoothDoze)).toInt())
+        val midRim = ColorUtils.setAlphaComponent(Color.WHITE, (68 + (126 * smoothDoze)).toInt())
         val bottomRim = ColorUtils.setAlphaComponent(
-            ColorUtils.blendARGB(frame.colors.accent, Color.WHITE, 0.45f + 0.55f * frame.doze),
-            (156 + (54 * frame.doze)).toInt(),
+            ColorUtils.blendARGB(frame.colors.accent, Color.WHITE, 0.45f + 0.55f * smoothDoze),
+            (156 + (54 * smoothDoze)).toInt(),
         )
         val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
-            strokeWidth = (1.65f - 0.25f * frame.doze) * d
+            strokeWidth = (1.65f - 0.30f * smoothDoze) * d
             shader = LinearGradient(
                 bounds.left,
                 bounds.top,
@@ -176,7 +191,14 @@ object GlassStretchDesign :
         // Distinct horizontal compact Liquid Glass face for 2-phase notification mode!
         val text = frame.time.hourText.padStart(2, '0') + ":" + frame.time.minuteText
         val d = frame.density
-        val weight = (frame.style.weight ?: 680f).coerceIn(350f, 880f)
+        val smoothDoze = frame.dozeSmooth
+        val baseWeight = (frame.style.weight ?: 680f).coerceIn(350f, 880f)
+        val weight =
+            if (frame.style.aod == AodLook.THIN) {
+                baseWeight + (baseWeight.coerceAtMost(300f) - baseWeight) * smoothDoze
+            } else {
+                baseWeight
+            }
         val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = ClockFonts.flex
             textSize = 180f
@@ -186,15 +208,19 @@ object GlassStretchDesign :
         val path = buildFittedPath(text, basePaint, width, height, 1.04f, bounds)
         if (bounds.isEmpty) return
 
-        val awake = (1f - frame.doze).coerceIn(0f, 1f)
-        if (awake > 0.04f) {
+        val fillFactor =
+            when (frame.style.aod) {
+                AodLook.SAME -> (1f - 0.55f * smoothDoze).coerceIn(0f, 1f)
+                else -> (1f - smoothDoze).coerceIn(0f, 1f)
+            }
+        if (fillFactor > 0.01f) {
             val topIce = ColorUtils.setAlphaComponent(
                 ColorUtils.blendARGB(frame.colors.main, Color.WHITE, 0.72f),
-                (178 * awake).toInt(),
+                (178 * fillFactor).toInt(),
             )
             val bottomRefract = ColorUtils.setAlphaComponent(
                 ColorUtils.blendARGB(frame.colors.accent, Color.WHITE, 0.28f),
-                (104 * awake).toInt(),
+                (104 * fillFactor).toInt(),
             )
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
@@ -214,8 +240,8 @@ object GlassStretchDesign :
             style = Paint.Style.STROKE
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
-            strokeWidth = 1.25f * d
-            color = ColorUtils.setAlphaComponent(Color.WHITE, (220 - (24 * frame.doze)).toInt())
+            strokeWidth = (1.25f - 0.15f * smoothDoze) * d
+            color = ColorUtils.setAlphaComponent(Color.WHITE, (220 - (24 * smoothDoze)).toInt())
         }
         canvas.drawPath(path, rimPaint)
     }

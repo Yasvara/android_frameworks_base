@@ -138,7 +138,11 @@ constructor(
         bottomContentPaddingPx: Int,
         modifier: Modifier,
     ) {
-        CompositionLocalProvider(LocalYasSkinTokens provides COLOROS_TOKENS) {
+        val resolvedTokens =
+            remember(qsConfig.tileShape) {
+                COLOROS_TOKENS.withTileShape(qsConfig.tileShape)
+            }
+        CompositionLocalProvider(LocalYasSkinTokens provides resolvedTokens) {
             ColorOsControlCenterContent(
                 viewModel = viewModel,
                 qsConfig = qsConfig,
@@ -170,7 +174,11 @@ private fun ColorOsControlCenterContent(
     bottomContentPaddingPx: Int,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = LocalYasSkinTokens.current
+    val baseTokens = LocalYasSkinTokens.current
+    val tokens =
+        remember(baseTokens, qsConfig.tileShape) {
+            baseTokens.withTileShape(qsConfig.tileShape)
+        }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -311,6 +319,7 @@ private fun ColorOsControlCenterContent(
 
     if (isEditing) {
         CompositionLocalProvider(
+            LocalYasSkinTokens provides tokens,
             LocalYasGlassSceneVisible provides { viewModel.isQsVisibleAndAnyShadeExpanded },
             LocalYasGlassRevealAlpha provides { 1f },
         ) {
@@ -381,6 +390,7 @@ private fun ColorOsControlCenterContent(
     }
 
     CompositionLocalProvider(
+        LocalYasSkinTokens provides tokens,
         LocalYasGlassSceneVisible provides ccGlassVisible,
         LocalYasGlassRevealAlpha provides ccGlassAlpha,
     ) {

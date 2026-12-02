@@ -17,6 +17,7 @@ import org.yasvara.clocks.R
  */
 object ShapeDesign : ClockDesign("YAS_SHAPE", R.string.clock_shape_name, R.string.clock_shape_description) {
     override val aspect = 1f
+    override val preserveCircleAspect = true
 
     override fun drawLarge(canvas: Canvas, frame: ClockFrame, width: Float, height: Float) {
         val digits = frame.time.digits

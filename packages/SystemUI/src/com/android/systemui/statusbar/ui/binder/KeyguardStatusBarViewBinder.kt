@@ -56,13 +56,19 @@ object KeyguardStatusBarViewBinder {
         view.repeatWhenAttached {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    viewModel.isVisible.collect { isVisible ->
-                        if (isVisible) {
-                            view.show(shouldAnimateChange = true)
-                        } else {
-                            view.hide(shouldAnimateChange = true)
+                    kotlinx.coroutines.flow.combine(
+                            viewModel.isVisible,
+                            com.android.systemui.yasvara.LockLayout.liveTransform,
+                        ) { isVisible, t ->
+                            isVisible && ("status_bar" !in t.hiddenLayers)
                         }
-                    }
+                        .collect { shouldShow ->
+                            if (shouldShow) {
+                                view.show(shouldAnimateChange = true)
+                            } else {
+                                view.hide(shouldAnimateChange = true)
+                            }
+                        }
                 }
 
                 launch {

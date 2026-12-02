@@ -880,10 +880,13 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
         if (mView == null || !mView.isAttachedToWindow()) return;
         repositionNavigationBar(mCurrentRotation);
         mView.updateNavButtonIcons();
-        View handleView = mView.getHomeHandle().getCurrentView();
-        if (handleView != null) {
-            handleView.invalidate();
+        for (View handleView : mView.getHomeHandle().getViews()) {
+            if (handleView != null) {
+                handleView.requestLayout();
+                handleView.invalidate();
+            }
         }
+        mView.requestLayout();
     };
 
     @Override
@@ -1864,18 +1867,25 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
     }
 
     private InsetsFrameProvider[] getInsetsFrameProvider(int insetsHeight, Context userContext) {
+        final boolean hideImeSpace = isGesturalMode(mNavBarMode)
+                && YasSystemEffectsPolicy.getCurrentNavbar().getHideImeSpace();
+
         final InsetsFrameProvider navBarProvider =
                 new InsetsFrameProvider(mInsetsSourceOwner, 0, WindowInsets.Type.navigationBars());
-        if (insetsHeight != -1 && !mEdgeBackGestureHandler.isButtonForcedVisible()) {
-            navBarProvider.setInsetsSize(Insets.of(0, 0, 0, insetsHeight));
+        final Insets navInsets = (insetsHeight != -1
+                && !mEdgeBackGestureHandler.isButtonForcedVisible())
+                ? Insets.of(0, 0, 0, insetsHeight)
+                : null;
+        if (navInsets != null) {
+            navBarProvider.setInsetsSize(navInsets);
         }
-        if (isGesturalMode(mNavBarMode)
-                && YasSystemEffectsPolicy.getCurrentNavbar().getHideImeSpace()) {
-            navBarProvider.setInsetsSizeOverrides(new InsetsFrameProvider.InsetsSizeOverride[] {
-                    new InsetsFrameProvider.InsetsSizeOverride(
-                            WindowManager.LayoutParams.TYPE_INPUT_METHOD, Insets.NONE)
-            });
-        }
+        // WMS forbids adding/removing InsetsSizeOverride entries after window creation;
+        // keep TYPE_INPUT_METHOD always present and swap only its Insets value live.
+        navBarProvider.setInsetsSizeOverrides(new InsetsFrameProvider.InsetsSizeOverride[] {
+                new InsetsFrameProvider.InsetsSizeOverride(
+                        WindowManager.LayoutParams.TYPE_INPUT_METHOD,
+                        hideImeSpace ? Insets.NONE : navInsets)
+        });
         final boolean needsScrim = userContext.getResources().getBoolean(
                 com.android.internal.R.bool.config_navBarNeedsScrim);
         navBarProvider.setFlags(needsScrim ? 0 : FLAG_SUPPRESS_SCRIM, FLAG_SUPPRESS_SCRIM);
@@ -1884,18 +1894,32 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
                 mInsetsSourceOwner, 0, WindowInsets.Type.tappableElement());
         final boolean tapThrough = userContext.getResources().getBoolean(
                 com.android.internal.R.bool.config_navBarTapThrough);
-        if (tapThrough) {
-            tappableElementProvider.setInsetsSize(Insets.NONE);
+        final Insets tappableInsets = tapThrough ? Insets.NONE : null;
+        if (tappableInsets != null) {
+            tappableElementProvider.setInsetsSize(tappableInsets);
         }
+        tappableElementProvider.setInsetsSizeOverrides(
+                new InsetsFrameProvider.InsetsSizeOverride[] {
+                        new InsetsFrameProvider.InsetsSizeOverride(
+                                WindowManager.LayoutParams.TYPE_INPUT_METHOD,
+                                hideImeSpace ? Insets.NONE : tappableInsets)
+                });
 
         final int gestureHeight = userContext.getResources().getDimensionPixelSize(
                 com.android.internal.R.dimen.navigation_bar_gesture_height);
         final boolean handlingGesture = mEdgeBackGestureHandler.isHandlingGestures();
         final InsetsFrameProvider mandatoryGestureProvider = new InsetsFrameProvider(
                 mInsetsSourceOwner, 0, WindowInsets.Type.mandatorySystemGestures());
-        if (handlingGesture) {
-            mandatoryGestureProvider.setInsetsSize(Insets.of(0, 0, 0, gestureHeight));
+        final Insets mandatoryInsets = handlingGesture ? Insets.of(0, 0, 0, gestureHeight) : null;
+        if (mandatoryInsets != null) {
+            mandatoryGestureProvider.setInsetsSize(mandatoryInsets);
         }
+        mandatoryGestureProvider.setInsetsSizeOverrides(
+                new InsetsFrameProvider.InsetsSizeOverride[] {
+                        new InsetsFrameProvider.InsetsSizeOverride(
+                                WindowManager.LayoutParams.TYPE_INPUT_METHOD,
+                                hideImeSpace ? Insets.NONE : mandatoryInsets)
+                });
         final int gestureInsetsLeft = handlingGesture
                 ? mEdgeBackGestureHandler.getEdgeWidthLeft() : 0;
         final int gestureInsetsRight = handlingGesture

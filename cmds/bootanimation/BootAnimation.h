@@ -193,7 +193,7 @@ private:
     status_t initTexture(FileMap* map, int* width, int* height,
         bool premultiplyAlpha = true);
     status_t initFont(Font* font, const char* fallback);
-    void initShaders();
+    void initShaders(bool disableDynamicColoring = false);
     bool android(const Display& display);
     bool liveBoot(const Display& display, const std::string& propSpec);
     status_t initDisplaysAndSurfaces();

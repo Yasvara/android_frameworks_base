@@ -519,6 +519,24 @@ public class NotificationIconContainer extends ViewGroup {
             mLastVisibleIconState = mIconStates.get(lastChild);
             mFirstVisibleIconState = mIconStates.get(getChildAt(0));
         }
+        // Center AOD notification app icons horizontally to match Studio AOD default layout 1:1.
+        if (getId() == R.id.aod_notification_icon_container
+                && childCount > 0
+                && getActualWidth() > 0) {
+            final float startX = getLeftBound();
+            final float contentW = Math.max(0f, translationX - startX);
+            final float centeredStart = (getActualWidth() - contentW) * 0.5f;
+            final float shift = centeredStart - startX;
+            if (Math.abs(shift) > 0.5f) {
+                for (int i = 0; i < childCount; i++) {
+                    View view = getChildAt(i);
+                    IconState iconState = mIconStates.get(view);
+                    if (iconState != null && iconState.iconAppearAmount == 1.0f) {
+                        iconState.setXTranslation(iconState.getXTranslation() + shift);
+                    }
+                }
+            }
+        }
         if (isLayoutRtl()) {
             for (int i = 0; i < childCount; i++) {
                 View view = getChildAt(i);

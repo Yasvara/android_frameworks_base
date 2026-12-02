@@ -54,13 +54,21 @@ object KeyguardPreviewConstants {
     const val KEY_YAS_CLOCK_FACE = "clock_face"
     // Where the clock sits: 0 top, 1 bottom (Settings.Secure yasvara_lock_clock_placement).
     const val KEY_YAS_CLOCK_PLACEMENT = "clock_placement"
+    // Continuous AOD preview draft controls.
+    const val KEY_YAS_DOZE_AMOUNT = "yas_doze_amount"
+    const val KEY_YAS_AOD_MODE = "yas_aod_mode"
+    const val KEY_YAS_AOD_CLOCK_FACE = "yas_aod_clock_face"
+    const val KEY_YAS_AOD_DATE_STYLE = "yas_aod_date_style"
+    const val KEY_YAS_AOD_WALLPAPER_PATH = "yas_aod_wallpaper_path"
     // A Bundle of element name to Rect.
     const val KEY_YAS_BOUNDS = "bounds"
     const val YAS_ELEMENT_CLOCK = "clock"
     const val YAS_ELEMENT_DATE = "date"
     const val YAS_ELEMENT_UDFPS = "udfps"
+    const val YAS_ELEMENT_CHARGING = "charging"
     const val YAS_ELEMENT_START_SHORTCUT = "start_shortcut"
     const val YAS_ELEMENT_END_SHORTCUT = "end_shortcut"
+    const val YAS_ELEMENT_AOD_NOTIFS = "aod_notifications"
 
     // Message IDs
     const val MESSAGE_ID_DEFAULT_PREVIEW = 707

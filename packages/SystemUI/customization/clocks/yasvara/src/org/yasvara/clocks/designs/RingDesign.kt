@@ -22,6 +22,7 @@ import org.yasvara.clocks.R
 object RingDesign : ClockDesign("YAS_RING", R.string.clock_ring_name, R.string.clock_ring_description) {
     override val aspect = 1f
     override val supportsSeconds = true
+    override val preserveCircleAspect = true
 
     override fun drawLarge(canvas: Canvas, frame: ClockFrame, width: Float, height: Float) {
         val stroke = width * 0.045f
