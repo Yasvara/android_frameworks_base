@@ -42,13 +42,19 @@ import com.android.server.art.ArtManagerLocal;
 import com.android.server.art.model.DexoptResult;
 import com.android.server.pm.DexOptHelper;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import yasvara.padat.IPadat;
 
@@ -121,6 +127,53 @@ public final class PadatService extends IYasvaraPadat.Stub {
     private final Runnable mMaintRunnable = this::runIdleMaintenance;
     private final Runnable mPostSessionSyncRunnable = this::runPostSessionSync;
 
+    private static final int MAX_PARALLEL_APPS = 3;
+    private final Object mQueueLock = new Object();
+    private final Object mPolicyWriteLock = new Object();
+    private final ArrayList<BatchItem> mBatchItems = new ArrayList<>();
+    private final ExecutorService mBatchPool;
+    private int mActiveBatchWorkers = 0;
+    private volatile boolean mBatchRunning = false;
+    private volatile boolean mBatchCancelled = false;
+    private volatile String mBatchRunningPolicy = "skip";
+
+    private static final class BatchItem {
+        final String pkg;
+        final String label;
+        final String action; // "compress", "sync", "decompress"
+        final String runningPolicy; // "skip", "force_stop", "continue"
+        final boolean useSavedPolicy;
+        final boolean keepAppScopes;
+        final String preset;
+        final int algo;
+        final int level;
+        final int clusterKb;
+        final int scopeMask;
+
+        volatile String state = "queued"; // queued, running, done, skipped, error, cancelled
+        volatile String message = "";
+        volatile long savedDeltaBytes = 0L;
+        volatile long compressedFiles = 0L;
+        volatile long decompressedFiles = 0L;
+        volatile long skippedProbe = 0L;
+
+        BatchItem(String pkg, String label, String action, String runningPolicy,
+                boolean useSavedPolicy, boolean keepAppScopes, String preset, int algo,
+                int level, int clusterKb, int scopeMask) {
+            this.pkg = pkg;
+            this.label = label;
+            this.action = action;
+            this.runningPolicy = runningPolicy;
+            this.useSavedPolicy = useSavedPolicy;
+            this.keepAppScopes = keepAppScopes;
+            this.preset = preset;
+            this.algo = algo;
+            this.level = level;
+            this.clusterKb = clusterKb;
+            this.scopeMask = scopeMask;
+        }
+    }
+
     private static final class AppPolicyCache {
         final String mode; // "off", "fast", "balanced", "max", "custom"
         final int algo;    // 0=lz4, 1=lz4hc, 2=zstd
@@ -145,6 +198,23 @@ public final class PadatService extends IYasvaraPadat.Stub {
         mWorkerThread.start();
         mWorkerHandler = new Handler(mWorkerThread.getLooper());
         mWorkerExecutor = new HandlerExecutor(mWorkerHandler);
+        final AtomicInteger batchSeq = new AtomicInteger(1);
+        final ThreadPoolExecutor batchPool = new ThreadPoolExecutor(
+                MAX_PARALLEL_APPS,
+                MAX_PARALLEL_APPS,
+                30L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                r -> {
+                    final Thread t = new Thread(() -> {
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                        r.run();
+                    }, "PadatBatch-" + batchSeq.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                });
+        batchPool.allowCoreThreadTimeOut(true);
+        mBatchPool = batchPool;
         sInstance = this;
 
         registerReceivers();
@@ -167,6 +237,13 @@ public final class PadatService extends IYasvaraPadat.Stub {
         mContext.registerReceiverForAllUsers(new BroadcastReceiver() {
             @Override
             public void onReceive(Context ctx, Intent intent) {
+                final String act = intent.getAction();
+                // On app update Android broadcasts PACKAGE_ADDED (EXTRA_REPLACING=true) followed
+                // immediately by PACKAGE_REPLACED. Skip the first to avoid duplicate sync work.
+                if (Intent.ACTION_PACKAGE_ADDED.equals(act)
+                        && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
+                    return;
+                }
                 final Uri data = intent.getData();
                 if (data == null) return;
                 final String pkg = data.getSchemeSpecificPart();
@@ -281,9 +358,12 @@ public final class PadatService extends IYasvaraPadat.Stub {
 
     private void onBootCompleted() {
         hookArtDexoptCallback();
-        // Zero boot overhead when Padat has never been configured: do not wake padatd on boot
-        // unless a policy file already exists.
-        if (!POLICY_FILE.exists()) {
+        // Zero boot overhead when Padat has never been configured: only skip waking padatd when
+        // `/data/system/padat` is actually traversable AND `policy.json` is absent. Never mark
+        // `mPolicyLoaded = true` on EACCES / SELinux denial so hooks don't go permanently blind.
+        final File policyDir = POLICY_FILE.getParentFile();
+        if (policyDir != null && policyDir.isDirectory() && policyDir.canExecute()
+                && !POLICY_FILE.exists()) {
             synchronized (mPolicyLock) {
                 mPolicyLoaded = true;
             }
@@ -335,6 +415,7 @@ public final class PadatService extends IYasvaraPadat.Stub {
     public static void onInstallStage(@Nullable String packageName, @Nullable File stageDir) {
         final PadatService svc = sInstance;
         if (svc == null || TextUtils.isEmpty(packageName) || stageDir == null) return;
+        svc.ensurePolicyLoaded();
         final AppPolicyCache ap = svc.getCachedAppPolicy(packageName);
         final int algo;
         final int level;
@@ -382,12 +463,19 @@ public final class PadatService extends IYasvaraPadat.Stub {
                 // and releases newly written blocks cleanly.
                 final int tier1Scopes = ap.scopeMask & SCOPE_TIER1;
                 if (tier1Scopes != 0) {
-                    d.syncPackageJson(pkg, ap.algo, ap.level, ap.clusterKb, tier1Scopes);
+                    final String rep = d.syncPackageJson(
+                            pkg, ap.algo, ap.level, ap.clusterKb, tier1Scopes);
+                    if (rep != null && rep.contains("\"busy\"")) {
+                        mWorkerHandler.postDelayed(() -> onPackageInstalledOrUpdated(pkg), 8_000L);
+                    }
                 }
                 return;
             }
             if (mAutoTier1) {
-                d.syncPackageJson(pkg, 0, 0, 16, SCOPE_TIER1);
+                final String rep = d.syncPackageJson(pkg, 0, 0, 16, SCOPE_TIER1);
+                if (rep != null && rep.contains("\"busy\"")) {
+                    mWorkerHandler.postDelayed(() -> onPackageInstalledOrUpdated(pkg), 8_000L);
+                }
             }
         } catch (Exception e) {
             Slog.w(TAG, "Post-install sync failed for " + pkg + ": " + e.getMessage());
@@ -411,12 +499,19 @@ public final class PadatService extends IYasvaraPadat.Stub {
             }
             if (ap != null && (ap.scopeMask & SCOPE_ART_OAT) != 0) {
                 d.applyDirProfile(oatDir.getAbsolutePath(), ap.algo, ap.level, ap.clusterKb);
-                d.syncPackageJson(pkg, ap.algo, ap.level, ap.clusterKb, SCOPE_ART_OAT);
+                final String rep = d.syncPackageJson(
+                        pkg, ap.algo, ap.level, ap.clusterKb, SCOPE_ART_OAT);
+                if (rep != null && rep.contains("\"busy\"")) {
+                    mWorkerHandler.postDelayed(() -> handlePackageArtifactsPostDexopt(pkg), 8_000L);
+                }
                 return;
             }
             if (mAutoTier1) {
                 d.applyDirProfile(oatDir.getAbsolutePath(), 0, 0, 16);
-                d.syncPackageJson(pkg, 0, 0, 16, SCOPE_ART_OAT);
+                final String rep = d.syncPackageJson(pkg, 0, 0, 16, SCOPE_ART_OAT);
+                if (rep != null && rep.contains("\"busy\"")) {
+                    mWorkerHandler.postDelayed(() -> handlePackageArtifactsPostDexopt(pkg), 8_000L);
+                }
             }
         } catch (Exception e) {
             Slog.w(TAG, "Post-dexopt release failed for " + pkg + ": " + e.getMessage());
@@ -522,6 +617,7 @@ public final class PadatService extends IYasvaraPadat.Stub {
         if (TextUtils.isEmpty(json)) return;
         try {
             final JSONObject root = new JSONObject(json);
+            if (root.has("error")) return;
             final boolean autoTier1 = root.optBoolean("auto_tier1", false);
             final ArrayMap<String, AppPolicyCache> map = new ArrayMap<>();
             JSONObject apps = root.optJSONObject("packages");
@@ -571,6 +667,12 @@ public final class PadatService extends IYasvaraPadat.Stub {
         if ("lz4hc".equalsIgnoreCase(name)) return 1;
         if ("zstd".equalsIgnoreCase(name)) return 2;
         return 0;
+    }
+
+    static String algoIdToName(int algo) {
+        if (algo == 1) return "lz4hc";
+        if (algo == 2) return "zstd";
+        return "lz4";
     }
 
     private void scheduleDaemonRelease() {
@@ -858,6 +960,416 @@ public final class PadatService extends IYasvaraPadat.Stub {
         }
     }
 
+    @Override
+    public int enqueueBatchJson(String batchJson) {
+        enforceManage();
+        if (TextUtils.isEmpty(batchJson)) return -22; // EINVAL
+        final long ident = Binder.clearCallingIdentity();
+        try {
+            final JSONObject root = new JSONObject(batchJson);
+            final String runningPolicy = root.optString("running_policy", "skip");
+            final JSONArray arr = root.optJSONArray("items");
+            if (arr == null || arr.length() == 0) return 0;
+
+            final ArrayList<BatchItem> incoming = new ArrayList<>(arr.length());
+            for (int i = 0; i < arr.length(); i++) {
+                final JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                final String pkg = o.optString("package", "").trim();
+                if (pkg.isEmpty()) continue;
+                final String label = o.optString("label", pkg);
+                final String action = o.optString("action", "compress");
+                final boolean useSaved = o.optBoolean("use_saved_policy", false);
+                final boolean keepScopes = o.optBoolean("keep_app_scopes", false);
+                final String preset = o.optString("preset", "custom");
+                final int algo = o.has("algo_id")
+                        ? o.optInt("algo_id", 2)
+                        : algoNameToId(o.optString("algo", "zstd"));
+                final int level = o.optInt("level", 3);
+                final int clusterKb = o.optInt("cluster_kb", 64);
+                int mask = o.optInt("scope_mask", -1);
+                if (mask < 0) {
+                    mask = 0;
+                    if (o.optBoolean("apk_lib", true)) mask |= SCOPE_APK_LIB;
+                    if (o.optBoolean("art_oat", true)) mask |= SCOPE_ART_OAT;
+                    if (o.optBoolean("external_data", false)) mask |= SCOPE_EXT_DATA;
+                    if (o.optBoolean("obb", false)) mask |= SCOPE_OBB;
+                    if (o.optBoolean("internal_files", false)) mask |= SCOPE_INTERNAL;
+                }
+                final String itemPolicy = o.optString("running_policy", runningPolicy);
+                incoming.add(new BatchItem(pkg, label, action, itemPolicy, useSaved, keepScopes,
+                        preset, algo, level, clusterKb, mask));
+            }
+            if (incoming.isEmpty()) return 0;
+
+            final int totalSize;
+            synchronized (mQueueLock) {
+                if (!mBatchRunning && mActiveBatchWorkers == 0) {
+                    mBatchItems.clear();
+                    mBatchCancelled = false;
+                }
+                mBatchCancelled = false;
+                mBatchRunningPolicy = runningPolicy;
+                for (BatchItem item : incoming) {
+                    boolean dup = false;
+                    for (BatchItem ex : mBatchItems) {
+                        if (ex.pkg.equals(item.pkg)
+                                && ("queued".equals(ex.state) || "running".equals(ex.state))) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        mBatchItems.add(item);
+                    }
+                }
+                totalSize = mBatchItems.size();
+                dispatchBatchLocked();
+            }
+            return totalSize;
+        } catch (Exception e) {
+            Slog.w(TAG, "enqueueBatchJson failed: " + e.getMessage());
+            return -22;
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    @Override
+    public String getQueueJson() {
+        enforceManage();
+        try {
+            final JSONObject root = new JSONObject();
+            final JSONArray itemsArr = new JSONArray();
+            final JSONArray activePkgsArr = new JSONArray();
+            int done = 0;
+            int skipped = 0;
+            int errors = 0;
+            int queued = 0;
+            int activeCount = 0;
+            String firstActivePkg = "";
+            String firstActiveLabel = "";
+            String firstActiveAction = "";
+            int firstActiveIdx = -1;
+            final boolean running;
+            final String runningPolicy;
+            final int total;
+            synchronized (mQueueLock) {
+                running = mBatchRunning;
+                runningPolicy = mBatchRunningPolicy;
+                total = mBatchItems.size();
+                for (int i = 0; i < mBatchItems.size(); i++) {
+                    final BatchItem it = mBatchItems.get(i);
+                    final String st = it.state;
+                    if ("done".equals(st)) done++;
+                    else if ("skipped".equals(st) || "cancelled".equals(st)) skipped++;
+                    else if ("error".equals(st)) errors++;
+                    else if ("queued".equals(st)) queued++;
+                    else if ("running".equals(st)) {
+                        activeCount++;
+                        activePkgsArr.put(it.pkg);
+                        if (firstActivePkg.isEmpty()) {
+                            firstActivePkg = it.pkg;
+                            firstActiveLabel = it.label;
+                            firstActiveAction = it.action;
+                            firstActiveIdx = i;
+                        }
+                    }
+                    final JSONObject o = new JSONObject();
+                    o.put("package", it.pkg);
+                    o.put("label", it.label);
+                    o.put("action", it.action);
+                    o.put("state", st);
+                    o.put("message", it.message != null ? it.message : "");
+                    o.put("saved_delta_bytes", it.savedDeltaBytes);
+                    o.put("compressed_files", it.compressedFiles);
+                    o.put("decompressed_files", it.decompressedFiles);
+                    o.put("skipped_probe", it.skippedProbe);
+                    itemsArr.put(o);
+                }
+            }
+            root.put("running", running);
+            root.put("running_policy", runningPolicy);
+            root.put("total", total);
+            root.put("done", done);
+            root.put("skipped", skipped);
+            root.put("errors", errors);
+            root.put("queued", queued);
+            root.put("active_count", activeCount);
+            root.put("max_parallel", MAX_PARALLEL_APPS);
+            root.put("current_index", firstActiveIdx);
+            root.put("active_package", firstActivePkg);
+            root.put("active_label", firstActiveLabel);
+            root.put("active_action", firstActiveAction);
+            root.put("active_packages", activePkgsArr);
+            root.put("items", itemsArr);
+            return root.toString();
+        } catch (Exception e) {
+            return "{\"running\":false,\"total\":0,\"items\":[]}";
+        }
+    }
+
+    @Override
+    public void cancelQueue() {
+        enforceManage();
+        mBatchCancelled = true;
+        synchronized (mQueueLock) {
+            for (BatchItem it : mBatchItems) {
+                if ("queued".equals(it.state)) {
+                    it.state = "cancelled";
+                    it.message = "Cancelled";
+                }
+            }
+        }
+        final long ident = Binder.clearCallingIdentity();
+        try {
+            final IPadat d = peekDaemon();
+            if (d != null) {
+                d.cancelJob();
+            }
+        } catch (RemoteException ignored) {
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    @Override
+    public void cancelPackage(String pkg) {
+        enforceManage();
+        if (TextUtils.isEmpty(pkg)) return;
+        boolean needDaemonCancel = false;
+        synchronized (mQueueLock) {
+            for (BatchItem it : mBatchItems) {
+                if (pkg.equals(it.pkg)) {
+                    if ("queued".equals(it.state)) {
+                        it.state = "cancelled";
+                        it.message = "Cancelled";
+                    } else if ("running".equals(it.state)) {
+                        needDaemonCancel = true;
+                    }
+                }
+            }
+        }
+        if (needDaemonCancel || true) {
+            final long ident = Binder.clearCallingIdentity();
+            try {
+                final IPadat d = peekDaemon();
+                if (d != null) {
+                    d.cancelPackage(pkg);
+                }
+            } catch (RemoteException ignored) {
+            } finally {
+                Binder.restoreCallingIdentity(ident);
+            }
+        }
+    }
+
+    /** Dispatches up to {@value #MAX_PARALLEL_APPS} queued items concurrently on {@code mBatchPool}. */
+    private void dispatchBatchLocked() {
+        if (mBatchCancelled) return;
+        final ActivityManager am = mContext.getSystemService(ActivityManager.class);
+        while (mActiveBatchWorkers < MAX_PARALLEL_APPS) {
+            BatchItem nextItem = null;
+            for (int i = 0; i < mBatchItems.size(); i++) {
+                final BatchItem cand = mBatchItems.get(i);
+                if ("queued".equals(cand.state)) {
+                    nextItem = cand;
+                    break;
+                }
+            }
+            if (nextItem == null) break;
+            final BatchItem item = nextItem;
+            item.state = "running";
+            mActiveBatchWorkers++;
+            mBatchRunning = true;
+            mBatchPool.execute(() -> {
+                try {
+                    ensurePolicyLoaded();
+                    runSingleBatchItem(item, item.runningPolicy, am);
+                } catch (Throwable t) {
+                    item.state = "error";
+                    item.message = String.valueOf(t.getMessage());
+                } finally {
+                    synchronized (mQueueLock) {
+                        mActiveBatchWorkers--;
+                        if (mBatchCancelled) {
+                            for (BatchItem rem : mBatchItems) {
+                                if ("queued".equals(rem.state)) {
+                                    rem.state = "cancelled";
+                                    rem.message = "Cancelled";
+                                }
+                            }
+                        } else {
+                            dispatchBatchLocked();
+                        }
+                        if (mActiveBatchWorkers == 0) {
+                            boolean anyPending = false;
+                            for (BatchItem rem : mBatchItems) {
+                                if ("queued".equals(rem.state) || "running".equals(rem.state)) {
+                                    anyPending = true;
+                                    break;
+                                }
+                            }
+                            if (!anyPending) {
+                                mBatchRunning = false;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    private void runSingleBatchItem(@NonNull BatchItem item, @NonNull String runningPolicy,
+            @Nullable ActivityManager am) {
+        final IPadat d = requireDaemon();
+        if (d == null) {
+            item.state = "error";
+            item.message = "padatd_unavailable";
+            return;
+        }
+
+        final AppPolicyCache saved = getCachedAppPolicy(item.pkg);
+        final String effPreset;
+        final int effAlgo;
+        final int effLevel;
+        final int effClusterKb;
+        final int effScopeMask;
+
+        if ("decompress".equals(item.action) || "off".equals(item.preset)) {
+            effPreset = "off";
+            effAlgo = 0;
+            effLevel = 0;
+            effClusterKb = 16;
+            effScopeMask = item.scopeMask != 0
+                    ? item.scopeMask
+                    : (SCOPE_APK_LIB | SCOPE_ART_OAT | SCOPE_EXT_DATA | SCOPE_OBB | SCOPE_INTERNAL);
+        } else if (item.useSavedPolicy) {
+            if (saved == null || "off".equals(saved.mode)) {
+                item.state = "skipped";
+                item.message = "No saved policy";
+                return;
+            }
+            effPreset = saved.mode;
+            effAlgo = saved.algo;
+            effLevel = saved.level;
+            effClusterKb = saved.clusterKb;
+            effScopeMask = saved.scopeMask != 0 ? saved.scopeMask : SCOPE_TIER1;
+        } else {
+            effPreset = item.preset;
+            effAlgo = item.algo;
+            effLevel = item.level;
+            effClusterKb = item.clusterKb;
+            effScopeMask = (item.keepAppScopes && saved != null && saved.scopeMask != 0)
+                    ? saved.scopeMask
+                    : (item.scopeMask != 0 ? item.scopeMask : SCOPE_TIER1);
+        }
+
+        final boolean forceStop = "force_stop".equals(runningPolicy);
+        final boolean allowRunning = forceStop || "continue".equals(runningPolicy);
+        if (forceStop && am != null) {
+            try {
+                am.forceStopPackageAsUser(item.pkg, UserHandle.USER_CURRENT);
+                SystemClock.sleep(250);
+            } catch (Exception ignored) {
+            }
+        }
+
+        final String rawRep;
+        try {
+            if ("decompress".equals(item.action) || "off".equals(effPreset)) {
+                rawRep = d.decompressPackageJson(item.pkg, effScopeMask, allowRunning);
+            } else if ("sync".equals(item.action) && item.useSavedPolicy) {
+                rawRep = d.compressPackageJson(item.pkg, effAlgo, effLevel, effClusterKb,
+                        effScopeMask, allowRunning);
+            } else {
+                rawRep = d.compressPackageJson(item.pkg, effAlgo, effLevel, effClusterKb,
+                        effScopeMask, allowRunning);
+            }
+        } catch (Exception e) {
+            item.state = "error";
+            item.message = String.valueOf(e.getMessage());
+            return;
+        }
+
+        try {
+            final JSONObject o = new JSONObject(rawRep);
+            if (o.has("error")) {
+                item.state = "error";
+                item.message = o.optString("error", "error");
+                return;
+            }
+            if (o.optBoolean("cancelled", false)) {
+                item.state = "cancelled";
+                item.message = "Cancelled";
+                return;
+            }
+            if (o.optBoolean("refused_running", false)) {
+                item.state = "skipped";
+                item.message = "Skipped (app active)";
+                return;
+            }
+            item.savedDeltaBytes = o.optLong("saved_delta_bytes", 0L);
+            item.compressedFiles = o.optLong("compressed_files", 0L);
+            item.decompressedFiles = o.optLong("decompressed_files", 0L);
+            item.skippedProbe = o.optLong("skipped_probe", 0L);
+
+            // Commit policy.json ONLY after a non-refused, non-cancelled run so disk & policy stay in sync.
+            if ("decompress".equals(item.action) || "off".equals(effPreset)) {
+                persistPackagePolicyUpdate(d, item.pkg, null);
+                item.message = "Decompressed " + item.decompressedFiles + " files";
+            } else {
+                if (!item.useSavedPolicy) {
+                    persistPackagePolicyUpdate(d, item.pkg,
+                            new AppPolicyCache(effPreset, effAlgo, effLevel, effClusterKb,
+                                    effScopeMask));
+                }
+                item.message = item.compressedFiles + " compressed · " + item.skippedProbe + " skipped";
+            }
+            item.state = "done";
+        } catch (Exception e) {
+            item.state = "error";
+            item.message = "parse_error";
+        }
+    }
+
+    private void persistPackagePolicyUpdate(@NonNull IPadat d, @NonNull String pkg,
+            @Nullable AppPolicyCache entry) {
+        synchronized (mPolicyWriteLock) {
+            try {
+                final String curJson = d.getPolicyJson();
+                final JSONObject root = TextUtils.isEmpty(curJson)
+                        ? new JSONObject() : new JSONObject(curJson);
+                JSONObject pkgs = root.optJSONObject("packages");
+                if (pkgs == null) {
+                    pkgs = new JSONObject();
+                    root.put("packages", pkgs);
+                }
+                if (entry == null || "off".equals(entry.mode)) {
+                    pkgs.remove(pkg);
+                } else {
+                    final JSONObject po = new JSONObject();
+                    po.put("preset", entry.mode);
+                    po.put("algo", algoIdToName(entry.algo));
+                    po.put("level", entry.level);
+                    po.put("cluster_kb", entry.clusterKb);
+                    po.put("apk_lib", (entry.scopeMask & SCOPE_APK_LIB) != 0);
+                    po.put("art_oat", (entry.scopeMask & SCOPE_ART_OAT) != 0);
+                    po.put("external_data", (entry.scopeMask & SCOPE_EXT_DATA) != 0);
+                    po.put("obb", (entry.scopeMask & SCOPE_OBB) != 0);
+                    po.put("internal_files", (entry.scopeMask & SCOPE_INTERNAL) != 0);
+                    pkgs.put(pkg, po);
+                }
+                final String nextJson = root.toString();
+                if (d.setPolicyJson(nextJson) == 0) {
+                    parseAndCachePolicy(nextJson);
+                }
+            } catch (Exception e) {
+                Slog.w(TAG, "persistPackagePolicyUpdate(" + pkg + ") failed: " + e.getMessage());
+            }
+        }
+    }
+
     long cleanupStaleTempsInternal() {
         try {
             final IPadat d = requireDaemon();
@@ -876,11 +1388,20 @@ public final class PadatService extends IYasvaraPadat.Stub {
     @Override
     protected void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
         if (!com.android.internal.util.DumpUtils.checkDumpPermission(mContext, TAG, pw)) return;
+        final boolean polLoaded;
+        final int polCount;
+        synchronized (mPolicyLock) {
+            polLoaded = mPolicyLoaded;
+            polCount = mAppPolicies.size();
+        }
         pw.println("PadatService:");
         pw.println("  dexoptHooked=" + mDexoptHooked
+                + " policyLoaded=" + polLoaded
+                + " cachedPolicies=" + polCount
                 + " autoTier1=" + mAutoTier1
                 + " userPaused=" + mUserPaused
-                + " gamePaused=" + mGamePaused);
+                + " gamePaused=" + mGamePaused
+                + " batchRunning=" + mBatchRunning);
         final IPadat d = peekDaemon();
         pw.println("  daemonAlive=" + (d != null));
         if (d != null) {

@@ -65,6 +65,13 @@ final class PadatShellCommand extends ShellCommand {
                     mService.cancelJob();
                     pw.println("{\"cancelled\":true}");
                     return 0;
+                case "queue":
+                    pw.println(mService.getQueueJson());
+                    return 0;
+                case "cancel-queue":
+                    mService.cancelQueue();
+                    pw.println("{\"cancelled_queue\":true}");
+                    return 0;
                 case "cleanup": {
                     final long n = mService.cleanupStaleTempsInternal();
                     pw.println("{\"removed\":" + n + "}");
@@ -199,10 +206,11 @@ final class PadatShellCommand extends ShellCommand {
         pw.println("  cmd padat policy [get | auto-tier1 on|off]");
         pw.println("  cmd padat scan <pkg> [--preset fast|balanced|max] [--tier1|--full]");
         pw.println("  cmd padat compress <pkg> [--preset fast|balanced|max] [--algo lz4|lz4hc|zstd]");
-        pw.println("                           [--level 1-9] [--cluster 16k|32k|64k|128k]");
+        pw.println("                           [--level 1-22] [--cluster 16k|32k|64k|128k|256k]");
         pw.println("                           [--tier1|--full|--internal] [--force-stop|--force-running]");
         pw.println("  cmd padat decompress <pkg> [--tier1] [--force-running]");
         pw.println("  cmd padat sync <pkg>");
+        pw.println("  cmd padat queue | cancel-queue");
         pw.println("  cmd padat release <path>");
         pw.println("  cmd padat pause | resume | cancel | cleanup");
     }

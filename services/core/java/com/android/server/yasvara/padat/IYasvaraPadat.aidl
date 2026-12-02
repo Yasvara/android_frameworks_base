@@ -45,4 +45,19 @@ interface IYasvaraPadat {
 
     /** Cancels any active compression/decompression job at the next chunk boundary. */
     void cancelJob();
+
+    /**
+     * Enqueues a sequential multi-app batch job in {@code system_server} so processing continues
+     * even if the UI closes. Returns total queued items (or negative error code).
+     */
+    int enqueueBatchJson(String batchJson);
+
+    /** Returns current/last batch queue state and per-item results as JSON. */
+    String getQueueJson();
+
+    /** Cancels any active job and clears all pending items in the batch queue. */
+    void cancelQueue();
+
+    /** Cancels or dequeues a single package without interrupting other parallel jobs. */
+    void cancelPackage(String pkg);
 }
