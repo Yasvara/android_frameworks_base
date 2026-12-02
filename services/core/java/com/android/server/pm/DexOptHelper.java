@@ -39,6 +39,7 @@ import android.content.pm.Flags;
 import android.content.pm.IPackageManagerNative;
 import android.content.pm.IStagedApexObserver;
 import android.content.pm.PackageManager;
+import android.os.PowerManager;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.SystemClock;
@@ -50,6 +51,7 @@ import android.util.Log;
 import android.util.Slog;
 import android.util.jar.StrictJarFile;
 
+import com.android.internal.os.BackgroundThread;
 import com.android.internal.util.FrameworkStatsLog;
 import com.android.internal.util.IndentingPrintWriter;
 import com.android.server.LocalManagerRegistry;
@@ -127,6 +129,33 @@ public final class DexOptHelper {
 
         getArtManagerLocal()
                 .onBoot(reason, null /* progressCallbackExecutor */, null /* progressCallback */);
+        schedulePostBootDexopt();
+    }
+
+    // Boot reasons compile with a cheap filter so the first boot is not held on the boot
+    // animation; the bg-dexopt filter is applied once the user is in, instead of waiting for
+    // the next idle-and-charging window.
+    private void schedulePostBootDexopt() {
+        final long delayMs = SystemProperties.getLong("pm.dexopt.post-boot-delay-ms", 60_000L);
+        if (delayMs < 0) {
+            return;
+        }
+        final Context context = mPm.mContext;
+        context.registerReceiver(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context ctx, Intent intent) {
+                ctx.unregisterReceiver(this);
+                BackgroundThread.getHandler().postDelayed(() -> {
+                    PowerManager pm = ctx.getSystemService(PowerManager.class);
+                    if (pm != null && pm.isPowerSaveMode()) {
+                        Slog.i(TAG, "Post-boot dexopt deferred to the idle job: power save on");
+                        return;
+                    }
+                    Slog.i(TAG, "Starting post-boot dexopt");
+                    getArtManagerLocal().startBackgroundDexoptJob();
+                }, delayMs);
+            }
+        }, new IntentFilter(Intent.ACTION_BOOT_COMPLETED));
     }
 
      /**
