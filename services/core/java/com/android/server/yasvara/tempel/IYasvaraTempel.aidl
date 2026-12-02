@@ -45,6 +45,14 @@ interface IYasvaraTempel {
     /** Sets scripted ISO-DEP APDU rules ("REQHEX -> RSPHEX" per line) on an existing profile. */
     boolean setApduRules(int profileId, String rulesText);
 
+    /** Returns formatted scripted ISO-DEP APDU rules for profileId (empty string if none). */
+    String getApduRules(int profileId);
+
+    /** Returns all unique HCE AIDs extracted from vaulted APDU rules plus NDEF AID. */
+    String[] getDynamicHceAids();
+
+    boolean isListenOnlyActive();
+
     boolean removeProfile(int profileId);
     byte[] getProfilePayload(int profileId);
 

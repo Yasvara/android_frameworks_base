@@ -50,21 +50,22 @@ public final class YasvaraTempelService extends IYasvaraTempel.Stub {
     private static final String PERMISSION_MANAGE = "yasvara.permission.MANAGE_TEMPEL";
     private static final long SAVE_DELAY_MS = 350L;
 
-    // RF_DISCOVER_CMD payload: Poll A (00 01), Poll B (01 01), Poll F (02 01),
-    // Listen A (80 01), Listen B (81 01), Listen F (82 01).
-    private static final byte[] RF_DISCOVER_ALL = new byte[]{
-            0x06,
-            0x00, 0x01,
-            0x01, 0x01,
-            0x02, 0x01,
+    // RF_DISCOVER_CMD Listen-Only payload: Listen A (80 01), Listen B (81 01), Listen F (82 01).
+    private static final byte[] RF_DISCOVER_LISTEN_ONLY = new byte[]{
+            0x03,
             (byte) 0x80, 0x01,
             (byte) 0x81, 0x01,
             (byte) 0x82, 0x01,
     };
 
+    private static final int FLAG_READER_DISABLE = 0x0;
+    private static final int FLAG_LISTEN_KEEP = 0x80000000;
+    private static final int FLAG_USE_ALL_TECH = 0xFF;
+
     private final Context mContext;
     private final Handler mIoHandler;
     private final Object mLock = new Object();
+    private final IBinder mDiscToken = new Binder();
     private final File mDir = new File(Environment.getDataSystemDirectory(), "yasvara");
     private final AtomicFile mVaultFile = new AtomicFile(new File(mDir, "tempel.vault"));
 
@@ -79,9 +80,11 @@ public final class YasvaraTempelService extends IYasvaraTempel.Stub {
     private Method mSetObserveM;
     private Method mIsObserveSupportedM;
     private Method mIsObserveEnabledM;
+    private Method mUpdateDiscTechM;
     private Method mOverwriteRoutingM;
 
     private boolean mDirtyTypeBF;
+    private boolean mListenOnlyActive;
     private boolean mRoutingOverridden;
     private boolean mShieldActive;
     private int mActiveKind = TempelNative.KIND_PAYMENT_WALLET;
@@ -173,6 +176,7 @@ public final class YasvaraTempelService extends IYasvaraTempel.Stub {
                     mIoHandler.removeCallbacks(mRevertTask);
                     synchronized (mLock) {
                         mDirtyTypeBF = false;
+                        mListenOnlyActive = false;
                         mRoutingOverridden = false;
                         mShieldActive = false;
                         // Clear temporary armed card state while NFC radio is OFF so UI never
@@ -263,6 +267,8 @@ public final class YasvaraTempelService extends IYasvaraTempel.Stub {
             mSetObserveM = iNfc.getMethod("setObserveMode", boolean.class, String.class);
             mIsObserveSupportedM = iNfc.getMethod("isObserveModeSupported");
             mIsObserveEnabledM = iNfc.getMethod("isObserveModeEnabled");
+            mUpdateDiscTechM = iNfc.getMethod("updateDiscoveryTechnology",
+                    IBinder.class, int.class, int.class, String.class);
 
             try {
                 final Method getCe = iNfc.getMethod("getNfcCardEmulationInterface");
@@ -332,7 +338,9 @@ public final class YasvaraTempelService extends IYasvaraTempel.Stub {
 
                     case TempelNative.KIND_UID_TYPE_A:
                         clearShieldAndTypeBFLocked();
-                        return applyListenALocked(false);
+                        final boolean okA = applyListenALocked(false);
+                        if (okA) setListenOnlyLocked(true);
+                        return okA;
 
                     case TempelNative.KIND_ISODEP_HCE:
                     case TempelNative.KIND_NDEF_T4T:
@@ -345,6 +353,7 @@ public final class YasvaraTempelService extends IYasvaraTempel.Stub {
                                     (byte) 0, (byte) 0, (byte) 0, new byte[0], (byte) 0, null);
                         }
                         overrideIsoDepToHostLocked(true);
+                        setListenOnlyLocked(true);
                         return true;
 
                     case TempelNative.KIND_UID_TYPE_B:
@@ -372,6 +381,9 @@ public final class YasvaraTempelService extends IYasvaraTempel.Stub {
             mSetObserveM.invoke(mNfcService, false, "android");
             mShieldActive = false;
         }
+        if (mListenOnlyActive) {
+            setListenOnlyLocked(false);
+        }
         if (mDirtyTypeBF) {
             mSendVendorM.invoke(mNfcService, 1, 0x01, 0x06, new byte[]{0x00});
             final byte[] rb = TempelNative.nativeBuildResetListenB();
@@ -382,6 +394,24 @@ public final class YasvaraTempelService extends IYasvaraTempel.Stub {
         }
         if (mRoutingOverridden) {
             overrideIsoDepToHostLocked(false);
+        }
+    }
+
+    private void setListenOnlyLocked(boolean enable) {
+        if (mUpdateDiscTechM == null) return;
+        try {
+            if (enable) {
+                mUpdateDiscTechM.invoke(
+                        mNfcService, mDiscToken, FLAG_READER_DISABLE, FLAG_LISTEN_KEEP, "android");
+                mListenOnlyActive = true;
+            } else {
+                mUpdateDiscTechM.invoke(
+                        mNfcService, mDiscToken, FLAG_USE_ALL_TECH, FLAG_USE_ALL_TECH, "android");
+                mListenOnlyActive = false;
+            }
+        } catch (Throwable t) {
+            final Throwable cause = t.getCause() != null ? t.getCause() : t;
+            Slog.w(TAG, "setListenOnly(" + enable + ") failed: " + cause);
         }
     }
 
@@ -429,12 +459,13 @@ public final class YasvaraTempelService extends IYasvaraTempel.Stub {
 
     private boolean applyTypeBOrFLocked(byte[] setConfigPayload) throws Throwable {
         if (setConfigPayload == null || setConfigPayload.length == 0) return false;
-        // Stop discovery -> program volatile RAM Type-B/F params -> restart discovery
+        // Stop discovery -> program volatile RAM Type-B/F params -> restart in pure Listen-Only mode
         mSendVendorM.invoke(mNfcService, 1, 0x01, 0x06, new byte[]{0x00});
         final int rc = (Integer) mSendVendorM.invoke(
                 mNfcService, 1, 0x00, 0x02, setConfigPayload);
-        mSendVendorM.invoke(mNfcService, 1, 0x01, 0x03, RF_DISCOVER_ALL);
+        mSendVendorM.invoke(mNfcService, 1, 0x01, 0x03, RF_DISCOVER_LISTEN_ONLY);
         mDirtyTypeBF = (rc == 0);
+        mListenOnlyActive = (rc == 0);
         return rc == 0;
     }
 
@@ -555,6 +586,32 @@ public final class YasvaraTempelService extends IYasvaraTempel.Stub {
     }
 
     @Override
+    public String getApduRules(int profileId) {
+        enforceManage();
+        synchronized (mLock) {
+            final String r = TempelNative.nativeGetApduRules(profileId);
+            return r != null ? r : "";
+        }
+    }
+
+    @Override
+    public String[] getDynamicHceAids() {
+        enforceManage();
+        synchronized (mLock) {
+            final String[] aids = TempelNative.nativeGetDynamicAids();
+            return aids != null ? aids : new String[0];
+        }
+    }
+
+    @Override
+    public boolean isListenOnlyActive() {
+        enforceManage();
+        synchronized (mLock) {
+            return mListenOnlyActive;
+        }
+    }
+
+    @Override
     public boolean removeProfile(int profileId) {
         enforceManage();
         final boolean wasActive;
@@ -667,6 +724,7 @@ public final class YasvaraTempelService extends IYasvaraTempel.Stub {
                 return "nfcOn=" + on
                         + "\tobserveSupported=" + obsSup
                         + "\tobserveEnabled=" + obsOn
+                        + "\tlistenOnly=" + mListenOnlyActive
                         + "\twallet=" + wallet
                         + "\tactiveId=" + TempelNative.nativeGetActiveId();
             }

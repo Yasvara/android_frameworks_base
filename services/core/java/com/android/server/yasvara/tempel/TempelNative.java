@@ -31,6 +31,8 @@ final class TempelNative {
             String walletPkg, byte[] uid, byte[] atqa, int sak, int ratsTb1,
             byte[] hist, byte[] appData, byte[] sysCode, byte[] pmm, byte[] payload);
     static native boolean nativeSetApduRules(int profileId, String rulesText);
+    static native String nativeGetApduRules(int profileId);
+    static native String[] nativeGetDynamicAids();
     static native boolean nativeRemoveProfile(int id);
     static native void nativeSetDefaultPayment(int id);
     static native int nativeGetActiveId();
