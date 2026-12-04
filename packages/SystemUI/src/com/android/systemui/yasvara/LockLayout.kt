@@ -33,6 +33,7 @@ import com.android.systemui.util.settings.SecureSettings
 import com.android.systemui.util.settings.SettingsProxyExt.observerFlow
 import dagger.Lazy
 import javax.inject.Inject
+import kotlin.math.abs
 import kotlin.math.min
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -322,6 +323,37 @@ data class ClockTransform(
         private val KNOWN_LAYERS = YAS_DEFAULT_LAYER_ORDER.toSet() + "status_bar"
 
         private const val TAG_LAST_YAS_TY = 0x7F590001
+        private const val TAG_LAST_YAS_EFFECT = 0x7F590005
+
+        private fun setPivotIfChanged(v: View, px: Float, py: Float) {
+            if (abs(v.pivotX - px) > 0.01f) v.pivotX = px
+            if (abs(v.pivotY - py) > 0.01f) v.pivotY = py
+        }
+
+        private fun setScaleIfChanged(v: View, sx: Float, sy: Float) {
+            if (abs(v.scaleX - sx) > 0.0005f) v.scaleX = sx
+            if (abs(v.scaleY - sy) > 0.0005f) v.scaleY = sy
+        }
+
+        private fun setTranslationIfChanged(v: View, tx: Float, ty: Float) {
+            if (abs(v.translationX - tx) > 0.01f) v.translationX = tx
+            if (abs(v.translationY - ty) > 0.01f) v.translationY = ty
+        }
+
+        private fun setRotationIfChanged(v: View, deg: Float) {
+            if (abs(v.rotation - deg) > 0.01f) v.rotation = deg
+        }
+
+        private fun setAlphaIfChanged(v: View, a: Float) {
+            if (abs(v.alpha - a) > 0.001f) v.alpha = a
+        }
+
+        fun clearEffectIfNeeded(v: View) {
+            if (v.getTag(TAG_LAST_YAS_EFFECT) != null) {
+                v.setTag(TAG_LAST_YAS_EFFECT, null)
+                v.setRenderEffect(null)
+            }
+        }
 
         private fun readStringList(j: JSONObject, key: String): List<String>? {
             if (!j.has(key)) return null
@@ -588,8 +620,7 @@ data class ClockTransform(
         ) {
             val d = v.resources.displayMetrics.density
             if (v.width > 0 && v.height > 0) {
-                v.pivotX = v.width * 0.5f
-                v.pivotY = v.height * 0.5f
+                setPivotIfChanged(v, v.width * 0.5f, v.height * 0.5f)
             }
             val dynamic = t.resizeMode == "dynamic"
             val isYasClock = v is org.yasvara.clocks.ClockFaceView
@@ -607,35 +638,36 @@ data class ClockTransform(
             }
             if (isYasClock && dynamic) {
                 val cv = v as org.yasvara.clocks.ClockFaceView
-                v.scaleX = baseScaleX * cv.dynamicOverflowScaleX
-                v.scaleY = baseScaleY * cv.dynamicOverflowScaleY
+                setScaleIfChanged(v, baseScaleX * cv.dynamicOverflowScaleX, baseScaleY * cv.dynamicOverflowScaleY)
             } else {
-                v.scaleX = baseScaleX * t.scaleX
-                v.scaleY = baseScaleY * t.scaleY
+                setScaleIfChanged(v, baseScaleX * t.scaleX, baseScaleY * t.scaleY)
             }
-            v.translationX = txPx
-            v.translationY = tyPx
-            v.rotation = t.rotationDeg
+            setTranslationIfChanged(v, txPx, tyPx)
+            setRotationIfChanged(v, t.rotationDeg)
 
             val isHidden = "clock" in t.hiddenLayers
             val effAlpha = if (isHidden) 0f else effectAlpha(t.effect)
             if (applyAlpha || isHidden) {
-                v.alpha = baseAlpha * effAlpha
+                setAlphaIfChanged(v, baseAlpha * effAlpha)
             }
-            v.setRenderEffect(
-                buildEffectRender(
-                    t.effect,
-                    d,
-                    isGlassDesign =
-                        isYasClock &&
-                            (v as org.yasvara.clocks.ClockFaceView).design.id == "YAS_GLASS_STRETCH",
+            val isGlassDesign =
+                isYasClock &&
+                    (v as org.yasvara.clocks.ClockFaceView).design.id == "YAS_GLASS_STRETCH"
+            val effKey =
+                if (t.effect == "solid" || (t.effect == "glass" && isGlassDesign)) null
+                else "${t.effect}:$isGlassDesign"
+            if (v.getTag(TAG_LAST_YAS_EFFECT) != effKey) {
+                v.setTag(TAG_LAST_YAS_EFFECT, effKey)
+                v.setRenderEffect(
+                    if (effKey == null) null
+                    else buildEffectRender(t.effect, d, isGlassDesign = isGlassDesign)
                 )
-            )
+            }
         }
 
         private fun applyRecursiveTextColor(view: View, color: Int) {
             if (view is android.widget.TextView) {
-                view.setTextColor(color)
+                if (view.currentTextColor != color) view.setTextColor(color)
             } else if (view is ViewGroup) {
                 for (i in 0 until view.childCount) {
                     applyRecursiveTextColor(view.getChildAt(i), color)
@@ -766,6 +798,8 @@ constructor(
         val DEFAULT_LAYER_ORDER: List<String> = YAS_DEFAULT_LAYER_ORDER
 
         private const val TAG_YAS_HIDDEN = 0x7F590002
+        private const val TAG_LAST_YAS_CHARGE_COLOR = 0x7F590006
+        private const val TAG_LAST_YAS_UDFPS_COLOR = 0x7F590007
 
         private val DATE_VIEW_IDS = intArrayOf(
             R.id.keyguard_slice_view,
@@ -809,13 +843,12 @@ constructor(
         private fun updateSlicePivot(sliceView: KeyguardSliceView) {
             if (sliceView.width <= 0 || sliceView.height <= 0) return
             val contentBounds = sliceView.computeVisibleContentBoundsLocal()
-            if (!contentBounds.isEmpty) {
-                sliceView.pivotX = contentBounds.centerX()
-                sliceView.pivotY = contentBounds.centerY()
-                return
-            }
-            sliceView.pivotX = sliceView.width * 0.5f
-            sliceView.pivotY = sliceView.height * 0.5f
+            val targetPx =
+                if (!contentBounds.isEmpty) contentBounds.centerX() else sliceView.width * 0.5f
+            val targetPy =
+                if (!contentBounds.isEmpty) contentBounds.centerY() else sliceView.height * 0.5f
+            if (abs(sliceView.pivotX - targetPx) > 0.01f) sliceView.pivotX = targetPx
+            if (abs(sliceView.pivotY - targetPy) > 0.01f) sliceView.pivotY = targetPy
         }
 
         @JvmStatic
@@ -846,21 +879,23 @@ constructor(
                     dv.setYasAodDateStyle(effectiveAodStyle)
                     updateSlicePivot(dv)
                 } else if (dv.width > 0 && dv.height > 0) {
-                    dv.pivotX = dv.width * 0.5f
-                    dv.pivotY = dv.height * 0.5f
+                    val px = dv.width * 0.5f
+                    val py = dv.height * 0.5f
+                    if (abs(dv.pivotX - px) > 0.01f) dv.pivotX = px
+                    if (abs(dv.pivotY - py) > 0.01f) dv.pivotY = py
                 }
-                dv.translationX = tx
-                dv.translationY = ty
-                dv.scaleX = transform.dateScale
-                dv.scaleY = transform.dateScale
-                dv.rotation = transform.dateRotationDeg
+                if (abs(dv.translationX - tx) > 0.01f) dv.translationX = tx
+                if (abs(dv.translationY - ty) > 0.01f) dv.translationY = ty
+                if (abs(dv.scaleX - transform.dateScale) > 0.0005f) dv.scaleX = transform.dateScale
+                if (abs(dv.scaleY - transform.dateScale) > 0.0005f) dv.scaleY = transform.dateScale
+                if (abs(dv.rotation - transform.dateRotationDeg) > 0.01f) dv.rotation = transform.dateRotationDeg
                 applyHiddenState(dv, hidden)
             }
         }
 
         private fun tintTextChildren(v: View, color: Int) {
             if (v is android.widget.TextView) {
-                v.setTextColor(color)
+                if (v.currentTextColor != color) v.setTextColor(color)
             } else if (v is ViewGroup) {
                 for (i in 0 until v.childCount) {
                     tintTextChildren(v.getChildAt(i), color)
@@ -873,16 +908,23 @@ constructor(
             if (chargeView == null) return
             val d = chargeView.resources.displayMetrics.density
             if (chargeView.width > 0 && chargeView.height > 0) {
-                chargeView.pivotX = chargeView.width * 0.5f
-                chargeView.pivotY = chargeView.height * 0.5f
+                val px = chargeView.width * 0.5f
+                val py = chargeView.height * 0.5f
+                if (abs(chargeView.pivotX - px) > 0.01f) chargeView.pivotX = px
+                if (abs(chargeView.pivotY - py) > 0.01f) chargeView.pivotY = py
             }
-            chargeView.translationX = transform.chargeOffsetXDp * d
-            chargeView.translationY = transform.chargeOffsetYDp * d
-            chargeView.scaleX = transform.chargeScale
-            chargeView.scaleY = transform.chargeScale
-            chargeView.rotation = transform.chargeRotationDeg
-            if (transform.chargeColor != 0) {
+            val tx = transform.chargeOffsetXDp * d
+            val ty = transform.chargeOffsetYDp * d
+            if (abs(chargeView.translationX - tx) > 0.01f) chargeView.translationX = tx
+            if (abs(chargeView.translationY - ty) > 0.01f) chargeView.translationY = ty
+            if (abs(chargeView.scaleX - transform.chargeScale) > 0.0005f) chargeView.scaleX = transform.chargeScale
+            if (abs(chargeView.scaleY - transform.chargeScale) > 0.0005f) chargeView.scaleY = transform.chargeScale
+            if (abs(chargeView.rotation - transform.chargeRotationDeg) > 0.01f) chargeView.rotation = transform.chargeRotationDeg
+            if (transform.chargeColor != 0 && chargeView.getTag(TAG_LAST_YAS_CHARGE_COLOR) != transform.chargeColor) {
+                chargeView.setTag(TAG_LAST_YAS_CHARGE_COLOR, transform.chargeColor)
                 tintTextChildren(chargeView, transform.chargeColor)
+            } else if (transform.chargeColor == 0 && chargeView.getTag(TAG_LAST_YAS_CHARGE_COLOR) != null) {
+                chargeView.setTag(TAG_LAST_YAS_CHARGE_COLOR, null)
             }
             applyHiddenState(chargeView, "charging" in transform.hiddenLayers)
         }
@@ -903,12 +945,14 @@ constructor(
             for (btn in arrayOf(startBtn, endBtn)) {
                 if (btn == null) continue
                 if (btn.width > 0 && btn.height > 0) {
-                    btn.pivotX = btn.width * 0.5f
-                    btn.pivotY = btn.height * 0.5f
+                    val px = btn.width * 0.5f
+                    val py = btn.height * 0.5f
+                    if (abs(btn.pivotX - px) > 0.01f) btn.pivotX = px
+                    if (abs(btn.pivotY - py) > 0.01f) btn.pivotY = py
                 }
-                btn.scaleX = transform.shortcutScale
-                btn.scaleY = transform.shortcutScale
-                btn.translationY = ty
+                if (abs(btn.scaleX - transform.shortcutScale) > 0.0005f) btn.scaleX = transform.shortcutScale
+                if (abs(btn.scaleY - transform.shortcutScale) > 0.0005f) btn.scaleY = transform.shortcutScale
+                if (abs(btn.translationY - ty) > 0.01f) btn.translationY = ty
                 applyHiddenState(btn, hidden)
             }
         }
@@ -918,15 +962,29 @@ constructor(
             if (udfpsView == null) return
             // Always keep pivot strictly centered on the optical sensor hardware coordinates.
             if (udfpsView.width > 0 && udfpsView.height > 0) {
-                udfpsView.pivotX = udfpsView.width * 0.5f
-                udfpsView.pivotY = udfpsView.height * 0.5f
+                val px = udfpsView.width * 0.5f
+                val py = udfpsView.height * 0.5f
+                if (abs(udfpsView.pivotX - px) > 0.01f) udfpsView.pivotX = px
+                if (abs(udfpsView.pivotY - py) > 0.01f) udfpsView.pivotY = py
             }
-            udfpsView.scaleX = transform.udfpsScale
-            udfpsView.scaleY = transform.udfpsScale
+            if (abs(udfpsView.scaleX - transform.udfpsScale) > 0.0005f) udfpsView.scaleX = transform.udfpsScale
+            if (abs(udfpsView.scaleY - transform.udfpsScale) > 0.0005f) udfpsView.scaleY = transform.udfpsScale
             if (udfpsView is com.android.systemui.keyguard.ui.view.DeviceEntryIconView) {
                 udfpsView.yasUdfpsOverlay.customColorOverride = transform.udfpsColor
-                if (transform.udfpsColor != 0 && !com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.currentUdfps.replacesStockGlyph) {
-                    udfpsView.iconView.setColorFilter(transform.udfpsColor)
+                val wantTint =
+                    if (transform.udfpsColor != 0 && !com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.currentUdfps.replacesStockGlyph) {
+                        transform.udfpsColor
+                    } else {
+                        0
+                    }
+                val prevTint = (udfpsView.getTag(TAG_LAST_YAS_UDFPS_COLOR) as? Int) ?: 0
+                if (prevTint != wantTint) {
+                    udfpsView.setTag(TAG_LAST_YAS_UDFPS_COLOR, wantTint)
+                    if (wantTint != 0) {
+                        udfpsView.iconView.setColorFilter(wantTint)
+                    } else {
+                        udfpsView.iconView.clearColorFilter()
+                    }
                 }
             }
             applyHiddenState(udfpsView, "udfps" in transform.hiddenLayers)
@@ -951,14 +1009,18 @@ constructor(
             }
             val d = notifView.resources.displayMetrics.density
             if (notifView.width > 0 && notifView.height > 0) {
-                notifView.pivotX = notifView.width * 0.5f
-                notifView.pivotY = notifView.height * 0.5f
+                val px = notifView.width * 0.5f
+                val py = notifView.height * 0.5f
+                if (abs(notifView.pivotX - px) > 0.01f) notifView.pivotX = px
+                if (abs(notifView.pivotY - py) > 0.01f) notifView.pivotY = py
             }
-            notifView.translationX = transform.notifOffsetXDp * d
-            notifView.translationY = transform.notifOffsetYDp * d
-            notifView.scaleX = transform.notifScale
-            notifView.scaleY = transform.notifScale
-            notifView.rotation = transform.notifRotationDeg
+            val tx = transform.notifOffsetXDp * d
+            val ty = transform.notifOffsetYDp * d
+            if (abs(notifView.translationX - tx) > 0.01f) notifView.translationX = tx
+            if (abs(notifView.translationY - ty) > 0.01f) notifView.translationY = ty
+            if (abs(notifView.scaleX - transform.notifScale) > 0.0005f) notifView.scaleX = transform.notifScale
+            if (abs(notifView.scaleY - transform.notifScale) > 0.0005f) notifView.scaleY = transform.notifScale
+            if (abs(notifView.rotation - transform.notifRotationDeg) > 0.01f) notifView.rotation = transform.notifRotationDeg
             applyHiddenState(notifView, "notifications" in transform.hiddenLayers)
         }
 
@@ -974,14 +1036,18 @@ constructor(
             if (aodNotifView == null) return
             val d = aodNotifView.resources.displayMetrics.density
             if (aodNotifView.width > 0 && aodNotifView.height > 0) {
-                aodNotifView.pivotX = aodNotifView.width * 0.5f
-                aodNotifView.pivotY = aodNotifView.height * 0.5f
+                val px = aodNotifView.width * 0.5f
+                val py = aodNotifView.height * 0.5f
+                if (abs(aodNotifView.pivotX - px) > 0.01f) aodNotifView.pivotX = px
+                if (abs(aodNotifView.pivotY - py) > 0.01f) aodNotifView.pivotY = py
             }
-            aodNotifView.translationX = baseTxPx + transform.aodNotifOffsetXDp * d
-            aodNotifView.translationY = baseTyPx + transform.aodNotifOffsetYDp * d
-            aodNotifView.scaleX = transform.aodNotifScale
-            aodNotifView.scaleY = transform.aodNotifScale
-            aodNotifView.rotation = transform.aodNotifRotationDeg
+            val tx = baseTxPx + transform.aodNotifOffsetXDp * d
+            val ty = baseTyPx + transform.aodNotifOffsetYDp * d
+            if (abs(aodNotifView.translationX - tx) > 0.01f) aodNotifView.translationX = tx
+            if (abs(aodNotifView.translationY - ty) > 0.01f) aodNotifView.translationY = ty
+            if (abs(aodNotifView.scaleX - transform.aodNotifScale) > 0.0005f) aodNotifView.scaleX = transform.aodNotifScale
+            if (abs(aodNotifView.scaleY - transform.aodNotifScale) > 0.0005f) aodNotifView.scaleY = transform.aodNotifScale
+            if (abs(aodNotifView.rotation - transform.aodNotifRotationDeg) > 0.01f) aodNotifView.rotation = transform.aodNotifRotationDeg
         }
 
         private val stickerBitmapCache =
@@ -1087,15 +1153,16 @@ constructor(
                 }
 
                 // Async bitmap load via ContentResolver (`content://org.yasvara.laras.media/stickers/...`)
+                val normalizedUri = DepthSubjectView.normalizeStudioMediaUri(s.uri)
                 val boundUri = iv.getTag(TAG_STICKER_URI) as? String
-                if (boundUri != s.uri) {
-                    iv.setTag(TAG_STICKER_URI, s.uri)
-                    val cached = stickerBitmapCache.get(s.uri)
+                if (boundUri != normalizedUri) {
+                    iv.setTag(TAG_STICKER_URI, normalizedUri)
+                    val cached = stickerBitmapCache.get(normalizedUri)
                     if (cached != null && !cached.isRecycled) {
                         iv.setImageBitmap(cached)
                     } else {
                         val targetView = iv
-                        val uriStr = s.uri
+                        val uriStr = normalizedUri
                         val appCtx = root.context.applicationContext
                         stickerLoader.execute {
                             val bmp =
@@ -1112,28 +1179,40 @@ constructor(
                                         onBoundsReady?.invoke()
                                     }
                                 }
+                            } else {
+                                targetView.post {
+                                    if (targetView.getTag(TAG_STICKER_URI) == uriStr) {
+                                        targetView.setTag(TAG_STICKER_URI, null)
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
                 if (iv.width > 0 && iv.height > 0) {
-                    iv.pivotX = iv.width * 0.5f
-                    iv.pivotY = iv.height * 0.5f
+                    val px = iv.width * 0.5f
+                    val py = iv.height * 0.5f
+                    if (abs(iv.pivotX - px) > 0.01f) iv.pivotX = px
+                    if (abs(iv.pivotY - py) > 0.01f) iv.pivotY = py
                 }
-                iv.translationX = s.offsetXDp * d
-                iv.translationY = s.offsetYDp * d
-                iv.scaleX = s.scaleX
-                iv.scaleY = s.scaleY
-                iv.rotation = s.rotationDeg
+                val stx = s.offsetXDp * d
+                val sty = s.offsetYDp * d
+                if (abs(iv.translationX - stx) > 0.01f) iv.translationX = stx
+                if (abs(iv.translationY - sty) > 0.01f) iv.translationY = sty
+                if (abs(iv.scaleX - s.scaleX) > 0.0005f) iv.scaleX = s.scaleX
+                if (abs(iv.scaleY - s.scaleY) > 0.0005f) iv.scaleY = s.scaleY
+                if (abs(iv.rotation - s.rotationDeg) > 0.01f) iv.rotation = s.rotationDeg
 
                 // Smooth cross-fade between Lock Screen and AOD according to per-sticker flags!
                 val lockVis = if (s.showInLock) 1f else 0f
                 val aodVis = if (s.showInAod) 1f else 0f
                 val modeAlpha = lockVis * (1f - doze) + aodVis * doze
                 val hidden = s.layerId in transform.hiddenLayers
-                iv.alpha = if (hidden) 0f else (s.opacity * modeAlpha).coerceIn(0f, 1f)
-                iv.visibility = if (hidden || modeAlpha <= 0.01f) View.INVISIBLE else View.VISIBLE
+                val wantAlpha = if (hidden) 0f else (s.opacity * modeAlpha).coerceIn(0f, 1f)
+                val wantVis = if (hidden || modeAlpha <= 0.01f) View.INVISIBLE else View.VISIBLE
+                if (abs(iv.alpha - wantAlpha) > 0.001f) iv.alpha = wantAlpha
+                if (iv.visibility != wantVis) iv.visibility = wantVis
             }
             if (addedOrResized && root is KeyguardRootView) {
                 root.invalidateDrawingOrder()

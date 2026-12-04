@@ -42,20 +42,127 @@ class AodBurnInLayer(
     private var _translationX = 0F
     private var _translationY = 0F
     private var wasNonIdentity = false
+    private var lastAppliedSuperSx = Float.NaN
+    private var lastAppliedSuperSy = Float.NaN
+    private var lastAppliedSuperTx = Float.NaN
+    private var lastAppliedSuperTy = Float.NaN
+    private var lastAppliedRawT: ClockTransform? = null
+    private var lastAppliedDoze = Float.NaN
+    private var lastAppliedAodCfg: com.android.systemui.yasvara.effects.YasAodConfig? = null
+    private var lastAppliedKeyguardShowing: Boolean? = null
 
     private val _predrawListener = OnPreDrawListener {
-        super.setScaleX(_scaleX)
-        super.setScaleY(_scaleY)
-        super.setTranslationX(_translationX)
-        super.setTranslationY(_translationY)
-        applyYasLockTransform()
+        val rawT = LockLayout.liveTransform.value
+        if (rawT.isIdentity()) {
+            // Only invoke Layer.transform() when scale/translation actually changed or restoring identity.
+            // Unconditionally calling super.setScaleX/Y/TranslationX/Y every PreDraw triggers
+            // invalidateViewProperty() when child transforms differ, causing a 120 FPS AOD loop!
+            if (
+                wasNonIdentity ||
+                    lastAppliedSuperSx != _scaleX ||
+                    lastAppliedSuperSy != _scaleY ||
+                    lastAppliedSuperTx != _translationX ||
+                    lastAppliedSuperTy != _translationY
+            ) {
+                super.setScaleX(_scaleX)
+                super.setScaleY(_scaleY)
+                super.setTranslationX(_translationX)
+                super.setTranslationY(_translationY)
+                lastAppliedSuperSx = _scaleX
+                lastAppliedSuperSy = _scaleY
+                lastAppliedSuperTx = _translationX
+                lastAppliedSuperTy = _translationY
+            }
+            if (wasNonIdentity) {
+                applyYasLockTransform()
+            }
+        } else {
+            // NEVER call Layer.transform() before applyYasLockTransform() when custom transforms
+            // are active: flipping children 2.6x -> 1.0x -> 2.6x on every PreDraw forces a
+            // perpetual 120 FPS redraw loop on AOD, pinning DSI wakelock & bloating native heap!
+            applyYasLockTransformIfNeeded()
+        }
         true
     }
 
     /**
+     * Fast zero-allocation pre-draw guard: skips work completely when neither the transform/doze
+     * state nor any child view's actual matrix drifted (e.g. from a layout/ConstraintSet pass).
+     */
+    private fun applyYasLockTransformIfNeeded() {
+        val rawT = LockLayout.liveTransform.value
+        val doze = LockLayout.liveDozeAmount.value
+        val aodCfg = com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.currentAod
+        val host = parent as? ViewGroup ?: return
+        val keyguardShowing = host.visibility == View.VISIBLE && host.alpha > 0.01f
+        val stateSame =
+            wasNonIdentity &&
+                lastAppliedRawT === rawT &&
+                lastAppliedDoze == doze &&
+                lastAppliedAodCfg === aodCfg &&
+                lastAppliedKeyguardShowing == keyguardShowing &&
+                lastAppliedSuperSx == _scaleX &&
+                lastAppliedSuperSy == _scaleY &&
+                lastAppliedSuperTx == _translationX &&
+                lastAppliedSuperTy == _translationY
+        if (stateSame && !anyChildDrifted(host, rawT.interpolatedForDoze(doze))) {
+            return
+        }
+        lastAppliedRawT = rawT
+        lastAppliedDoze = doze
+        lastAppliedAodCfg = aodCfg
+        lastAppliedKeyguardShowing = keyguardShowing
+        lastAppliedSuperSx = _scaleX
+        lastAppliedSuperSy = _scaleY
+        lastAppliedSuperTx = _translationX
+        lastAppliedSuperTy = _translationY
+        applyYasLockTransform()
+    }
+
+    private fun anyChildDrifted(host: ViewGroup, t: ClockTransform): Boolean {
+        val d = resources.displayMetrics.density
+        val txPx = ClockTransform.clockTxPx(t, d)
+        val dynamic = t.resizeMode == "dynamic"
+        host.findViewById<View>(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE)?.let { v ->
+            val wantSx =
+                if (dynamic && v is org.yasvara.clocks.ClockFaceView) _scaleX * v.dynamicOverflowScaleX
+                else _scaleX * t.scaleX
+            val wantSy =
+                if (dynamic && v is org.yasvara.clocks.ClockFaceView) _scaleY * v.dynamicOverflowScaleY
+                else _scaleY * t.scaleY
+            if (
+                kotlin.math.abs(v.translationX - txPx) > 0.5f ||
+                    kotlin.math.abs(v.rotation - t.rotationDeg) > 0.1f ||
+                    kotlin.math.abs(v.scaleX - wantSx) > 0.005f ||
+                    kotlin.math.abs(v.scaleY - wantSy) > 0.005f
+            ) {
+                return true
+            }
+        }
+        host.findViewById<View>(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL)?.let { v ->
+            val wantTx = _translationX + txPx
+            val wantTy = _translationY + ClockTransform.smallClockTyPx(t, d)
+            if (kotlin.math.abs(v.translationX - wantTx) > 0.5f || kotlin.math.abs(v.translationY - wantTy) > 0.5f) {
+                return true
+            }
+        }
+        host.findViewById<View>(R.id.keyguard_slice_view)?.let { dv ->
+            val wantTx = _translationX + t.dateOffsetXDp * d
+            val wantTy = _translationY + t.dateOffsetYDp * d
+            if (
+                kotlin.math.abs(dv.translationX - wantTx) > 0.5f ||
+                    kotlin.math.abs(dv.translationY - wantTy) > 0.5f ||
+                    kotlin.math.abs(dv.scaleX - t.dateScale) > 0.005f
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
      * Re-applies Yasvara Studio's continuous lock-screen per-element transforms & layer order
-     * right after `Layer.transform()` finishes each pre-draw pass so `AodBurnInLayer` never wipes
-     * `scaleX`/`scaleY`/`translationX`/`translationY`/`rotation` on referenced views.
+     * idempotently when state changes or a layout pass resets referenced views.
      */
     private fun applyYasLockTransform() {
         val rawT = LockLayout.liveTransform.value
@@ -65,21 +172,29 @@ class AodBurnInLayer(
         if (rawT.isIdentity()) {
             if (!wasNonIdentity) return
             wasNonIdentity = false
+            lastAppliedRawT = rawT
             host.findViewById<View>(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_SMALL)?.let { v ->
                 if (v.rotation != 0f) v.rotation = 0f
-                v.setRenderEffect(null)
+                ClockTransform.clearEffectIfNeeded(v)
                 if (v is org.yasvara.clocks.ClockFaceView) v.setDynamicTransform(1f, 1f, false, "solid")
             }
             host.findViewById<View>(ClockViewIds.LOCKSCREEN_CLOCK_VIEW_LARGE)?.let { v ->
                 if (v.rotation != 0f) v.rotation = 0f
-                v.translationY = ClockTransform.computeLargeClockTyPreservingBase(v, t, d)
-                v.setRenderEffect(null)
+                val targetTy = ClockTransform.computeLargeClockTyPreservingBase(v, t, d)
+                if (kotlin.math.abs(v.translationY - targetTy) > 0.01f) v.translationY = targetTy
+                ClockTransform.clearEffectIfNeeded(v)
                 if (v is org.yasvara.clocks.ClockFaceView) v.setDynamicTransform(1f, 1f, false, "solid")
             }
             LockLayout.applyDateTransform(host, t, baseTxPx = _translationX, baseTyPx = _translationY)
             LockLayout.applyChargingTransform(host.findViewById(R.id.keyguard_indication_area), t)
             LockLayout.applyShortcutsTransform(host, t)
             LockLayout.applyUdfpsTransform(host.findViewById(R.id.device_entry_icon_view), t)
+            LockLayout.applyAodNotifTransform(
+                host.findViewById(R.id.aod_notification_icon_container),
+                t,
+                baseTxPx = _translationX,
+                baseTyPx = _translationY,
+            )
             LockLayout.applyNotifTransform(
                 host.rootView?.findViewById(R.id.shared_notification_container),
                 t,
@@ -119,6 +234,12 @@ class AodBurnInLayer(
         LockLayout.applyChargingTransform(host.findViewById(R.id.keyguard_indication_area), t)
         LockLayout.applyShortcutsTransform(host, t)
         LockLayout.applyUdfpsTransform(host.findViewById(R.id.device_entry_icon_view), t)
+        LockLayout.applyAodNotifTransform(
+            host.findViewById(R.id.aod_notification_icon_container),
+            t,
+            baseTxPx = _translationX,
+            baseTyPx = _translationY,
+        )
         val keyguardShowing = host.visibility == View.VISIBLE && host.alpha > 0.01f
         LockLayout.applyNotifTransform(
             host.rootView?.findViewById(R.id.shared_notification_container),
@@ -144,8 +265,13 @@ class AodBurnInLayer(
     }
 
     override fun setScaleX(scaleX: Float) {
+        if (kotlin.math.abs(_scaleX - scaleX) < 0.0001f) return
         _scaleX = scaleX
-        super.setScaleX(scaleX)
+        if (LockLayout.liveTransform.value.isIdentity()) {
+            super.setScaleX(scaleX)
+        } else {
+            applyYasLockTransformIfNeeded()
+        }
     }
 
     override fun getScaleX(): Float {
@@ -153,8 +279,13 @@ class AodBurnInLayer(
     }
 
     override fun setScaleY(scaleY: Float) {
+        if (kotlin.math.abs(_scaleY - scaleY) < 0.0001f) return
         _scaleY = scaleY
-        super.setScaleY(scaleY)
+        if (LockLayout.liveTransform.value.isIdentity()) {
+            super.setScaleY(scaleY)
+        } else {
+            applyYasLockTransformIfNeeded()
+        }
     }
 
     override fun getScaleY(): Float {
@@ -162,8 +293,13 @@ class AodBurnInLayer(
     }
 
     override fun setTranslationX(dx: Float) {
+        if (kotlin.math.abs(_translationX - dx) < 0.01f) return
         _translationX = dx
-        super.setTranslationX(dx)
+        if (LockLayout.liveTransform.value.isIdentity()) {
+            super.setTranslationX(dx)
+        } else {
+            applyYasLockTransformIfNeeded()
+        }
     }
 
     override fun getTranslationX(): Float {
@@ -171,8 +307,13 @@ class AodBurnInLayer(
     }
 
     override fun setTranslationY(dy: Float) {
+        if (kotlin.math.abs(_translationY - dy) < 0.01f) return
         _translationY = dy
-        super.setTranslationY(dy)
+        if (LockLayout.liveTransform.value.isIdentity()) {
+            super.setTranslationY(dy)
+        } else {
+            applyYasLockTransformIfNeeded()
+        }
     }
 
     override fun getTranslationY(): Float {

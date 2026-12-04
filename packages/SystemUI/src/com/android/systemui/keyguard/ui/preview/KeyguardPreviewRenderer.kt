@@ -257,6 +257,7 @@ constructor(
 
     fun render() {
         mainHandler.post {
+            if (isDestroyed) return@post
             val previewContext = previewViewModel.previewContext
             val rootView =
                 ConstraintLayout(previewContext).apply {
@@ -421,9 +422,30 @@ constructor(
 
     fun destroy() {
         isDestroyed = true
-        lockscreenSmartspaceController.disconnect()
-        disposables.dispose()
-        shortcutsBindings.forEach { it.destroy() }
+        val cleanup = {
+            previewUdfpsOverlay?.setPreviewLoop(false)
+            aodBackdropImage?.setImageDrawable(null)
+            loadedAodWallpaperBitmap = null
+            loadedAodWallpaperPath = null
+            previewUdfpsOverlay = null
+            previewUdfpsContainer = null
+            previewUdfpsLottie = null
+            previewDepthSubjectView = null
+            previewStatusBarView = null
+            previewAodNotifIcons = null
+            aodBackdropContainer = null
+            aodBackdropImage = null
+            aodBackdropScrim = null
+            boundsTrigger = null
+            lockscreenSmartspaceController.disconnect()
+            disposables.dispose()
+            shortcutsBindings.forEach { it.destroy() }
+        }
+        if (android.os.Looper.myLooper() == mainHandler.looper) {
+            cleanup()
+        } else {
+            mainHandler.post(cleanup)
+        }
     }
 
     /**
@@ -685,7 +707,9 @@ constructor(
                                     ?: transform.aodDateStyle
 
                             // 1. AOD backdrop overlay (solid OLED black, 76% scrim, or custom wallpaper)
-                            updateAodBackdrop(previewContext, doze, mode, draft.wallpaperPath ?: savedAod.wallpaperPath)
+                            val effectiveWallPath =
+                                draft.wallpaperPath?.takeIf { it.isNotBlank() } ?: savedAod.wallpaperPath
+                            updateAodBackdrop(previewContext, doze, mode, effectiveWallPath)
 
                             // 2. Depth subject visibility in depth_oled and fullscreen AOD modes
                             previewDepthSubjectView?.aodModeOverride = mode
@@ -803,10 +827,11 @@ constructor(
                 scrim.setBackgroundColor(Color.argb(194, 0, 0, 0))
             }
             "custom" -> {
-                if (wallpaperPath.isNullOrBlank()) {
+                val normalizedPath = wallpaperPath?.let { DepthSubjectView.normalizeStudioMediaUri(it) }
+                if (normalizedPath.isNullOrBlank()) {
                     image.visibility = View.GONE
                     scrim.setBackgroundColor(Color.BLACK)
-                } else if (wallpaperPath == loadedAodWallpaperPath) {
+                } else if (normalizedPath == loadedAodWallpaperPath) {
                     val bmp = loadedAodWallpaperBitmap
                     if (bmp != null && !bmp.isRecycled) {
                         image.setImageBitmap(bmp)
@@ -817,18 +842,20 @@ constructor(
                         scrim.setBackgroundColor(Color.BLACK)
                     }
                 } else {
-                    loadedAodWallpaperPath = wallpaperPath
+                    loadedAodWallpaperPath = normalizedPath
                     scrim.setBackgroundColor(Color.BLACK)
                     applicationScope.launch(backgroundDispatcher) {
-                        val decoded = decodeAodWallpaperSampled(previewContext, wallpaperPath)
+                        val decoded = decodeAodWallpaperSampled(previewContext, normalizedPath)
                         withContext(mainDispatcher) {
-                            if (isDestroyed || loadedAodWallpaperPath != wallpaperPath) return@withContext
+                            if (isDestroyed || loadedAodWallpaperPath != normalizedPath) return@withContext
                             loadedAodWallpaperBitmap = decoded
                             if (decoded != null) {
                                 image.setImageBitmap(decoded)
                                 image.visibility = View.VISIBLE
                                 scrim.setBackgroundColor(Color.argb(140, 0, 0, 0))
                             } else {
+                                // Allow retry on subsequent updates instead of sticking black forever.
+                                loadedAodWallpaperPath = null
                                 image.visibility = View.GONE
                                 scrim.setBackgroundColor(Color.BLACK)
                             }
@@ -846,19 +873,22 @@ constructor(
 
     private fun decodeAodWallpaperSampled(previewContext: Context, path: String): Bitmap? =
         runCatching {
+            val normalized = DepthSubjectView.normalizeStudioMediaUri(path)
             val reqW = previewViewModel.targetWidth.coerceAtLeast(540)
             val reqH = previewViewModel.targetHeight.coerceAtLeast(960)
-            val isUri = path.startsWith("content://") || path.startsWith("file://")
+            val isUri = normalized.startsWith("content://") || normalized.startsWith("file://")
+            val resolver = context.contentResolver
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             if (isUri) {
-                previewContext.contentResolver.openInputStream(Uri.parse(path))?.use {
+                resolver.openInputStream(Uri.parse(normalized))?.use {
                     BitmapFactory.decodeStream(it, null, boundsOpts)
                 }
             } else {
-                val f = File(path)
+                val f = File(normalized)
                 if (!f.exists() || !f.canRead()) return@runCatching null
                 BitmapFactory.decodeFile(f.absolutePath, boundsOpts)
             }
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@runCatching null
             var sample = 1
             while (
                 boundsOpts.outWidth / (sample * 2) >= reqW &&
@@ -868,12 +898,14 @@ constructor(
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
             if (isUri) {
-                previewContext.contentResolver.openInputStream(Uri.parse(path))?.use {
+                resolver.openInputStream(Uri.parse(normalized))?.use {
                     BitmapFactory.decodeStream(it, null, decodeOpts)
                 }
             } else {
-                BitmapFactory.decodeFile(path, decodeOpts)
+                BitmapFactory.decodeFile(normalized, decodeOpts)
             }
+        }.onFailure {
+            Log.w(TAG, "Failed to decode custom AOD wallpaper: $path", it)
         }.getOrNull()
 
     /** Adds the depth wallpaper's subject, drawn as on the lock screen but without motion. */
@@ -889,11 +921,21 @@ constructor(
         previewDepthSubjectView = view
         parentView.addView(
             view,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
+            ConstraintLayout.LayoutParams(
+                ConstraintLayout.LayoutParams.MATCH_PARENT,
+                ConstraintLayout.LayoutParams.MATCH_PARENT,
             ),
         )
+        ConstraintSet().apply {
+            clone(parentView)
+            constrainWidth(DepthSubjectView.VIEW_ID, ConstraintSet.MATCH_CONSTRAINT)
+            constrainHeight(DepthSubjectView.VIEW_ID, ConstraintSet.MATCH_CONSTRAINT)
+            connect(DepthSubjectView.VIEW_ID, ConstraintSet.START, PARENT_ID, ConstraintSet.START)
+            connect(DepthSubjectView.VIEW_ID, ConstraintSet.END, PARENT_ID, ConstraintSet.END)
+            connect(DepthSubjectView.VIEW_ID, ConstraintSet.TOP, PARENT_ID, ConstraintSet.TOP)
+            connect(DepthSubjectView.VIEW_ID, ConstraintSet.BOTTOM, PARENT_ID, ConstraintSet.BOTTOM)
+            applyTo(parentView)
+        }
         val job = applicationScope.launch {
             launch { depth.subject.collect { view.subject = it } }
             launch { depth.config.collect { view.config = it } }

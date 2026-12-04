@@ -21,6 +21,7 @@ import com.android.systemui.yasvara.DepthRepository
 import com.android.systemui.yasvara.DepthSubjectView
 import com.android.systemui.yasvara.WallpaperParallax
 import com.android.systemui.yasvara.WallpaperPlacement
+import com.android.systemui.yasvara.YasAodBackdropView
 import javax.inject.Inject
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.flow.combine
@@ -43,10 +44,17 @@ constructor(
     private val shade: ShadeInteractor,
 ) : KeyguardSection() {
     private var view: DepthSubjectView? = null
+    private var backdropView: YasAodBackdropView? = null
     private var bouncerView: DepthSubjectView? = null
     private var binding: DisposableHandle? = null
 
     override fun addViews(constraintLayout: ConstraintLayout) {
+        if (constraintLayout.findViewById<YasAodBackdropView>(YasAodBackdropView.VIEW_ID) == null) {
+            backdropView = YasAodBackdropView(constraintLayout.context)
+            constraintLayout.addView(backdropView, 0)
+        } else {
+            backdropView = constraintLayout.findViewById(YasAodBackdropView.VIEW_ID)
+        }
         if (constraintLayout.findViewById<DepthSubjectView>(DepthSubjectView.VIEW_ID) != null) return
         view = DepthSubjectView(constraintLayout.context, parallax, placement).apply { id = DepthSubjectView.VIEW_ID }
         constraintLayout.addView(view)
@@ -101,11 +109,13 @@ constructor(
                     }
                         .collect { doze ->
                             view.dozeAmount = doze
+                            backdropView?.dozeAmount = doze
                         }
                 }
                 launch {
-                    // Repaint immediately when the user switches AOD wallpaper mode in Laras.
-                    com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.aod.collect {
+                    // Repaint immediately when the user switches AOD wallpaper mode/photo in Laras.
+                    com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.aod.collect { cfg ->
+                        backdropView?.aodConfig = cfg
                         view.invalidate()
                     }
                 }
@@ -137,20 +147,24 @@ constructor(
     }
 
     override fun applyConstraints(constraintSet: ConstraintSet) {
-        val id = DepthSubjectView.VIEW_ID
+        val ids = intArrayOf(YasAodBackdropView.VIEW_ID, DepthSubjectView.VIEW_ID)
         constraintSet.apply {
-            constrainWidth(id, ConstraintSet.MATCH_CONSTRAINT)
-            constrainHeight(id, ConstraintSet.MATCH_CONSTRAINT)
-            connect(id, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
-            connect(id, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-            connect(id, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            connect(id, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
+            for (id in ids) {
+                constrainWidth(id, ConstraintSet.MATCH_CONSTRAINT)
+                constrainHeight(id, ConstraintSet.MATCH_CONSTRAINT)
+                connect(id, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
+                connect(id, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+                connect(id, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
+                connect(id, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
+            }
         }
     }
 
     override fun removeViews(constraintLayout: ConstraintLayout) {
         binding?.dispose()
         binding = null
+        backdropView?.let { constraintLayout.removeView(it) }
+        backdropView = null
         view?.let { constraintLayout.removeView(it) }
         view = null
         bouncerView?.let { (it.parent as? ViewGroup)?.removeView(it) }

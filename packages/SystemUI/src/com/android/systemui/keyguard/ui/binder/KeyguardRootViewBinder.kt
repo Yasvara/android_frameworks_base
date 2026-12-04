@@ -325,6 +325,10 @@ object KeyguardRootViewBinder {
                                 else ClockTransform.effectAlpha(yasT.effect)
                             for (childView in childViews) {
                                 if (!authUiIds.contains(childView.key)) {
+                                    val tag = childView.value.tag as? String
+                                    if (tag == "yas_aod_backdrop" || tag?.startsWith("yas_sticker:") == true) {
+                                        continue
+                                    }
                                     val isClock =
                                         childView.key == largeClockId || childView.key == smallClockId
                                     childView.value.alpha =
@@ -692,6 +696,8 @@ object KeyguardRootViewBinder {
 
         private fun isUserVisible(view: View): Boolean {
             return view.id != burnInLayerId &&
+                view.id != com.android.systemui.yasvara.DepthSubjectView.VIEW_ID &&
+                view.id != com.android.systemui.yasvara.YasAodBackdropView.VIEW_ID &&
                 view.visibility == VISIBLE &&
                 view.width > 0 &&
                 view.height > 0

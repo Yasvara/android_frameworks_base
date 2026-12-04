@@ -138,6 +138,7 @@ public class KeyguardSliceView extends LinearLayout {
     public void setYasDateStyle(String style) {
         final String next = (style == null || style.isEmpty()) ? "stock" : style;
         final boolean changed = !next.equals(mYasDateStyle);
+        if (!changed && mLastAppliedEffectiveStyle != null) return;
         mYasDateStyle = next;
         applyYasDateStyle(changed);
     }
@@ -149,6 +150,7 @@ public class KeyguardSliceView extends LinearLayout {
     public void setYasAodDateStyle(String aodStyle) {
         final String next = (aodStyle == null || aodStyle.isEmpty()) ? "same" : aodStyle;
         final boolean changed = !next.equals(mYasAodDateStyle);
+        if (!changed && mLastAppliedEffectiveStyle != null) return;
         mYasAodDateStyle = next;
         applyYasDateStyle(changed);
     }
@@ -372,18 +374,18 @@ public class KeyguardSliceView extends LinearLayout {
             TextView target, String style, float morphAlpha, float morphScale) {
         if (target == null) return;
         if ("hidden".equals(style)) {
-            target.setVisibility(INVISIBLE);
-            target.setAlpha(0f);
-            target.setScaleX(1f);
-            target.setScaleY(1f);
+            if (target.getVisibility() != INVISIBLE) target.setVisibility(INVISIBLE);
+            if (target.getAlpha() != 0f) target.setAlpha(0f);
+            if (target.getScaleX() != 1f) target.setScaleX(1f);
+            if (target.getScaleY() != 1f) target.setScaleY(1f);
             return;
         }
         if (target.getVisibility() != VISIBLE) {
             target.setVisibility(VISIBLE);
         }
-        target.setAlpha(morphAlpha);
-        target.setScaleX(morphScale);
-        target.setScaleY(morphScale);
+        if (Math.abs(target.getAlpha() - morphAlpha) > 0.001f) target.setAlpha(morphAlpha);
+        if (Math.abs(target.getScaleX() - morphScale) > 0.0005f) target.setScaleX(morphScale);
+        if (Math.abs(target.getScaleY() - morphScale) > 0.0005f) target.setScaleY(morphScale);
         Drawable bg = target.getBackground();
         if (bg instanceof android.graphics.drawable.GradientDrawable) {
             android.graphics.drawable.GradientDrawable gd =
@@ -673,6 +675,7 @@ public class KeyguardSliceView extends LinearLayout {
     }
 
     public void setDarkAmount(float darkAmount) {
+        if (Math.abs(mDarkAmount - darkAmount) < 0.0005f) return;
         mDarkAmount = darkAmount;
         mRow.setDarkAmount(darkAmount);
         updateTextColors();
