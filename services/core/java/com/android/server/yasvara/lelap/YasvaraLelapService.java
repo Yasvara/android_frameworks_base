@@ -137,6 +137,7 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
                 } else if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
                     // Widgets are readable only once the user is unlocked.
                     mUnlocked = true;
+                    pruneMissingStrictPackages();
                     scheduleReconcile();
                     applySync(rules(SYNC), true);
                 } else if (PowerManager.ACTION_POWER_SAVE_WHITELIST_CHANGED.equals(action)) {
@@ -155,7 +156,9 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
             public void onReceive(Context c, Intent intent) {
                 final Uri data = intent.getData();
                 if (data == null) return;
-                onPackageChanged(data.getSchemeSpecificPart());
+                final boolean gone = Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())
+                        && !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false);
+                onPackageChanged(data.getSchemeSpecificPart(), gone);
             }
         }, UserHandle.SYSTEM, pkg, null, mHandler);
     }
@@ -172,6 +175,9 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
     public void setRules(String kind, String[] values) {
         enforce();
         checkKind(kind);
+        // A removed app stays in the stored set until the next write. Drop it here so one
+        // change does not fail validation for every other app.
+        if (STRICT.equals(kind)) values = installedOnly(values);
         final ArraySet<String> next = new ArraySet<>();
         if (values != null) {
             for (String v : values) next.add(validate(kind, v));
@@ -309,6 +315,46 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
         }
     }
 
+    /** Strict rules whose packages are still installed. */
+    private String[] installedOnly(String[] values) {
+        if (values == null) return null;
+        final ArrayList<String> kept = new ArrayList<>(values.length);
+        for (String value : values) {
+            if (value != null && appInfo(value) != null) kept.add(value);
+        }
+        return kept.toArray(new String[0]);
+    }
+
+    /** Drops sleep rules for packages that are no longer installed. */
+    private void pruneMissingStrictPackages() {
+        synchronized (mLock) {
+            final ArraySet<String> old = mRules.get(STRICT);
+            final ArraySet<String> next = new ArraySet<>();
+            for (String pkg : old) {
+                if (appInfo(pkg) != null) next.add(pkg);
+            }
+            if (next.size() == old.size()) return;
+            Slog.i(TAG, "Dropping " + (old.size() - next.size())
+                    + " sleep rules for uninstalled packages");
+            mRules.put(STRICT, next);
+            save();
+            publishLocked();
+        }
+    }
+
+    private void forgetStrictPackage(String pkg) {
+        synchronized (mLock) {
+            final ArraySet<String> old = mRules.get(STRICT);
+            if (!old.contains(pkg)) return;
+            final ArraySet<String> next = new ArraySet<>(old);
+            next.remove(pkg);
+            Slog.i(TAG, "Dropping sleep rule for uninstalled package " + pkg);
+            mRules.put(STRICT, next);
+            save();
+            publishLocked();
+        }
+    }
+
     private ApplicationInfo appInfo(String pkg) {
         final long token = Binder.clearCallingIdentity();
         try {
@@ -414,7 +460,11 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
         scheduleReconcile();
     }
 
-    private void onPackageChanged(String pkg) {
+    private void onPackageChanged(String pkg, boolean removed) {
+        if (removed) {
+            forgetStrictPackage(pkg);
+            return;
+        }
         synchronized (mLock) {
             if (mRules.get(STRICT).contains(pkg)) publishLocked();
         }
