@@ -5,7 +5,10 @@
 
 package com.android.systemui.yasvara
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.database.ContentObserver
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -63,6 +66,7 @@ constructor(
     @Volatile private var lockEnabled = false
     @Volatile private var homeEnabled = false
     @Volatile private var strengthDp = DEFAULT_STRENGTH_DP
+    @Volatile private var screenInteractive = true
 
     private val rotation = FloatArray(9)
     private val angles = FloatArray(3)
@@ -72,8 +76,23 @@ constructor(
     private var y = 0f
 
     init {
+        screenInteractive = powerManager.isInteractive
         val observer = object : ContentObserver(handler) {
             override fun onChange(selfChange: Boolean) = reload()
+        }
+        val screenReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        screenInteractive = false
+                        handler.post { updateSensing() }
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        screenInteractive = true
+                        handler.post { updateSensing() }
+                    }
+                }
+            }
         }
         // Registration talks to the settings provider, so it stays off the caller's thread.
         handler.post {
@@ -81,6 +100,11 @@ constructor(
                 secureSettings.registerContentObserverForUserSync(key, observer, UserHandle.USER_ALL)
             }
             globalSettings.registerContentObserverSync(Settings.Global.ANIMATOR_DURATION_SCALE, observer)
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            context.registerReceiver(screenReceiver, filter, null, handler, Context.RECEIVER_NOT_EXPORTED)
             reload()
         }
     }
@@ -118,7 +142,8 @@ constructor(
     private fun updateSensing() {
         val animationsOn = globalSettings.getFloat(Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
         val want = sensor != null && listeners.isNotEmpty() && (lockEnabled || homeEnabled) &&
-            !safeMode.isActive && animationsOn && !powerManager.isPowerSaveMode
+            !safeMode.isActive && animationsOn && !powerManager.isPowerSaveMode &&
+            screenInteractive && powerManager.isInteractive
         if (want == sensing) return
         sensing = want
         if (want) {
@@ -133,7 +158,7 @@ constructor(
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (powerManager.isPowerSaveMode) {
+        if (powerManager.isPowerSaveMode || !screenInteractive || !powerManager.isInteractive) {
             updateSensing()
             return
         }
