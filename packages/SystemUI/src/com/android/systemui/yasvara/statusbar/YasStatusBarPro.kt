@@ -401,44 +401,47 @@ class YasTrafficView @JvmOverloads constructor(
         }
 
         fmtBuf.setLength(0)
-        if (mode == "dual_stack" || direction == "both") {
-            fmtBuf.append('↓')
-            appendCompactInline(fmtBuf, rxRate)
-            fmtBuf.append('\n').append('↑')
-            appendCompactInline(fmtBuf, txRate)
-            text = fmtBuf.toString()
-        } else if (mode == "compact_stack") {
-            val (numStr, unitStr) = formatSplit(effectiveRate)
-            val prefix =
-                if (!showArrows) ""
-                else when (direction) {
-                    "download" -> "↓"
-                    "upload" -> "↑"
-                    "max" -> if (txRate > rxRate) "↑" else "↓"
-                    else -> ""
-                }
-            val topLine = "$prefix$numStr"
-            val span = android.text.SpannableStringBuilder(topLine).append('\n').append(unitStr)
-            span.setSpan(
-                android.text.style.RelativeSizeSpan(0.76f),
-                topLine.length + 1,
-                span.length,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-            )
-            text = span
-        } else {
-            val prefix =
-                if (!showArrows) ""
-                else when (direction) {
-                    "download" -> "↓"
-                    "upload" -> "↑"
-                    "max" -> if (txRate > rxRate) "↑" else "↓"
-                    else -> ""
-                }
-            val (numStr, unitStr) = formatSplit(effectiveRate)
-            fmtBuf.append(prefix).append(numStr).append(' ').append(unitStr)
-            text = fmtBuf.toString()
-        }
+        val next: CharSequence =
+            if (mode == "dual_stack" || direction == "both") {
+                fmtBuf.append('↓')
+                appendCompactInline(fmtBuf, rxRate)
+                fmtBuf.append('\n').append('↑')
+                appendCompactInline(fmtBuf, txRate)
+                fmtBuf.toString()
+            } else if (mode == "compact_stack") {
+                val (numStr, unitStr) = formatSplit(effectiveRate)
+                val prefix =
+                    if (!showArrows) ""
+                    else when (direction) {
+                        "download" -> "↓"
+                        "upload" -> "↑"
+                        "max" -> if (txRate > rxRate) "↑" else "↓"
+                        else -> ""
+                    }
+                val topLine = "$prefix$numStr"
+                val span = android.text.SpannableStringBuilder(topLine).append('\n').append(unitStr)
+                span.setSpan(
+                    android.text.style.RelativeSizeSpan(0.76f),
+                    topLine.length + 1,
+                    span.length,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+                span
+            } else {
+                val prefix =
+                    if (!showArrows) ""
+                    else when (direction) {
+                        "download" -> "↓"
+                        "upload" -> "↑"
+                        "max" -> if (txRate > rxRate) "↑" else "↓"
+                        else -> ""
+                    }
+                val (numStr, unitStr) = formatSplit(effectiveRate)
+                fmtBuf.append(prefix).append(numStr).append(' ').append(unitStr)
+                fmtBuf.toString()
+            }
+        // Same digits must not invalidate: a frame here resets the 1100 ms idle timer.
+        if (text?.toString() != next.toString()) text = next
         if (visibility != VISIBLE) visibility = VISIBLE
     }
 
@@ -654,7 +657,8 @@ class YasChargingWattView @JvmOverloads constructor(
         val mv = voltageMv.coerceAtLeast(3000).toLong()
         val watts = (abs(ua.toLong()) * mv) / 1_000_000_000f
         val formatted = if (watts >= 10f) "%.1fW".format(watts) else "%.1fW".format(watts)
-        text = if (charging) "⚡$formatted" else formatted
+        val next = if (charging) "⚡$formatted" else formatted
+        if (text?.toString() != next) text = next
         if (visibility != VISIBLE) visibility = VISIBLE
     }
 }
