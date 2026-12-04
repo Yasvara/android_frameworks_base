@@ -179,6 +179,7 @@ import android.os.Bundle;
 import android.os.DeviceIdleManager;
 import android.os.FactoryTest;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Message;
@@ -2709,7 +2710,11 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         mCameraManager = (CameraManager) mContext.getSystemService(Context.CAMERA_SERVICE);
         mCameraManager.registerTorchCallback(new TorchModeCallback(), mHandler);
         mCameraAvailabilityListener = new CameraAvailbilityListener();
-        mCameraManager.registerAvailabilityCallback(mCameraAvailabilityListener, mHandler);
+        // Not mHandler: that looper is android.ui, which also drains
+        // PointerEventDispatcher. onCameraUnavailable queries characteristics and
+        // blocks for a vendor-provider cold start, which ANRs the system process.
+        mCameraManager.registerAvailabilityCallback(
+                mCameraAvailabilityListener, mCameraAvailabilityListener.mHandler);
 
         mModifierShortcutManager = new ModifierShortcutManager(mContext,
                 UserHandle.of(mCurrentUserId));
@@ -7783,6 +7788,13 @@ public class PhoneWindowManager implements WindowManagerPolicy {
 
     private class CameraAvailbilityListener extends CameraManager.AvailabilityCallback {
         private final Set<String> mCameraInUse = Collections.synchronizedSet(new HashSet<>());
+        private final Handler mHandler;
+
+        CameraAvailbilityListener() {
+            final HandlerThread thread = new HandlerThread("CameraAvailability");
+            thread.start();
+            mHandler = new Handler(thread.getLooper());
+        }
 
         @Override
         public void onCameraAvailable(String cameraId) {
