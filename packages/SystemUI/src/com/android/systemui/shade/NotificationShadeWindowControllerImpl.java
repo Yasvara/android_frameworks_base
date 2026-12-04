@@ -34,7 +34,9 @@ import android.graphics.Rect;
 import android.graphics.Region;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.os.Trace;
 import android.provider.Settings;
 import android.util.Log;
@@ -111,6 +113,11 @@ public class NotificationShadeWindowControllerImpl
 
     private static final String TAG = "NotificationShadeWindowController";
     private static final int MAX_STATE_CHANGES_BUFFER_SIZE = 100;
+    /**
+     * Keep the awake keyguard rate for the lockscreen-to-AOD morph, then request 30 Hz.
+     * Same length as FromLockscreenTransitionInteractor.TO_AOD_DURATION.
+     */
+    private static final long AOD_REFRESH_RATE_DELAY_MS = 500L;
 
     private final Context mContext;
     private final WindowRootViewComponent.Factory mWindowRootViewComponentFactory;
@@ -137,6 +144,14 @@ public class NotificationShadeWindowControllerImpl
     private float mScreenBrightnessDoze;
     private float mScreenBrightness = LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     private final NotificationShadeWindowState mCurrentState = new NotificationShadeWindowState();
+    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    /** Uptime when AOD may request 30 Hz. Zero while awake. */
+    private long mAodLowRateAtUptime;
+    private final Runnable mApplyAodRefreshRate = () -> {
+        if (mCurrentState.dozing) {
+            apply(mCurrentState);
+        }
+    };
     private OtherwisedCollapsedListener mListener;
     private ForcePluginOpenListener mForcePluginOpenListener;
     private Consumer<Integer> mScrimsVisibilityListener;
@@ -482,12 +497,15 @@ public class NotificationShadeWindowControllerImpl
             if (onKeyguard
                     && mAuthController.isOpticalUdfpsEnrolled(
                             mUserInteractor.get().getSelectedUserId())) {
-                // Requests the max refresh rate (ie: for smooth display). Note: By setting
-                // the preferred refresh rates below, the refresh rate will not override the max
-                // refresh rate in settings (ie: if smooth display is OFF).
-                // Both max and min display refresh rate must be set to take effect:
-                mLpChanged.preferredMaxDisplayRefreshRate = mKeyguardPreferredRefreshRate;
-                mLpChanged.preferredMinDisplayRefreshRate = mKeyguardPreferredRefreshRate;
+                // Both max and min must be set to take effect, and neither overrides a
+                // lower peak in settings. Awake keyguard stays at the panel top rate.
+                // AOD uses the 30 Hz DFPS mode after the lockscreen morph finishes.
+                boolean aodLowRate = state.dozing
+                        && (mAodLowRateAtUptime == 0L
+                                || SystemClock.uptimeMillis() >= mAodLowRateAtUptime);
+                float rate = aodLowRate ? 30f : mKeyguardPreferredRefreshRate;
+                mLpChanged.preferredMaxDisplayRefreshRate = rate;
+                mLpChanged.preferredMinDisplayRefreshRate = rate;
             } else {
                 mLpChanged.preferredMaxDisplayRefreshRate = 0;
                 mLpChanged.preferredMinDisplayRefreshRate = 0;
@@ -1036,7 +1054,16 @@ public class NotificationShadeWindowControllerImpl
 
     @Override
     public void setDozing(boolean dozing) {
+        final boolean entered = dozing && !mCurrentState.dozing;
         mCurrentState.dozing = dozing;
+        if (entered) {
+            mAodLowRateAtUptime = SystemClock.uptimeMillis() + AOD_REFRESH_RATE_DELAY_MS;
+            mMainHandler.removeCallbacks(mApplyAodRefreshRate);
+            mMainHandler.postDelayed(mApplyAodRefreshRate, AOD_REFRESH_RATE_DELAY_MS);
+        } else if (!dozing) {
+            mAodLowRateAtUptime = 0L;
+            mMainHandler.removeCallbacks(mApplyAodRefreshRate);
+        }
         apply(mCurrentState);
     }
 
@@ -1100,6 +1127,7 @@ public class NotificationShadeWindowControllerImpl
         pw.println(TAG + ":");
         pw.println("  mKeyguardMaxRefreshRate=" + mKeyguardMaxRefreshRate);
         pw.println("  mKeyguardPreferredRefreshRate=" + mKeyguardPreferredRefreshRate);
+        pw.println("  mAodLowRateAtUptime=" + mAodLowRateAtUptime);
         pw.println("  preferredMinDisplayRefreshRate=" + mLpChanged.preferredMinDisplayRefreshRate);
         pw.println("  preferredMaxDisplayRefreshRate=" + mLpChanged.preferredMaxDisplayRefreshRate);
         pw.println("  mDeferWindowLayoutParams=" + mDeferWindowLayoutParams);
