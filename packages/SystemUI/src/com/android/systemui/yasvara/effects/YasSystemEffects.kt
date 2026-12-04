@@ -634,6 +634,8 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
     private var previewLoop = false
     private var fingerprintActive = true
     private var aodMode = false
+    /** False while the host window is not on screen. A hidden preview must not schedule frames. */
+    private var windowVisible = false
     private var loadedUri: String = ""
     @Volatile private var customBitmap: Bitmap? = null
 
@@ -690,6 +692,13 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
                 releaseEnergy = it.animatedValue as Float
                 invalidate()
             }
+            addListener(
+                object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        syncAnimator()
+                    }
+                }
+            )
         }
 
     init {
@@ -726,6 +735,7 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        windowVisible = windowVisibility == VISIBLE
         var p = parent as? ViewGroup
         var depth = 0
         while (p != null && depth < 2) {
@@ -733,6 +743,17 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
             p.clipToPadding = false
             p = p.parent as? ViewGroup
             depth++
+        }
+        syncAnimator()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = visibility == VISIBLE
+        if (!windowVisible) {
+            // Abort the fade. Leaving releaseEnergy high would restart the infinite animator.
+            releaseAnimator.cancel()
+            if (!recognizing && !previewLoop) releaseEnergy = 0f
         }
         syncAnimator()
     }
@@ -797,7 +818,8 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
 
     private fun syncAnimator() {
         val shouldRun =
-            fingerprintActive &&
+            windowVisible &&
+                fingerprintActive &&
                 config.animation != "none" &&
                 (recognizing || previewLoop || releaseEnergy > 0.01f) &&
                 isAttachedToWindow
@@ -810,8 +832,10 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
-        animator.cancel()
+        windowVisible = false
         releaseAnimator.cancel()
+        if (!recognizing && !previewLoop) releaseEnergy = 0f
+        animator.cancel()
         super.onDetachedFromWindow()
     }
 

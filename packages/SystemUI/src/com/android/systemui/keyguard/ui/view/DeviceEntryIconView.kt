@@ -117,18 +117,6 @@ constructor(
         }
     }
 
-    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
-        val cfg = YasSystemEffectsPolicy.currentUdfps
-        if (cfg.isCustomActive) {
-            when (ev.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> yasUdfpsOverlay.setRecognizing(true)
-                android.view.MotionEvent.ACTION_UP,
-                android.view.MotionEvent.ACTION_CANCEL -> yasUdfpsOverlay.setRecognizing(false)
-            }
-        }
-        return super.dispatchTouchEvent(ev)
-    }
-
     private fun setupAccessibilityDelegate() {
         accessibilityDelegate =
             object : AccessibilityDelegate() {

@@ -870,6 +870,8 @@ public class UdfpsController implements DozeReceiver, Dumpable {
         if (overlay.show(mOverlayParams, listener)) {
             Log.d(TAG, "showUdfpsOverlay | adding window reason=" + requestReason);
             mOnFingerDown = false;
+            // Controller finger state and the animation latch start together.
+            com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.setUdfpsFingerDown(false);
             mAttemptedToDismissKeyguard = false;
             mOrientationListener.enable();
             if (mFingerprintManager != null) {
@@ -889,6 +891,10 @@ public class UdfpsController implements DozeReceiver, Dumpable {
             final View oldView = mOverlay.getTouchOverlay();
             if (oldView != null) {
                 onFingerUp(mOverlay.getRequestId(), oldView);
+            } else {
+                // onFingerDown already latched the animation. A null touch view skips onFingerUp.
+                com.android.systemui.yasvara.effects.YasSystemEffectsPolicy
+                        .setUdfpsFingerDown(false);
             }
             final boolean removed = mOverlay.hide();
             mKeyguardViewManager.hideAlternateBouncer(
@@ -1018,6 +1024,9 @@ public class UdfpsController implements DozeReceiver, Dumpable {
         cancelAodSendFingerUpAction();
         if (mOverlay != null && mOverlay.getTouchOverlay() != null) {
             onFingerUp(mOverlay.getRequestId(), mOverlay.getTouchOverlay());
+        } else {
+            // AOD interrupt has no ACTION_UP. Dropping this clear leaves the nebula running.
+            com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.setUdfpsFingerDown(false);
         }
     }
 
