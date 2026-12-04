@@ -28,6 +28,9 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.window.InputTransferToken
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -67,6 +70,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.compositionContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +80,7 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.setViewTreeLifecycleOwner
@@ -502,6 +507,23 @@ private fun RealQsShadePreviewContent(
                             sceneState.snapTo(target)
                         }
                     }
+                    // SurfaceControlViewHost has no Activity, so STL's PredictiveBackHandler
+                    // would crash without one of these locals. The preview window is not focusable.
+                    val view = LocalView.current
+                    val lifecycle = LocalLifecycleOwner.current.lifecycle
+                    val backOwner =
+                        remember(view, lifecycle) {
+                            object : OnBackPressedDispatcherOwner {
+                                override val lifecycle: Lifecycle = lifecycle
+                                override val onBackPressedDispatcher =
+                                    OnBackPressedDispatcher().apply {
+                                        view.viewRootImpl?.let {
+                                            setOnBackInvokedDispatcher(it.onBackInvokedDispatcher)
+                                        }
+                                    }
+                            }
+                        }
+                    CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides backOwner) {
                     SceneTransitionLayout(
                         state = sceneState,
                         modifier = Modifier.fillMaxSize(),
@@ -553,6 +575,7 @@ private fun RealQsShadePreviewContent(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
