@@ -21,9 +21,12 @@ object StackDesign : ClockDesign("YAS_STACK", R.string.clock_stack_name, R.strin
 
     override fun drawLarge(canvas: Canvas, frame: ClockFrame, width: Float, height: Float) {
         val hour = frame.textPaint(
-            ClockFonts.flex, height, color = frame.colors.container,
+            ClockFonts.flex,
+            height,
+            color = frame.colors.container,
             weight = frame.style.weight ?: 800f,
-        ).apply { fontVariationSettings = ClockFonts.variation(frame.style.weight ?: 800f, frame.style.width ?: 30f, frame.style.roundness) }
+            width = frame.style.width ?: 30f,
+        )
         if (frame.isDozing) hour.color = frame.colors.muted
         val text = frame.time.hourText.padStart(2, '0')
         hour.textSize = minOf(fitWidth(hour, text, width * 0.98f), height * 1.2f)

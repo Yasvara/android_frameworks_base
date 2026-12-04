@@ -88,8 +88,8 @@ class ClockFrame(
         size: Float,
         color: Int = colors.main,
         weight: Float = style.weight ?: 400f,
+        width: Float? = null,
     ) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        this.typeface = typeface
         textSize = size
         this.color = color
         val look = this@ClockFrame.style
@@ -97,10 +97,10 @@ class ClockFrame(
         val w =
             if (look.aod == AodLook.THIN) weight + (thinTarget - weight) * dozeSmooth
             else weight
-        val baseWidth = look.width ?: 100f
+        val baseWidth = width ?: look.width ?: 100f
         val effWidth =
             if (dynamicReflow) (baseWidth * dynamicScaleX).coerceIn(25f, 151f) else baseWidth
-        fontVariationSettings = ClockFonts.variation(w, effWidth, look.roundness)
+        ClockFonts.applyVariation(this, typeface, w, effWidth, look.roundness)
         stroke(this)
     }
 

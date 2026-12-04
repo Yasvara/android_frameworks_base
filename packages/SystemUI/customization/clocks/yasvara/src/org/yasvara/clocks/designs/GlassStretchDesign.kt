@@ -83,9 +83,8 @@ object GlassStretchDesign :
             else baseWidth
 
         val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = ClockFonts.flex
             textSize = 240f
-            fontVariationSettings = ClockFonts.variation(weight, effWidth, frame.style.roundness)
+            ClockFonts.applyVariation(this, ClockFonts.flex, weight, effWidth, frame.style.roundness)
         }
 
         // Pull vertically when stretched (supports monumental ultra-tall 13:28 stretch!)
@@ -200,9 +199,8 @@ object GlassStretchDesign :
                 baseWeight
             }
         val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = ClockFonts.flex
             textSize = 180f
-            fontVariationSettings = ClockFonts.variation(weight, 62f, frame.style.roundness)
+            ClockFonts.applyVariation(this, ClockFonts.flex, weight, 62f, frame.style.roundness)
         }
         val bounds = RectF()
         val path = buildFittedPath(text, basePaint, width, height, 1.04f, bounds)

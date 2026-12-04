@@ -92,7 +92,6 @@ object BubbleDesign : ClockDesign("YAS_BUBBLE", R.string.clock_bubble_name, R.st
         val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         val text =
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = ClockFonts.flex
                 textSize = radius * 1.18f
                 style = Paint.Style.FILL
                 val baseWeight = frame.style.weight ?: 740f
@@ -102,8 +101,13 @@ object BubbleDesign : ClockDesign("YAS_BUBBLE", R.string.clock_bubble_name, R.st
                     } else {
                         baseWeight
                     }
-                fontVariationSettings =
-                    ClockFonts.variation(w, frame.style.width ?: 100f, frame.style.roundness)
+                ClockFonts.applyVariation(
+                    this,
+                    ClockFonts.flex,
+                    w,
+                    frame.style.width ?: 100f,
+                    frame.style.roundness,
+                )
             }
 
         for ((i, digit) in frame.time.digits.withIndex()) {
