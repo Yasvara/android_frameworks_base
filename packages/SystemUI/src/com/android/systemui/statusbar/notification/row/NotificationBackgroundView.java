@@ -257,14 +257,21 @@ public class NotificationBackgroundView extends View implements Dumpable,
     @Override
     protected void onDraw(Canvas canvas) {
         final boolean wantKacaGlass =
-                isBlurEligibleView() && YasKacaState.isGlassSurface && !YasKacaState.blurDisabled;
-        if (wantKacaGlass && mBackgroundBlurDrawable == null && isAttachedToWindow()) {
-            setBlurBackgroundEnabled(true);
-        } else if ((!wantKacaGlass && !lockscreenBlurForNotifications() || !isBlurEligibleView())
-                && mBackgroundBlurDrawable != null) {
-            setBlurBackgroundEnabled(false);
+                YasKacaState.isGlassSurface && !YasKacaState.blurDisabled && isBlurEligibleView();
+        if (wantKacaGlass) {
+            if (mBackgroundBlurDrawable == null && isAttachedToWindow()) {
+                setBlurBackgroundEnabled(true);
+            }
+            if (mBackgroundBlurDrawable != null) {
+                syncBlurState();
+            }
+        } else if (mBackgroundBlurDrawable != null) {
+            if (!lockscreenBlurForNotifications() || !isBlurEligibleView()) {
+                setBlurBackgroundEnabled(false);
+            } else {
+                syncBlurState();
+            }
         }
-        syncBlurState();
 
         float clipTop = Math.max(mClipTopAmount, mTopOverlap);
         int clipBottomAmount = Math.max(mClipBottomAmount, mBottomOverlap);

@@ -54,6 +54,8 @@ final class PantauShellCommand extends ShellCommand {
                     return cmdUiJank(pw);
                 case "hud":
                     return cmdHud(pw);
+                case "jejak":
+                    return cmdJejak(pw);
                 default:
                     return handleDefaultCommands(cmd);
             }
@@ -312,5 +314,72 @@ final class PantauShellCommand extends ShellCommand {
         pw.println("  cmd pantau snap [--json]");
         pw.println("  cmd pantau uijank summary [--pkg PKG | --all] [--top N] [--json]");
         pw.println("  cmd pantau hud pin|unpin|show|hide");
+        pw.println("  cmd pantau jejak start [--tag TAG] [--uid UID|--all] [--ttl SEC] [--no-blur] [--no-scene]");
+        pw.println("  cmd pantau jejak stop|status|list|dump-ring [TAG]");
+        pw.println("  cmd pantau jejak report|diagnose|blur|scene [TAG]");
+        pw.println("  cmd pantau jejak diff BASE CAND [--max-p99-us US]");
+    }
+
+    private int cmdJejak(PrintWriter pw) throws Exception {
+        final String sub = getNextArg();
+        if (sub == null) {
+            pw.println("{\"v\":1,\"error\":\"usage: cmd pantau jejak start|stop|status|list|report|diagnose|blur|scene|diff|dump-ring\"}");
+            return 2;
+        }
+        final IPantau p = mService.requirePantau();
+        if (p == null) {
+            pw.println("{\"v\":1,\"error\":\"pantaud_unavailable\"}");
+            return 1;
+        }
+        final StringBuilder q = new StringBuilder("jejak ").append(sub);
+        if ("start".equals(sub)) {
+            String opt;
+            while ((opt = getNextOption()) != null) {
+                switch (opt) {
+                    case "--tag":
+                        q.append(" tag=").append(getNextArgRequired());
+                        break;
+                    case "--uid":
+                        q.append(" uid=").append(getNextArgRequired());
+                        break;
+                    case "--all":
+                        q.append(" uid=all");
+                        break;
+                    case "--ttl":
+                    case "--duration":
+                        q.append(" ttl=").append(getNextArgRequired());
+                        break;
+                    case "--no-blur":
+                        q.append(" blur=0");
+                        break;
+                    case "--no-scene":
+                        q.append(" scene=0");
+                        break;
+                    case "--json":
+                        break;
+                    default:
+                        break;
+                }
+            }
+        } else if ("diff".equals(sub)) {
+            final String base = getNextArgRequired();
+            final String cand = getNextArgRequired();
+            q.append(' ').append(base).append(' ').append(cand);
+            String opt;
+            while ((opt = getNextOption()) != null) {
+                if ("--max-p99-us".equals(opt)) {
+                    q.append(" max_p99_us=").append(getNextArgRequired());
+                }
+            }
+        } else {
+            String arg;
+            while ((arg = getNextArg()) != null) {
+                if (!"--json".equals(arg)) {
+                    q.append(' ').append(arg);
+                }
+            }
+        }
+        pw.print(p.query(q.toString()));
+        return 0;
     }
 }

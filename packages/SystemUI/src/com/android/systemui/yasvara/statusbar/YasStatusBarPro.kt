@@ -20,10 +20,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
-import android.net.TrafficStats
 import android.os.BatteryManager
-import android.os.Handler
-import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
@@ -210,6 +207,7 @@ class YasVolteDrawable(
  * Full direction (`total`, `max`, `download`, `upload`, `both`), unit (`auto_bytes`, `auto_bits`,
  * `kbps`, `mbps`, `mbits`), refresh interval (`500`/`1000`/`2000 ms`), arrows, and optional
  * auto-hide threshold (OFF by default so live speed is visible immediately even at `0.0 KB/s`).
+ * Rates come from the `pantaud` snapshot. The interval only throttles status-bar invalidation.
  * Strictly zero overhead when OFF or screen OFF.
  */
 class YasTrafficView @JvmOverloads constructor(
@@ -217,7 +215,6 @@ class YasTrafficView @JvmOverloads constructor(
     attrs: AttributeSet? = null,
 ) : TextView(context, attrs), DarkIconDispatcher.DarkReceiver {
 
-    private val handler = Handler(Looper.getMainLooper())
     private val powerManager = context.getSystemService(PowerManager::class.java)
     private var mode: String = "off"
     private var direction: String = "total"
@@ -228,10 +225,16 @@ class YasTrafficView @JvmOverloads constructor(
     private var showArrows: Boolean = false
     private var screenOn: Boolean = true
     private var running: Boolean = false
-    private var lastRx: Long = -1L
-    private var lastTx: Long = -1L
-    private var lastTimeMs: Long = 0L
+    private var lastPaintMs: Long = 0L
     private val fmtBuf = StringBuilder(32)
+
+    private val onSample: (PantauStatusFeed.Sample) -> Unit = onSample@{ sample ->
+        if (!running || !sample.netFresh) return@onSample
+        val now = SystemClock.elapsedRealtime()
+        if (lastPaintMs != 0L && now - lastPaintMs < intervalMs) return@onSample
+        lastPaintMs = now
+        renderRates(sample.rxBps, sample.txBps)
+    }
 
     private val screenReceiver =
         object : BroadcastReceiver() {
@@ -249,15 +252,6 @@ class YasTrafficView @JvmOverloads constructor(
             }
         }
     private var receiverRegistered = false
-
-    private val tick =
-        object : Runnable {
-            override fun run() {
-                if (!running) return
-                sampleNow()
-                handler.postDelayed(this, intervalMs)
-            }
-        }
 
     init {
         gravity = Gravity.CENTER_VERTICAL or Gravity.CENTER_HORIZONTAL
@@ -350,15 +344,10 @@ class YasTrafficView @JvmOverloads constructor(
             applyTypographyForMode()
             if (!running) {
                 running = true
-                lastRx = TrafficStats.getTotalRxBytes()
-                lastTx = TrafficStats.getTotalTxBytes()
-                lastTimeMs = SystemClock.elapsedRealtime()
-                // Show immediately instead of leaving blank until next tick!
+                lastPaintMs = 0L
+                PantauStatusFeed.addListener(onSample)
+                PantauStatusFeed.setNetClient(this, context, true)
                 renderRates(0L, 0L)
-                handler.removeCallbacks(tick)
-                handler.postDelayed(tick, intervalMs)
-            } else {
-                sampleNow()
             }
         } else {
             stopLoop()
@@ -367,21 +356,10 @@ class YasTrafficView @JvmOverloads constructor(
     }
 
     private fun stopLoop() {
+        if (!running) return
         running = false
-        handler.removeCallbacks(tick)
-    }
-
-    private fun sampleNow() {
-        val now = SystemClock.elapsedRealtime()
-        val rx = TrafficStats.getTotalRxBytes()
-        val tx = TrafficStats.getTotalTxBytes()
-        val dtMs = (now - lastTimeMs).coerceAtLeast(250L)
-        val rxRate = if (rx >= 0 && lastRx >= 0 && rx >= lastRx) ((rx - lastRx) * 1000L) / dtMs else 0L
-        val txRate = if (tx >= 0 && lastTx >= 0 && tx >= lastTx) ((tx - lastTx) * 1000L) / dtMs else 0L
-        lastRx = rx
-        lastTx = tx
-        lastTimeMs = now
-        renderRates(rxRate, txRate)
+        PantauStatusFeed.setNetClient(this, context, false)
+        PantauStatusFeed.removeListener(onSample)
     }
 
     private fun renderRates(rxRate: Long, txRate: Long) {
@@ -512,23 +490,29 @@ class YasTrafficView @JvmOverloads constructor(
 
 /**
  * Live Status Bar Total System Power Draw / Watt meter (e.g. `3.4W` on battery, `⚡28.5W` charging).
- * Shows real-time total device power consumption continuously while enabled & screen ON;
- * strictly zero overhead when disabled or screen OFF.
+ * Watts come from the `pantaud` snapshot (`power_mw`). The charging glyph still follows
+ * `ACTION_BATTERY_CHANGED`. Strictly zero overhead when disabled or screen OFF.
  */
 class YasChargingWattView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : TextView(context, attrs), DarkIconDispatcher.DarkReceiver {
 
-    private val handler = Handler(Looper.getMainLooper())
-    private val batteryManager = context.getSystemService(BatteryManager::class.java)
     private val powerManager = context.getSystemService(PowerManager::class.java)
     private var enabled = false
     private var charging = false
-    private var voltageMv = 4000
     private var screenOn = true
     private var running = false
     private var receiverRegistered = false
+    private var lastMw = 0
+    private var haveMw = false
+
+    private val onSample: (PantauStatusFeed.Sample) -> Unit = onSample@{ sample ->
+        if (!running || !sample.powerFresh) return@onSample
+        lastMw = sample.powerMw
+        haveMw = true
+        renderWatt()
+    }
 
     private val receiver =
         object : BroadcastReceiver() {
@@ -545,9 +529,7 @@ class YasChargingWattView @JvmOverloads constructor(
                             plugged != 0 &&
                                 (status == BatteryManager.BATTERY_STATUS_CHARGING ||
                                     status == BatteryManager.BATTERY_STATUS_FULL)
-                        val mv = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
-                        if (mv > 1000) voltageMv = mv
-                        if (running) updateWatt()
+                        if (running) renderWatt()
                     }
                     Intent.ACTION_SCREEN_ON -> {
                         screenOn = true
@@ -558,15 +540,6 @@ class YasChargingWattView @JvmOverloads constructor(
                         syncLoop()
                     }
                 }
-            }
-        }
-
-    private val tick =
-        object : Runnable {
-            override fun run() {
-                if (!running) return
-                updateWatt()
-                handler.postDelayed(this, 1500L)
             }
         }
 
@@ -637,9 +610,9 @@ class YasChargingWattView @JvmOverloads constructor(
         if (active) {
             if (!running) {
                 running = true
-                updateWatt()
-                handler.removeCallbacks(tick)
-                handler.postDelayed(tick, 1500L)
+                haveMw = false
+                PantauStatusFeed.addListener(onSample)
+                PantauStatusFeed.setPowerClient(this, context, true)
             }
         } else {
             stopLoop()
@@ -648,15 +621,17 @@ class YasChargingWattView @JvmOverloads constructor(
     }
 
     private fun stopLoop() {
+        if (!running) return
         running = false
-        handler.removeCallbacks(tick)
+        haveMw = false
+        PantauStatusFeed.setPowerClient(this, context, false)
+        PantauStatusFeed.removeListener(onSample)
     }
 
-    private fun updateWatt() {
-        val ua = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
-        val mv = voltageMv.coerceAtLeast(3000).toLong()
-        val watts = (abs(ua.toLong()) * mv) / 1_000_000_000f
-        val formatted = if (watts >= 10f) "%.1fW".format(watts) else "%.1fW".format(watts)
+    private fun renderWatt() {
+        if (!haveMw) return
+        val watts = lastMw / 1000f
+        val formatted = "%.1fW".format(watts)
         val next = if (charging) "⚡$formatted" else formatted
         if (text?.toString() != next) text = next
         if (visibility != VISIBLE) visibility = VISIBLE

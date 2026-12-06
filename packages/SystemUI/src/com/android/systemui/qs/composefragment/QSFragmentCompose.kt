@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -413,6 +414,8 @@ constructor(
             }
         }
 
+        val brightnessSettings = rememberQsBrightnessSettings()
+        CompositionLocalProvider(LocalQsBrightnessSettings provides brightnessSettings) {
         SceneTransitionLayout(
             state = sceneState,
             modifier = Modifier.fillMaxSize(),
@@ -524,6 +527,7 @@ constructor(
                     )
                 }
             }
+        }
         }
     }
 
@@ -1568,7 +1572,7 @@ fun QuickQuickSettingsLayout(
     media: @Composable () -> Unit,
     mediaInRow: Boolean,
 ) {
-    val brightnessSettings = rememberQsBrightnessSettings()
+    val brightnessSettings = LocalQsBrightnessSettings.current ?: rememberQsBrightnessSettings()
     val sliderAtTop = brightnessSettings.sliderAtTop
     val showSlider = brightnessSettings.showSlider
 
@@ -1605,7 +1609,7 @@ fun QuickSettingsLayout(
     media: @Composable () -> Unit,
     mediaInRow: Boolean,
 ) {
-    val brightnessSettings = rememberQsBrightnessSettings()
+    val brightnessSettings = LocalQsBrightnessSettings.current ?: rememberQsBrightnessSettings()
     val sliderAtTop = brightnessSettings.sliderAtTop
     val showSlider = brightnessSettings.showSlider
 
@@ -1738,6 +1742,8 @@ private fun rememberQsBrightnessSettings(): QsBrightnessSettings {
 
     return state
 }
+
+private val LocalQsBrightnessSettings = compositionLocalOf<QsBrightnessSettings?> { null }
 
 private data class QsBrightnessSettings(
     val sliderAtTop: Boolean,

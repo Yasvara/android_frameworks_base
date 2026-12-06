@@ -97,11 +97,10 @@ constructor(
             .stateIn(bgDisplayScope, SharingStarted.WhileSubscribed(), initialValue = false)
 
     private val isShadeExpandedEnough: StateFlow<Boolean> =
-        // Keep the status bar visible while the shade is just starting to open or while a HUN is
-        // being dragged on (b/412820391), but otherwise hide it so that the status bar doesn't draw
-        // while it can't be seen. See b/394257529#comment24.
+        // Hide the home status bar as soon as shade expansion crosses 2% so blurred
+        // NotificationShade windows never ghost StatusBar icons behind ShadeHeader / Keyguard.
         shadeInteractor.anyExpansion
-            .map { it >= 0.4 }
+            .map { it >= 0.02f }
             .distinctUntilChanged()
             .logDiffsForTable(
                 tableLogBuffer = tableLogger,

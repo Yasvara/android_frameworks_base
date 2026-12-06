@@ -337,12 +337,30 @@ class HomeStatusBarViewBinderImpl @Inject constructor() : HomeStatusBarViewBinde
                                     else -> leftClock
                                 }
 
-                            // Hide all clocks first
-                            leftClock.visibility = View.GONE
-                            centerClock?.visibility = View.GONE
-                            rightClock?.visibility = View.GONE
+                            // Hide only inactive clocks so we never trigger a redundant
+                            // GONE->VISIBLE relayout + fade-in animation on the active clock.
+                            if (leftClock !== activeClock && leftClock.visibility != View.GONE) {
+                                leftClock.animate().cancel()
+                                leftClock.visibility = View.GONE
+                            }
+                            if (
+                                centerClock != null &&
+                                    centerClock !== activeClock &&
+                                    centerClock.visibility != View.GONE
+                            ) {
+                                centerClock.animate().cancel()
+                                centerClock.visibility = View.GONE
+                            }
+                            if (
+                                rightClock != null &&
+                                    rightClock !== activeClock &&
+                                    rightClock.visibility != View.GONE
+                            ) {
+                                rightClock.animate().cancel()
+                                rightClock.visibility = View.GONE
+                            }
 
-                            // Show only the active one
+                            // Show or hide only the active one
                             activeClock?.adjustVisibility(finalVisibility)
                         }
                     }

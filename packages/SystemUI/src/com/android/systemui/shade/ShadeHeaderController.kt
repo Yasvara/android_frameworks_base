@@ -171,6 +171,7 @@ constructor(
     private val shadeHeaderSystemIcons: View =
         header.requireViewById(R.id.shade_header_system_icons)
     private var yasCustomConstraintsApplied = false
+    private var yasCustomHeaderSuppressed = false
 
     private var roundedCorners = 0
     private var cutout: DisplayCutout? = null
@@ -627,18 +628,14 @@ constructor(
 
     private fun syncYasHyperOs4HeaderSuppression() {
         val customSkin = isCustomSkinActive()
+        if (!customSkin && !yasCustomHeaderSuppressed && !yasCustomConstraintsApplied) {
+            return
+        }
         val isColorOs = YasKacaState.qsConfig.style == "coloros"
         syncYasCustomVisibilityModes(customSkin)
 
         if (!customSkin) {
-            if (clock.visibility != View.VISIBLE) clock.visibility = View.VISIBLE
-            if (date.visibility != View.VISIBLE) date.visibility = View.VISIBLE
-            if (mShadeCarrierGroup.visibility != View.VISIBLE) {
-                mShadeCarrierGroup.visibility = View.VISIBLE
-            }
-            if (clock.alpha != 1f) clock.alpha = 1f
-            if (date.alpha != 1f) date.alpha = 1f
-            if (mShadeCarrierGroup.alpha != 1f) mShadeCarrierGroup.alpha = 1f
+            yasCustomHeaderSuppressed = false
             clock.isClickable = true
             if (header.translationX != 0f) header.translationX = 0f
             if (header.translationY != 0f) header.translationY = 0f
@@ -646,8 +643,10 @@ constructor(
                 header.scaleX = 1f
                 header.scaleY = 1f
             }
+            header.progress = qsExpandedFraction.coerceIn(0f, 1f)
             return
         }
+        yasCustomHeaderSuppressed = true
 
         // Custom skins (HyperOS 4 & ColorOS 16) render their own Date / Carrier / Big Clock in
         // Compose; keep ONLY live AOSP `shade_header_system_icons` (Wi-Fi/Signal/Battery) in

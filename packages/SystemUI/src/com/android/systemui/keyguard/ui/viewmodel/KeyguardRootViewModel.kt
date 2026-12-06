@@ -239,6 +239,9 @@ constructor(
                 .onStart { emit(false) },
         )
 
+    /** True when keyguard is completely hidden (unlocked/occluded/off) and can be View.GONE. */
+    val isHidden: Flow<Boolean> = hideKeyguard.distinctUntilChanged()
+
     private val zoomOutFromGlanceableHub: Flow<Float> =
         if (!Flags.gestureBetweenHubAndLockscreenMotion()) {
                 emptyFlow()

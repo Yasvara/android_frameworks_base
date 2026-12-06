@@ -215,11 +215,33 @@ public final class Looper {
         sObserver = observer;
     }
 
+    // Process-local cache for LOOPER_CLEARS_THREAD_INTERRUPTED so loopOnce() avoids per-message
+    // CompatChanges / ChangeReporter allocations, synchronizedSet locks, and Log.isLoggable checks.
+    // -1 = uninitialized, 0 = disabled, 1 = enabled. Reset by AppCompatCallbacks.install().
+    private static volatile int sClearThreadInterrupted = -1;
+
+    /**
+     * Clears the cached result of {@link #LOOPER_CLEARS_THREAD_INTERRUPTED}. Called whenever
+     * {@link android.app.AppCompatCallbacks#install} installs a new compat delegate for the
+     * process.
+     *
+     * @hide
+     */
+    public static void resetCompatChangeCache() {
+        sClearThreadInterrupted = -1;
+    }
+
     // On Ravenwood, compat-IDs may not be initialized when it's called,
     // so we have a separate check in Looper_ravenwood.
     @RavenwoodRedirect(bug = 470164731)
     private static boolean isLooperClearsThreadInterruptedEnabled() {
-        return CompatChanges.isChangeEnabled(LOOPER_CLEARS_THREAD_INTERRUPTED);
+        int cached = sClearThreadInterrupted;
+        if (cached >= 0) {
+            return cached != 0;
+        }
+        boolean enabled = CompatChanges.isChangeEnabled(LOOPER_CLEARS_THREAD_INTERRUPTED);
+        sClearThreadInterrupted = enabled ? 1 : 0;
+        return enabled;
     }
 
     /**

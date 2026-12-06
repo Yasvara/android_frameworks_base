@@ -68,6 +68,7 @@ public class UsbTetherTile extends QSTileImpl<BooleanState> {
 
     private boolean mUsbConnected = false;
     private boolean mUsbTetherEnabled = false;
+    @Nullable private Boolean mTetheringSupported = null;
 
     @Inject
     public UsbTetherTile(
@@ -121,9 +122,16 @@ public class UsbTetherTile extends QSTileImpl<BooleanState> {
         @Override
         public void onReceive(Context context, Intent intent) {
             mUsbConnected = intent.getBooleanExtra(UsbManager.USB_CONNECTED, false);
-            if (mUsbConnected && mTetheringManager.isTetheringSupported()) {
-                mUsbTetherEnabled = intent.getBooleanExtra(UsbManager.USB_FUNCTION_RNDIS, false) ||
-                        intent.getBooleanExtra(UsbManager.USB_FUNCTION_NCM, false);
+            if (mUsbConnected) {
+                if (mTetheringSupported == null) {
+                    mTetheringSupported = mTetheringManager.isTetheringSupported();
+                }
+                if (Boolean.TRUE.equals(mTetheringSupported)) {
+                    mUsbTetherEnabled = intent.getBooleanExtra(UsbManager.USB_FUNCTION_RNDIS, false) ||
+                            intent.getBooleanExtra(UsbManager.USB_FUNCTION_NCM, false);
+                } else {
+                    mUsbTetherEnabled = false;
+                }
             } else {
                 mUsbTetherEnabled = false;
             }

@@ -570,8 +570,12 @@ constructor(
                 homeStatusBarInteractor.visibilityViaDisableFlags,
             ) { shouldStatusBarBeVisible, visibilityViaDisableFlags ->
                 val showClock = shouldStatusBarBeVisible && visibilityViaDisableFlags.isClockAllowed
-                // Always use View.GONE here, so that we do not get stray spaces
-                VisibilityModel(showClock.toVisibleOrGone(), visibilityViaDisableFlags.animate)
+                // Hide immediately when shade/keyguard covers the status bar so VRI-StatusBar
+                // never leaves a 160ms blurred ghost behind NotificationShade / KeyguardStatusBar.
+                VisibilityModel(
+                    showClock.toVisibleOrGone(),
+                    shouldStatusBarBeVisible && visibilityViaDisableFlags.animate,
+                )
             }
             .distinctUntilChanged()
             .logDiffsForTable(
@@ -596,7 +600,7 @@ constructor(
                     }
                 VisibilityModel(
                     showNotificationIconContainer.toVisibleOrGone(),
-                    visibilityViaDisableFlags.animate,
+                    shouldStatusBarBeVisible && visibilityViaDisableFlags.animate,
                 )
             }
             .distinctUntilChanged()
@@ -614,7 +618,10 @@ constructor(
         ) { shouldStatusBarBeVisible, visibilityViaDisableFlags ->
             val showSystemInfo =
                 shouldStatusBarBeVisible && visibilityViaDisableFlags.isSystemInfoAllowed
-            VisibilityModel(showSystemInfo.toVisibleOrGone(), visibilityViaDisableFlags.animate)
+            VisibilityModel(
+                showSystemInfo.toVisibleOrGone(),
+                shouldStatusBarBeVisible && visibilityViaDisableFlags.animate,
+            )
         }
 
     override val systemInfoCombinedVis =

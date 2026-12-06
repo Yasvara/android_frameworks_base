@@ -80,6 +80,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 
@@ -198,9 +199,37 @@ object KeyguardRootViewBinder {
                         }
                     }
 
+                    launch("$TAG#visibility") {
+                        combine(
+                                viewModel.isHidden,
+                                shadeInteractor.isAnyFullyExpanded,
+                            ) { isHidden, isFullyAnyExpanded ->
+                                isHidden to isFullyAnyExpanded
+                            }
+                            .distinctUntilChanged()
+                            .collect { (isHidden, isFullyAnyExpanded) ->
+                                val targetVisibility =
+                                    when {
+                                        isHidden -> GONE
+                                        isFullyAnyExpanded -> INVISIBLE
+                                        else -> VISIBLE
+                                    }
+                                if (view.visibility != targetVisibility) {
+                                    view.visibility = targetVisibility
+                                }
+                                LockLayout.applyNotifTransform(
+                                    view.rootView?.findViewById(R.id.shared_notification_container),
+                                    LockLayout.liveTransform.value,
+                                    keyguardVisible =
+                                        !isHidden && !isFullyAnyExpanded && view.alpha > 0.01f,
+                                )
+                            }
+                    }
+
                     var lastRootTranslationX = 0f
                     var lastRootTranslationY = 0f
                     var lastLayoutHadYasTransform = false
+                    var yasHidKeyguardStatusBar = false
 
                     fun applyYasLockElements(rawT: ClockTransform) {
                         val liveDoze = LockLayout.liveDozeAmount.value
@@ -244,12 +273,15 @@ object KeyguardRootViewBinder {
                         )
                         (view.findViewById<View>(sliceViewId) as? com.android.keyguard.KeyguardSliceView)
                             ?.setDarkAmount(liveDoze)
+                        val kgVisible = view.visibility == View.VISIBLE && view.alpha > 0.01f
                         val hideStatusBar = "status_bar" in rawT.hiddenLayers
                         view.rootView?.findViewById<View>(R.id.keyguard_header)?.let { sb ->
                             if (hideStatusBar) {
                                 sb.alpha = 0f
                                 sb.visibility = View.INVISIBLE
-                            } else if (sb.visibility == View.INVISIBLE && liveDoze < 0.5f) {
+                                yasHidKeyguardStatusBar = true
+                            } else if (yasHidKeyguardStatusBar && kgVisible && liveDoze < 0.5f) {
+                                yasHidKeyguardStatusBar = false
                                 sb.visibility = View.VISIBLE
                                 sb.alpha = 1f
                             }
@@ -264,7 +296,6 @@ object KeyguardRootViewBinder {
                             t,
                         )
                         // Apply Lock Screen notification transform ONLY while keyguard is visible
-                        val kgVisible = view.visibility == View.VISIBLE && view.alpha > 0.01f
                         LockLayout.applyNotifTransform(
                             view.rootView?.findViewById(R.id.shared_notification_container),
                             t,
@@ -532,22 +563,6 @@ object KeyguardRootViewBinder {
                             }
                             childViews[aodPromotedNotificationId]?.setAodPromotedNotifIsVisible(
                                 isVisible
-                            )
-                        }
-                    }
-
-                    launch {
-                        shadeInteractor.isAnyFullyExpanded.collect { isFullyAnyExpanded ->
-                            view.visibility =
-                                if (isFullyAnyExpanded) {
-                                    INVISIBLE
-                                } else {
-                                    VISIBLE
-                                }
-                            LockLayout.applyNotifTransform(
-                                view.rootView?.findViewById(R.id.shared_notification_container),
-                                LockLayout.liveTransform.value,
-                                keyguardVisible = !isFullyAnyExpanded && view.alpha > 0.01f,
                             )
                         }
                     }

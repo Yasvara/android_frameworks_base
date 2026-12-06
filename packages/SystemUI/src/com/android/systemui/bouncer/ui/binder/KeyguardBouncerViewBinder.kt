@@ -170,7 +170,13 @@ object KeyguardBouncerViewBinder {
                             }
                         viewModel.isShowing.sample(isTransitionToGoneFinished, ::Pair)
                             .collect { (isShowing, isTransitionToGoneFinished) ->
-                                view.visibility = if (isShowing) View.VISIBLE else View.INVISIBLE
+                                // GONE when hidden skips ConstraintLayout/MotionLayout/Flow measure
+                                // of KeyguardSecurityContainer during unlocked shade pulls; appear()
+                                // waits on OnPreDrawListener + requestLayout() when shown.
+                                val targetVis = if (isShowing) View.VISIBLE else View.GONE
+                                if (view.visibility != targetVis) {
+                                    view.visibility = targetVis
+                                }
                                 if (isShowing) {
                                     // Reset security container because these views are not
                                     // reinflated.
