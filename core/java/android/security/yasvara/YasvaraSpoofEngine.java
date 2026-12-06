@@ -124,6 +124,7 @@ public final class YasvaraSpoofEngine {
     /** Fields that live in {@link Build.VERSION} rather than {@link Build}. */
     private static final String[] VERSION_KEYS = {
         "SECURITY_PATCH", "DEVICE_INITIAL_SDK_INT", "RELEASE", "INCREMENTAL",
+        "RELEASE_OR_CODENAME", "RELEASE_OR_PREVIEW_DISPLAY", "SDK", "SDK_INT", "SDK_INT_FULL",
     };
 
     /**
@@ -340,7 +341,23 @@ public final class YasvaraSpoofEngine {
     }
 
     /** Processes whose identity property reads mirror their spoofed Build fields. */
-    private static volatile int sPropSpoofGate = 0; // 0 = unknown, 1 = yes, 2 = no
+    private static volatile int sPropSpoofGate = 0; // 0 = unknown, 1 = PIF on, 2 = PIF off
+
+    /** True in GMS/GSF/Vending while integrity/stealth protection is active (even with PIF off). */
+    private static volatile boolean sIsCollector;
+
+    /** True in GMS/GSF/Vending when PIF or TrickyStore is active (hides device_id/app_attest). */
+    private static volatile boolean sHideAttestFeatures;
+
+    /** True when stock collector Build.ID/INCREMENTAL/RELEASE were aligned to Build.FINGERPRINT. */
+    private static volatile boolean sStockAligned;
+
+    /** Optional global TrickyStore patch override applied to collectors when PIF is off. */
+    private static volatile String sStockPatchOverride;
+
+    /** Downgraded SDK strings when collector fingerprint release is below host platform release. */
+    private static volatile String sSpoofedSdk;
+    private static volatile String sSpoofedSdkFull;
 
     /** Optional PIF board/vendor YYYYMM API level (never inferred from DEVICE_INITIAL_SDK_INT). */
     private static volatile String sSpoofedApiLevel;
@@ -437,6 +454,8 @@ public final class YasvaraSpoofEngine {
                 final boolean isGmsUnstable = isGms && PROC_GMS_UNSTABLE.equals(processName);
                 final boolean isMainPackageProcess = packageName.equals(processName);
                 final boolean pifEnabled = isPifEnabled(context);
+                final boolean trickyEnabled = YasvaraTrickyStore.isEnabled(context);
+                final boolean collectorProtected = pifEnabled || trickyEnabled || isStealthEnabled();
                 final Map<String, String> pif = pifEnabled ? getPifConfig(context) : null;
 
                 // In-process auto-purge in DroidGuard (.unstable), main GMS, or any Play Store process
@@ -444,18 +463,37 @@ public final class YasvaraSpoofEngine {
                 if (isGmsUnstable || isVending || (isGms && isMainPackageProcess)) {
                     maybePurgeDroidGuard(context, pifEnabled, pif);
                 }
-                if (isVending && pifEnabled) {
+                if (isVending && collectorProtected) {
                     maybeMaintainPlayProtectValuestore(context);
                 }
 
-                if (pifEnabled && pif != null && !pif.isEmpty()) {
+                sIsCollector = collectorProtected;
+                sHideAttestFeatures = pifEnabled || trickyEnabled;
+                sIsDroidGuard = isGmsUnstable && collectorProtected;
+
+                // Keep Play Store (com.android.vending) on the device's stock Build.* identity
+                // (mirrors PlayIntegrityFork spoofVendingFinger=0): Play Store UI / Check Integrity
+                // shows the real device fingerprint/brand/device/model and preserves its Play Store
+                // device catalog, while GMS/GSF, Bionic staging, and KeyMint carry the PIF profile.
+                if (pifEnabled && !isVending && pif != null && !pif.isEmpty()) {
                     applyProfile(pif, FULL_KEYS);
+                    setProp("USER", "android-build");
+                    setProp("HOST", "android-build");
+                    alignSdkToRelease(pif.get("RELEASE"));
                     String apiLevel = resolveBoardApiLevel(pif);
                     sSpoofedApiLevel = apiLevel.isEmpty() ? null : apiLevel;
+                    sStockAligned = false;
+                    sStockPatchOverride = null;
                     sPropSpoofGate = 1;
-                    sIsDroidGuard = isGmsUnstable;
                 } else {
                     sSpoofedApiLevel = null;
+                    sSpoofedSdk = null;
+                    sSpoofedSdkFull = null;
+                    sStockAligned = false;
+                    sStockPatchOverride = null;
+                    if (collectorProtected) {
+                        alignStockCollectorFields(context, !pifEnabled);
+                    }
                     sPropSpoofGate = 2;
                 }
                 return;
@@ -493,7 +531,7 @@ public final class YasvaraSpoofEngine {
      * which carry the PIF profile.
      */
     public static void onEngineGetCertificateChain() {
-        if (!sIsDroidGuard) return;
+        if (!sIsDroidGuard || sPropSpoofGate != 1) return;
         final Context ctx = ActivityThread.currentApplication();
         final int enabled = (ctx != null)
                 ? getInt(ctx, YasvaraTrickyStore.KEY_ENABLED, 1)
@@ -517,6 +555,41 @@ public final class YasvaraSpoofEngine {
         try {
             if (key == null || !key.startsWith("ro.")) return null;
             if (sPropSpoofGate != 1) {
+                if (sIsCollector) {
+                    if ("ro.build.user".equals(key) || "ro.build.host".equals(key)) {
+                        return "android-build";
+                    }
+                    String po = sStockPatchOverride;
+                    if (po != null && key.endsWith(".security_patch")) {
+                        return po;
+                    }
+                    if (sStockAligned) {
+                        if (key.endsWith(".build.fingerprint")) {
+                            return Build.FINGERPRINT;
+                        }
+                        if (key.endsWith(".security_patch")) {
+                            return Build.VERSION.SECURITY_PATCH;
+                        }
+                        if (key.endsWith(".build.id") || "ro.build.display.id".equals(key)) {
+                            return Build.ID;
+                        }
+                        if (key.endsWith(".build.version.incremental")) {
+                            return Build.VERSION.INCREMENTAL;
+                        }
+                        if (key.endsWith(".build.version.release")
+                                || key.endsWith(".build.version.release_or_codename")
+                                || key.endsWith(".build.version.release_or_preview_display")) {
+                            return Build.VERSION.RELEASE;
+                        }
+                        if (sSpoofedSdk != null && key.endsWith(".build.version.sdk")) {
+                            return sSpoofedSdk;
+                        }
+                        if (sSpoofedSdkFull != null && key.endsWith(".build.version.sdk_full")) {
+                            return sSpoofedSdkFull;
+                        }
+                    }
+                    return null;
+                }
                 String rkpMfg = sRkpManufacturer;
                 if (rkpMfg != null && isProductManufacturerProp(key)) {
                     return rkpMfg;
@@ -541,14 +614,25 @@ public final class YasvaraSpoofEngine {
             if (key.endsWith(".build.id") || "ro.build.display.id".equals(key)) return Build.ID;
             if (key.endsWith(".build.tags")) return Build.TAGS;
             if (key.endsWith(".build.type")) return Build.TYPE;
-            if (key.endsWith(".build.version.release")) return Build.VERSION.RELEASE;
+            if (key.endsWith(".build.version.release")
+                    || key.endsWith(".build.version.release_or_codename")
+                    || key.endsWith(".build.version.release_or_preview_display")) {
+                return Build.VERSION.RELEASE;
+            }
+            if (sSpoofedSdk != null && key.endsWith(".build.version.sdk")) return sSpoofedSdk;
+            if (sSpoofedSdkFull != null && key.endsWith(".build.version.sdk_full")) {
+                return sSpoofedSdkFull;
+            }
             if (key.endsWith(".build.version.incremental")) return Build.VERSION.INCREMENTAL;
             switch (key) {
                 case "ro.build.product": return Build.DEVICE;
                 case "ro.board.first_api_level":
                 case "ro.vendor.first_api_level":
                 case "ro.odm.first_api_level":
-                    return Build.VERSION.DEVICE_INITIAL_SDK_INT > 0
+                    // Android 15+ GRF devices use 6-digit YYYYMM (e.g. 202404) for
+                    // ro.board.first_api_level; never overwrite it with a 2-digit SDK >= 35.
+                    return (Build.VERSION.DEVICE_INITIAL_SDK_INT > 0
+                            && Build.VERSION.DEVICE_INITIAL_SDK_INT < 35)
                             ? String.valueOf(Build.VERSION.DEVICE_INITIAL_SDK_INT)
                             : null;
                 case "ro.board.api_level":
@@ -588,10 +672,9 @@ public final class YasvaraSpoofEngine {
         return sPropSpoofGate == 1;
     }
 
-    /** True in GMS, GSF, or Play Store processes. */
+    /** True in GMS, GSF, or Play Store processes while integrity/stealth protection is active. */
     public static boolean isVendingOrGms() {
-        int g = sPropSpoofGate;
-        if (g != 0) return g == 1;
+        if (sPropSpoofGate != 0) return sIsCollector;
         try {
             String pkg = ActivityThread.currentPackageName();
             return PKG_GMS.equals(pkg) || PKG_GSF.equals(pkg) || PKG_VENDING.equals(pkg);
@@ -609,7 +692,7 @@ public final class YasvaraSpoofEngine {
      */
     public static List<PackageInfo> filterInstalledPackages(List<PackageInfo> list, long flags) {
         try {
-            if (list == null || flags != PackageManager.GET_SERVICES || !propSpoofGate()) {
+            if (list == null || flags != PackageManager.GET_SERVICES || !sIsCollector) {
                 return list;
             }
             List<PackageInfo> out = new ArrayList<>(list.size());
@@ -631,7 +714,7 @@ public final class YasvaraSpoofEngine {
      */
     public static String spoofInstallerPackageName(String installer) {
         try {
-            if (propSpoofGate()) {
+            if (sIsCollector) {
                 return PKG_VENDING;
             }
         } catch (Throwable ignored) {
@@ -646,7 +729,7 @@ public final class YasvaraSpoofEngine {
      */
     public static InstallSourceInfo spoofInstallSourceInfo(InstallSourceInfo info) {
         try {
-            if (info != null && propSpoofGate()) {
+            if (info != null && sIsCollector) {
                 return new InstallSourceInfo(
                         PKG_VENDING,
                         info.getInitiatingPackageSigningInfo(),
@@ -666,7 +749,7 @@ public final class YasvaraSpoofEngine {
      */
     public static Boolean hasSystemFeature(String name) {
         if (name == null) return null;
-        if (propSpoofGate() && ("android.hardware.keystore.app_attest_key".equals(name)
+        if (sHideAttestFeatures && ("android.hardware.keystore.app_attest_key".equals(name)
                 || "android.software.device_id_attestation".equals(name))) {
             return Boolean.FALSE;
         }
@@ -680,7 +763,7 @@ public final class YasvaraSpoofEngine {
     /** Called from {@code ApplicationPackageManager.getSystemAvailableFeatures}. */
     public static FeatureInfo[] filterSystemFeatures(FeatureInfo[] features) {
         if (features == null) return null;
-        final boolean gate = propSpoofGate();
+        final boolean gate = sHideAttestFeatures;
         if (!sPhotosFeatures && !gate) return features;
         final List<FeatureInfo> out = new ArrayList<>(features.length + FEATURES_2016.length);
         for (FeatureInfo fi : features) {
@@ -1402,6 +1485,106 @@ public final class YasvaraSpoofEngine {
         setProp("IS_USER", Boolean.TRUE);
         setProp("IS_USERDEBUG", Boolean.FALSE);
         setProp("IS_ENG", Boolean.FALSE);
+    }
+
+    /**
+     * Aligns collector Build fields with the ROM's own stock {@link Build#FINGERPRINT} and any
+     * global TrickyStore patch override when PIF is disabled (no Pixel spoof), eliminating custom
+     * builder USER/HOST leaks and Build.ID / INCREMENTAL / RELEASE / SECURITY_PATCH drift.
+     */
+    private static void alignStockCollectorFields(Context context, boolean downgradeSdk) {
+        setProp("USER", "android-build");
+        setProp("HOST", "android-build");
+        setProp("TYPE", "user");
+        setProp("TAGS", "release-keys");
+        try {
+            final String fp = Build.FINGERPRINT;
+            if (!TextUtils.isEmpty(fp)) {
+                int colon = fp.indexOf(':');
+                if (colon > 0) {
+                    String[] rest = fp.substring(colon + 1).split("/");
+                    if (rest.length >= 4) {
+                        String[] incType = rest[2].split(":", 2);
+                        if (incType.length == 2) {
+                            if (parseVersionNumber(rest[0]) != null) {
+                                setProp("RELEASE", rest[0]);
+                                if (downgradeSdk) {
+                                    alignSdkToRelease(rest[0]);
+                                }
+                            }
+                            if (!rest[1].isEmpty()) setProp("ID", rest[1]);
+                            if (!incType[0].isEmpty()) setProp("INCREMENTAL", incType[0]);
+                            sStockAligned = true;
+                        }
+                    }
+                }
+            }
+            // Read TrickyStore global patch override from Settings.Secure (the persist.sys.yasvara
+            // mirror is hidden from collectors by Bionic); fall back to ro.build.version.security_patch
+            // which Bionic already aligned to K_PATCH_OVERRIDE_PROP.
+            String patchOverride = "";
+            if (context != null) {
+                try {
+                    String raw = Settings.Secure.getString(
+                            context.getContentResolver(), KEY_PATCH_OVERRIDE);
+                    if (raw != null) {
+                        raw = raw.trim();
+                        if (!raw.isEmpty() && !raw.startsWith("{")) {
+                            patchOverride = raw;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (patchOverride.isEmpty()) {
+                String bionicSp = SystemProperties.get("ro.build.version.security_patch", "").trim();
+                if (!bionicSp.isEmpty() && !bionicSp.equals(Build.VERSION.SECURITY_PATCH)) {
+                    patchOverride = bionicSp;
+                }
+            }
+            if (!patchOverride.isEmpty()) {
+                setProp("SECURITY_PATCH", patchOverride);
+                sStockPatchOverride = patchOverride;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Aligns {@code Build.VERSION.SDK_INT} / {@code SDK_INT_FULL} / {@code RELEASE_OR_CODENAME}
+     * downward inside collector processes whenever the active fingerprint targets an earlier
+     * Android major release than the host ROM (e.g. stock Android 16 fingerprint on Android 17).
+     */
+    private static void alignSdkToRelease(String release) {
+        sSpoofedSdk = null;
+        sSpoofedSdkFull = null;
+        if (TextUtils.isEmpty(release)) return;
+        final String rel = release.trim();
+        setProp("RELEASE_OR_CODENAME", rel);
+        setProp("RELEASE_OR_PREVIEW_DISPLAY", rel);
+        final int targetSdk = sdkIntForRelease(rel);
+        if (targetSdk > 0 && targetSdk < Build.VERSION.SDK_INT) {
+            final String sdkStr = String.valueOf(targetSdk);
+            final String sdkFullStr = sdkStr + ".0";
+            setProp("SDK_INT", targetSdk);
+            setProp("SDK_INT_FULL", targetSdk * 100000);
+            setProp("SDK", sdkStr);
+            sSpoofedSdk = sdkStr;
+            sSpoofedSdkFull = sdkFullStr;
+        }
+    }
+
+    private static int sdkIntForRelease(String release) {
+        int dot = release.indexOf('.');
+        String major = dot > 0 ? release.substring(0, dot) : release;
+        switch (major) {
+            case "17": return 37;
+            case "16": return 36;
+            case "15": return 35;
+            case "14": return 34;
+            case "13": return 33;
+            default: return 0;
+        }
     }
 
     static void setProp(String key, Object value) {
