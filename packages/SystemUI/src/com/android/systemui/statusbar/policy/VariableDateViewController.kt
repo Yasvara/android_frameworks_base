@@ -183,7 +183,11 @@ class VariableDateViewController(
                 if (!mView.isShown) {
                     return
                 }
-                val frameTime = Choreographer.getMainThreadInstance()?.frameTime
+                // Choreographer.getFrameTime() throws outside a frame callback, and
+                // MotionLayout.setTransition() can measure synchronously from a configuration
+                // change. Treat "not in a frame" as unknown instead of crashing.
+                val frameTime =
+                    runCatching { Choreographer.getMainThreadInstance()?.frameTime }.getOrNull()
                 if (frameTime != null && frameTime == lastMeasureFrameTime) {
                     // Ignore secondary MotionLayout.computeStartEndSize() probes in the same frame
                     // so start/end ConstraintSets cannot ping-pong datePattern and requestLayout().
