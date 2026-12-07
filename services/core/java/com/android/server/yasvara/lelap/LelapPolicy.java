@@ -5,7 +5,10 @@
 package com.android.server.yasvara.lelap;
 
 import android.app.ActivityManager;
+import android.content.Intent;
+import android.os.Process;
 import android.os.SystemClock;
+import android.os.UserHandle;
 import android.util.ArrayMap;
 import android.util.ArraySet;
 
@@ -24,14 +27,17 @@ import java.util.function.Consumer;
  * A snapshot is immutable and swapped whole; with no rules every gate is one volatile load.
  */
 public final class LelapPolicy {
-    private static final LelapPolicy EMPTY =
-            new LelapPolicy(new int[0], new ArraySet<>(), new ArraySet<>(), new String[0][]);
+    private static final LelapPolicy EMPTY = new LelapPolicy(
+            new int[0], new ArraySet<>(), new ArraySet<>(), new ArraySet<>(), new ArraySet<>(),
+            new String[0][]);
     private static final int MAX_EVENTS = 512;
     private static final long EVENT_REPEAT_MS = 10 * 60 * 1000;
 
     private static volatile LelapPolicy sCurrent = EMPTY;
     /** Strict packages the owner has not opened since they were put to sleep. */
     private static final Set<String> sAsleep = ConcurrentHashMap.newKeySet();
+    /** No-boot packages the owner has explicitly opened at least once in this boot. */
+    private static final Set<String> sLaunchedThisBoot = ConcurrentHashMap.newKeySet();
 
     /**
      * Sleeping packages with a widget on a home screen, and the components that draw it. These
@@ -60,15 +66,19 @@ public final class LelapPolicy {
 
     private final int[] mStrictAppIds;
     private final ArraySet<String> mStrict;
+    private final ArraySet<String> mNoBoot;
+    private final ArraySet<String> mNoChain;
     private final ArraySet<String> mPush;
     /** Pairs of package ("*" for any) and a substring of the job's class or trace tag. */
     private final String[][] mJobs;
 
-    LelapPolicy(int[] strictAppIds, ArraySet<String> strict, ArraySet<String> push,
-            String[][] jobs) {
+    LelapPolicy(int[] strictAppIds, ArraySet<String> strict, ArraySet<String> noBoot,
+            ArraySet<String> noChain, ArraySet<String> push, String[][] jobs) {
         mStrictAppIds = strictAppIds;
         Arrays.sort(mStrictAppIds);
         mStrict = strict;
+        mNoBoot = noBoot;
+        mNoChain = noChain;
         mPush = push;
         mJobs = jobs;
     }
@@ -76,6 +86,7 @@ public final class LelapPolicy {
     static void set(LelapPolicy policy) {
         sCurrent = policy;
         sAsleep.retainAll(policy.mStrict);
+        sLaunchedThisBoot.retainAll(policy.mNoBoot);
         sWidgets.keySet().retainAll(policy.mStrict);
         sProviders.keySet().retainAll(policy.mStrict);
     }
@@ -132,6 +143,122 @@ public final class LelapPolicy {
         sWindowEnd.remove(pkg);
     }
 
+    /**
+     * Records an explicit activity launch so a {@code noboot} app can resume normal background
+     * work for the rest of this boot and a sleeping {@code strict} app wakes immediately.
+     * Single volatile load when no rules are active.
+     */
+    public static void noteActivityStart(String pkg) {
+        final LelapPolicy p = sCurrent;
+        if (p.mNoBoot.isEmpty() && sAsleep.isEmpty()) return;
+        if (pkg == null) return;
+        if (!p.mNoBoot.isEmpty() && p.mNoBoot.contains(pkg)) {
+            sLaunchedThisBoot.add(pkg);
+        }
+        if (!sAsleep.isEmpty() && sAsleep.remove(pkg)) {
+            sWindowEnd.remove(pkg);
+        }
+    }
+
+    /** True when the package is blocked from boot autostart at all. */
+    public static boolean bootStartBlocked(String pkg) {
+        final LelapPolicy p = sCurrent;
+        if (p.mNoBoot.isEmpty() || pkg == null || !p.mNoBoot.contains(pkg)) return false;
+        note("boot", pkg, "deferred-boot");
+        return true;
+    }
+
+    /** True when the package is in {@code noboot} and has not been opened yet in this boot. */
+    public static boolean isBootHeld(String pkg) {
+        final LelapPolicy p = sCurrent;
+        return !p.mNoBoot.isEmpty() && pkg != null && p.mNoBoot.contains(pkg)
+                && !sLaunchedThisBoot.contains(pkg);
+    }
+
+    /**
+     * Manifest broadcast autostart gate. Always blocks boot/replace broadcasts for {@code noboot}
+     * packages, and blocks common auto-wake system broadcasts until the owner opens the app in
+     * this boot. Never blocks FCM push (controlled separately by {@code push}).
+     */
+    public static boolean bootBroadcastBlocked(String pkg, String action) {
+        final LelapPolicy p = sCurrent;
+        if (p.mNoBoot.isEmpty() || action == null || pkg == null) return false;
+        if (!p.mNoBoot.contains(pkg)) return false;
+        if (isAlwaysBlockedBootAction(action)) {
+            note("boot", pkg, shortAction(action));
+            return true;
+        }
+        if (!sLaunchedThisBoot.contains(pkg) && isPreLaunchWakeAction(action)) {
+            note("boot", pkg, shortAction(action));
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isAlwaysBlockedBootAction(String action) {
+        switch (action) {
+            case Intent.ACTION_BOOT_COMPLETED:
+            case Intent.ACTION_LOCKED_BOOT_COMPLETED:
+            case Intent.ACTION_MY_PACKAGE_REPLACED:
+            case "android.intent.action.QUICKBOOT_POWERON":
+            case "com.htc.intent.action.QUICKBOOT_POWERON":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean isPreLaunchWakeAction(String action) {
+        switch (action) {
+            case Intent.ACTION_USER_PRESENT:
+            case Intent.ACTION_POWER_CONNECTED:
+            case Intent.ACTION_POWER_DISCONNECTED:
+            case Intent.ACTION_TIME_CHANGED:
+            case Intent.ACTION_TIMEZONE_CHANGED:
+            case "android.net.conn.CONNECTIVITY_CHANGE":
+            case "android.intent.action.PHONE_STATE":
+            case "android.intent.action.NEW_OUTGOING_CALL":
+            case "android.net.wifi.STATE_CHANGE":
+            case "android.net.wifi.SCAN_RESULTS":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static String shortAction(String action) {
+        final int dot = action.lastIndexOf('.');
+        return dot >= 0 && dot + 1 < action.length() ? action.substring(dot + 1) : action;
+    }
+
+    /**
+     * Cross-app cold wakeup gate ({@code nochain}): blocks a third-party app from cold-starting
+     * another package via service, content provider, or manifest broadcast. System callers
+     * ({@code uid < FIRST_APPLICATION_UID}) and same-app callers are always allowed.
+     */
+    public static boolean chainBlocked(String targetPkg, int targetUid, int callingUid,
+            String callingPkg, String detail) {
+        final LelapPolicy p = sCurrent;
+        if (p.mNoChain.isEmpty() || targetPkg == null) return false;
+        if (callingUid < Process.FIRST_APPLICATION_UID) return false;
+        if (UserHandle.getAppId(callingUid) == UserHandle.getAppId(targetUid)) return false;
+        if (!p.mNoChain.contains(targetPkg)) return false;
+        final String from = callingPkg != null ? callingPkg : ("uid:" + callingUid);
+        note("chain", targetPkg, detail + " ← " + from);
+        return true;
+    }
+
+    /** Fast check used before a ProcessMap lookup in BroadcastSkipPolicy. */
+    public static boolean isChainCandidate(String targetPkg, int targetUid, int callingUid,
+            String action) {
+        final LelapPolicy p = sCurrent;
+        if (p.mNoChain.isEmpty() || targetPkg == null) return false;
+        if (callingUid < Process.FIRST_APPLICATION_UID) return false;
+        if (UserHandle.getAppId(callingUid) == UserHandle.getAppId(targetUid)) return false;
+        if ("com.google.android.c2dm.intent.RECEIVE".equals(action)) return false;
+        return p.mNoChain.contains(targetPkg);
+    }
+
     /** A strict app keeps a partial wakelock only while it is in front or runs a foreground service. */
     public static boolean wakeLockBlocked(int appId, int procState) {
         final int[] strict = sCurrent.mStrictAppIds;
@@ -171,6 +298,7 @@ public final class LelapPolicy {
             case "content provider":
             case "started-service":
             case "bound-service":
+            case "restart":
                 note("start", pkg, hostingType);
                 return true;
             default:
@@ -191,8 +319,15 @@ public final class LelapPolicy {
         return true;
     }
 
-    public static boolean jobBlocked(String pkg, String className, String traceTag) {
-        final String[][] rules = sCurrent.mJobs;
+    public static boolean jobBlocked(String pkg, String className, String traceTag,
+            boolean persisted) {
+        final LelapPolicy p = sCurrent;
+        if (persisted && !p.mNoBoot.isEmpty() && p.mNoBoot.contains(pkg)
+                && !sLaunchedThisBoot.contains(pkg)) {
+            note("boot", pkg, "job:" + (traceTag != null ? traceTag : className));
+            return true;
+        }
+        final String[][] rules = p.mJobs;
         if (rules.length == 0) return false;
         for (String[] rule : rules) {
             if (!"*".equals(rule[0]) && !rule[0].equals(pkg)) continue;

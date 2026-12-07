@@ -75,6 +75,8 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
     static final String PERMISSION_MANAGE = "yasvara.permission.MANAGE_LELAP";
 
     static final String STRICT = "strict";
+    static final String NOBOOT = "noboot";
+    static final String NOCHAIN = "nochain";
     static final String PUSH = "push";
     static final String JOB = "job";
     static final String SENSOR = "sensor";
@@ -82,8 +84,9 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
     static final String PACKAGE = "package";
     static final String SYNC = "sync";
     static final String SETTING = "setting";
-    private static final List<String> KINDS =
-            Arrays.asList(STRICT, PUSH, JOB, SENSOR, COMPONENT, PACKAGE, SYNC, SETTING);
+    private static final List<String> KINDS = Arrays.asList(
+            STRICT, NOBOOT, NOCHAIN, PUSH, JOB, SENSOR, COMPONENT, PACKAGE, SYNC, SETTING);
+    private static final List<String> APP_KINDS = Arrays.asList(STRICT, NOBOOT, NOCHAIN, PUSH);
 
     private static final File DIR = new File("/data/system/yasvara");
     private static final File STORE = new File(DIR, "lelap.xml");
@@ -177,7 +180,7 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
         checkKind(kind);
         // A removed app stays in the stored set until the next write. Drop it here so one
         // change does not fail validation for every other app.
-        if (STRICT.equals(kind)) values = installedOnly(values);
+        if (APP_KINDS.contains(kind)) values = installedOnly(values);
         final ArraySet<String> next = new ArraySet<>();
         if (values != null) {
             for (String v : values) next.add(validate(kind, v));
@@ -260,7 +263,9 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
             throw new IllegalArgumentException("bad value");
         }
         switch (kind) {
-            case STRICT: {
+            case STRICT:
+            case NOBOOT:
+            case NOCHAIN: {
                 final ApplicationInfo info = appInfo(value);
                 if (info == null) throw new IllegalArgumentException("not installed: " + value);
                 // Privileged and persistent apps carry the platform: push, telephony, the shell.
@@ -325,18 +330,25 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
         return kept.toArray(new String[0]);
     }
 
-    /** Drops sleep rules for packages that are no longer installed. */
+    /** Drops per-app rules for packages that are no longer installed. */
     private void pruneMissingStrictPackages() {
         synchronized (mLock) {
-            final ArraySet<String> old = mRules.get(STRICT);
-            final ArraySet<String> next = new ArraySet<>();
-            for (String pkg : old) {
-                if (appInfo(pkg) != null) next.add(pkg);
+            boolean changed = false;
+            for (String kind : APP_KINDS) {
+                final ArraySet<String> old = mRules.get(kind);
+                if (old.isEmpty()) continue;
+                final ArraySet<String> next = new ArraySet<>();
+                for (String pkg : old) {
+                    if (appInfo(pkg) != null) next.add(pkg);
+                }
+                if (next.size() != old.size()) {
+                    Slog.i(TAG, "Dropping " + (old.size() - next.size()) + " " + kind
+                            + " rules for uninstalled packages");
+                    mRules.put(kind, next);
+                    changed = true;
+                }
             }
-            if (next.size() == old.size()) return;
-            Slog.i(TAG, "Dropping " + (old.size() - next.size())
-                    + " sleep rules for uninstalled packages");
-            mRules.put(STRICT, next);
+            if (!changed) return;
             save();
             publishLocked();
         }
@@ -344,12 +356,17 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
 
     private void forgetStrictPackage(String pkg) {
         synchronized (mLock) {
-            final ArraySet<String> old = mRules.get(STRICT);
-            if (!old.contains(pkg)) return;
-            final ArraySet<String> next = new ArraySet<>(old);
-            next.remove(pkg);
-            Slog.i(TAG, "Dropping sleep rule for uninstalled package " + pkg);
-            mRules.put(STRICT, next);
+            boolean changed = false;
+            for (String kind : APP_KINDS) {
+                final ArraySet<String> old = mRules.get(kind);
+                if (!old.contains(pkg)) continue;
+                final ArraySet<String> next = new ArraySet<>(old);
+                next.remove(pkg);
+                Slog.i(TAG, "Dropping " + kind + " rule for uninstalled package " + pkg);
+                mRules.put(kind, next);
+                changed = true;
+            }
+            if (!changed) return;
             save();
             publishLocked();
         }
@@ -386,6 +403,7 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
             jobRules[i] = new String[] {rule.substring(0, slash), rule.substring(slash + 1)};
         }
         LelapPolicy.set(new LelapPolicy(Arrays.copyOf(appIds, n), strict,
+                new ArraySet<>(mRules.get(NOBOOT)), new ArraySet<>(mRules.get(NOCHAIN)),
                 new ArraySet<>(mRules.get(PUSH)), jobRules));
     }
 

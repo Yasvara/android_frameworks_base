@@ -4523,12 +4523,15 @@ public final class ActiveServices {
                 && (flags & Context.BIND_AUTO_CREATE) != 0
                 && s.getHostProcess() == null
                 && mAm.getProcessRecordLocked(s.processName, getServiceUid(s)) == null
-                && com.android.server.yasvara.lelap.LelapPolicy.startBlocked(
+                && (com.android.server.yasvara.lelap.LelapPolicy.startBlocked(
                         s.appInfo.packageName,
                         s.isStartRequested()
                                 ? HostingRecord.HOSTING_TYPE_STARTED_SERVICE
                                 : HostingRecord.HOSTING_TYPE_BOUND_SERVICE,
-                        s.instanceName.toShortString())) {
+                        s.instanceName.toShortString())
+                    || com.android.server.yasvara.lelap.LelapPolicy.chainBlocked(
+                            s.appInfo.packageName, getServiceUid(s), callingUid, callingPackage,
+                            "bind-service"))) {
             if (!s.isStartRequested() && s.getConnections().isEmpty()
                     && !mPendingServices.contains(s)) {
                 final ServiceMap smap = getServiceMapLocked(s.userId);
@@ -6693,6 +6696,13 @@ public final class ActiveServices {
         // Not running -- get it started, and enqueue this service record
         // to be executed when the app comes up.
         if (app == null && !permissionsReviewRequired && !packageFrozen) {
+            if (!isolated && !r.isSdkSandbox
+                    && com.android.server.yasvara.lelap.LelapPolicy.chainBlocked(
+                            r.appInfo.packageName, getServiceUid(r), r.mRecentCallingUid,
+                            r.mRecentCallingPackage, "start-service")) {
+                bringDownServiceLocked(r, enqueueOomAdj, serviceBindingOomAdjPolicy);
+                return "Lelap: cross-app service start of " + r.appInfo.packageName + " is cut";
+            }
             // Fixup the seInfo as the service's app info might have been updated during restart.
             final String seInfo = generateAdditionalSeInfoFromService(
                     r.intent.getIntent(), r);

@@ -6001,6 +6001,10 @@ public class ActivityManagerService extends IActivityManager.Stub
         // Don't send BOOT_COMPLETED if currently in restricted backup mode
         if (isRestrictedBackupMode) return;
 
+        if (com.android.server.yasvara.lelap.LelapPolicy.bootStartBlocked(packageName)) {
+            return;
+        }
+
         if (!sendBroadcast) {
             // Nothing to do if it wasn't previously stopped
             if (!wasForceStopped) {

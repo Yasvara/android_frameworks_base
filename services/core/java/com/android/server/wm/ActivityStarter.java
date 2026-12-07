@@ -1177,6 +1177,7 @@ class ActivityStarter {
 
             if (aInfo != null) {
                 QtiBackgroundManager.getInstance().handleActivityStart(aInfo.applicationInfo);
+                com.android.server.yasvara.lelap.LelapPolicy.noteActivityStart(aInfo.packageName);
             }
         }
 

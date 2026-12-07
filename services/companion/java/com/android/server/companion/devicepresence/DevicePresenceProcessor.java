@@ -1166,7 +1166,8 @@ public class DevicePresenceProcessor implements AssociationStore.OnChangeListene
         final boolean shouldScheduleRebind = shouldScheduleRebind(userId, packageName, isPrimary);
 
         if (shouldScheduleRebind
-                && !com.android.server.yasvara.lelap.LelapPolicy.isAsleep(packageName)) {
+                && !com.android.server.yasvara.lelap.LelapPolicy.isAsleep(packageName)
+                && !com.android.server.yasvara.lelap.LelapPolicy.isBootHeld(packageName)) {
             mCompanionAppBinder.scheduleRebinding(userId, packageName, serviceConnector);
         }
     }

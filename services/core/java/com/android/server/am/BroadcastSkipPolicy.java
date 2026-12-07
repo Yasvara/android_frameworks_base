@@ -126,6 +126,25 @@ public class BroadcastSkipPolicy {
                 component.getPackageName(), r.intent.getAction())) {
             return "Lelap: push to " + component.getPackageName() + " is cut";
         }
+        if (com.android.server.yasvara.lelap.LelapPolicy.bootBroadcastBlocked(
+                component.getPackageName(), r.intent.getAction())) {
+            return "Lelap: boot autostart for " + component.getPackageName() + " is cut";
+        }
+        if (com.android.server.yasvara.lelap.LelapPolicy.isChainCandidate(
+                component.getPackageName(), receiverUid, r.callingUid, r.intent.getAction())) {
+            final String procName = info.activityInfo.processName != null
+                    ? info.activityInfo.processName : component.getPackageName();
+            if (mService.getProcessRecordLocked(procName, receiverUid) == null) {
+                final String act = r.intent.getAction();
+                final String shortAct = act != null
+                        ? act.substring(act.lastIndexOf('.') + 1) : "broadcast";
+                if (com.android.server.yasvara.lelap.LelapPolicy.chainBlocked(
+                        component.getPackageName(), receiverUid, r.callingUid, r.callerPackage,
+                        "broadcast:" + shortAct)) {
+                    return "Lelap: cross-app wake of " + component.getPackageName() + " is cut";
+                }
+            }
+        }
 
         if (brOptions != null &&
                 (info.activityInfo.applicationInfo.targetSdkVersion

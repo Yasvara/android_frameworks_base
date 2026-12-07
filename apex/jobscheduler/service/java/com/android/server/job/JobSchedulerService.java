@@ -4393,7 +4393,8 @@ public class JobSchedulerService extends com.android.server.SystemService
         }
 
         if (com.android.server.yasvara.lelap.LelapPolicy.jobBlocked(job.getSourcePackageName(),
-                job.getServiceComponent().getClassName(), job.getJob().getTraceTag())) {
+                job.getServiceComponent().getClassName(), job.getJob().getTraceTag(),
+                job.isPersisted())) {
             return false;
         }
 

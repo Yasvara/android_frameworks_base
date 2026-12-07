@@ -553,6 +553,11 @@ public class ContentProviderHelper {
                                     callingProcessState, proc.getProcState(),
                                     false, 0L);
                         } else {
+                            if (com.android.server.yasvara.lelap.LelapPolicy.chainBlocked(
+                                    cpi.applicationInfo.packageName, cpr.mUid, callingUid,
+                                    callingPackage, "provider")) {
+                                return null;
+                            }
                             final boolean stopped = cpr.mAppInfo.isStopped();
                             final int packageState = getPackageStateAtom(stopped);
                             final boolean firstLaunch = cpr.mAppInfo.isNotLaunched();

@@ -10,6 +10,8 @@ package com.android.server.yasvara.lelap;
  *
  * Kinds and their values:
  *   strict     package that may run only while open or in Recents
+ *   noboot     package blocked from auto-starting at boot until opened
+ *   nochain    package blocked from cold wakeups by other third-party apps
  *   push       package that gets no FCM broadcasts
  *   job        "package/substring" of a job class or trace tag, package "*" for any
  *   sensor     substring of a sensor listener class
