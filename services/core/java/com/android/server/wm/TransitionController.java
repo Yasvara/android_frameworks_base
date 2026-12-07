@@ -1225,6 +1225,8 @@ class TransitionController {
             validateStates();
             mAtm.mWindowManager.onAnimationFinished();
             cleanupRoundedCornerDisableOptTasks();
+            mAtm.mRootWindowContainer.forAllDisplays(
+                    DisplayContent::flushDeferredDisplayPropertiesIfNeeded);
         }
 
         // Make sure the surface visibility respects the hierarchy state (updateAnimatingState

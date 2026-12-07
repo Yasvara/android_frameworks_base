@@ -672,6 +672,9 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
     /** Caches the value whether told display manager that we have content. */
     private boolean mLastHasContent;
 
+    /** Set when setDisplayProperties() was deferred because a Shell transition was active. */
+    private boolean mDeferredDisplayPropertiesUpdate;
+
     /**
      * Indicates if animations should be disabled on this {@link DisplayContent} ({@code false}
      * by default).
@@ -3291,6 +3294,17 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
                 continueUpdateOrientationForDiffOrienLaunchingApp();
             }
         }
+        if (mDeferredDisplayPropertiesUpdate && !inTransition()) {
+            mDeferredDisplayPropertiesUpdate = false;
+            mWmService.requestTraversal();
+        }
+    }
+
+    void flushDeferredDisplayPropertiesIfNeeded() {
+        if (mDeferredDisplayPropertiesUpdate && !inTransition()) {
+            mDeferredDisplayPropertiesUpdate = false;
+            mWmService.requestTraversal();
+        }
     }
 
     /**
@@ -5638,6 +5652,7 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
 
         mLastHasContent = mTmpApplySurfaceChangesTransactionState.displayHasContent;
         if (!inTransition()) {
+            mDeferredDisplayPropertiesUpdate = false;
             mWmService.mDisplayManagerInternal.setDisplayProperties(mDisplayId,
                     mLastHasContent,
                     mTmpApplySurfaceChangesTransactionState.preferredRefreshRate,
@@ -5647,6 +5662,8 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
                     mTmpApplySurfaceChangesTransactionState.preferMinimalPostProcessing,
                     mTmpApplySurfaceChangesTransactionState.disableHdrConversion,
                     true /* inTraversal, must call performTraversalInTrans... below */);
+        } else {
+            mDeferredDisplayPropertiesUpdate = true;
         }
         // If the display now has content, or no longer has content, update recording.
         updateRecording();

@@ -101,6 +101,7 @@ import com.android.systemui.keyguard.domain.interactor.KeyguardTransitionInterac
 import com.android.systemui.log.SessionTracker;
 import com.android.systemui.plugins.FalsingManager;
 import com.android.systemui.plugins.statusbar.StatusBarStateController;
+import com.android.systemui.statusbar.StatusBarState;
 import com.android.systemui.power.domain.interactor.PowerInteractor;
 import com.android.systemui.scene.domain.interactor.SceneInteractor;
 import com.android.systemui.shade.domain.interactor.ShadeInteractor;
@@ -931,6 +932,15 @@ public class UdfpsController implements DozeReceiver, Dumpable {
         }
 
         if (!mKeyguardUpdateMonitor.isFingerprintDetectionRunning()) {
+            // Do not re-open the bouncer if keyguard is already dismissed or unlocking
+            // (e.g. a late AOD interrupt arriving right after biometric auth succeeded).
+            if (!mKeyguardStateController.isShowing()
+                    || mKeyguardStateController.isKeyguardGoingAway()
+                    || mKeyguardStateController.canDismissLockScreen()
+                    || mStatusBarStateController.getState() != StatusBarState.KEYGUARD) {
+                Log.d(TAG, "onAodInterrupt ignored: keyguard already dismissing/unlocked");
+                return;
+            }
             if (mFalsingManager.isFalseLongTap(FalsingManager.LOW_PENALTY)) {
                 Log.v(TAG, "aod lock icon long-press rejected by the falsing manager.");
                 return;

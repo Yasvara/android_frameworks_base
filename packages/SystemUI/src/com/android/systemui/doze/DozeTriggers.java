@@ -351,6 +351,13 @@ public class DozeTriggers implements DozeMachine.Part {
                     }
                     gentleWakeUp(pulseReason);
                 } else if (isUdfpsLongPress) {
+                    if (!mKeyguardStateController.isShowing()
+                            || mKeyguardStateController.isKeyguardGoingAway()
+                            || mKeyguardStateController.canDismissLockScreen()) {
+                        mDozeLog.d("udfpsLongPress - ignored, keyguard dismissing/unlocked");
+                        mAodInterruptRunnable = null;
+                        return;
+                    }
                     final State udfpsState = mMachine.getState();
                     if (mDozeParameters.getUdfpsScreenOffPulseInDoze()
                             && (udfpsState == State.DOZE_PULSING_WITHOUT_UI
@@ -567,6 +574,7 @@ public class DozeTriggers implements DozeMachine.Part {
         unregisterCallbacks();
         mDozeSensors.setListening(false, false, false);
         mDozeSensors.setProxListening(false);
+        mAodInterruptRunnable = null;
         mWantSensors = false;
         mWantProxSensor = false;
         mWantTouchScreenSensors = false;
@@ -585,7 +593,13 @@ public class DozeTriggers implements DozeMachine.Part {
         if (mAodInterruptRunnable != null && (state == Display.STATE_ON
                 || (state == Display.STATE_DOZE
                         && mDozeParameters.getUdfpsScreenOffPulseInDoze()))) {
-            mAodInterruptRunnable.run();
+            if (!mKeyguardStateController.isShowing()
+                    || mKeyguardStateController.isKeyguardGoingAway()
+                    || mKeyguardStateController.canDismissLockScreen()) {
+                mDozeLog.d("dropping stale aodInterruptRunnable: keyguard dismissing/unlocked");
+            } else {
+                mAodInterruptRunnable.run();
+            }
             mAodInterruptRunnable = null;
         }
     }

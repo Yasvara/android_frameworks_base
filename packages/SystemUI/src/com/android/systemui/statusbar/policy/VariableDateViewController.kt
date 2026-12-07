@@ -28,6 +28,7 @@ import android.os.HandlerExecutor
 import android.os.UserHandle
 import android.text.TextUtils
 import android.util.Log
+import android.view.Choreographer
 import android.view.View.MeasureSpec
 import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.Lifecycle
@@ -94,13 +95,17 @@ class VariableDateViewController(
 ) : ViewController<VariableDateView>(view) {
 
     private var dateFormat: DateFormat? = null
+    private var longerFormat: DateFormat? = null
+    private var shorterFormat: DateFormat? = null
+    private var lastMeasureFrameTime: Long = Long.MIN_VALUE
+    private val updateClockRunnable = Runnable { updateClock() }
     private var datePattern = view.longerPattern
         set(value) {
             if (field == value) return
             field = value
             dateFormat = null
             if (isAttachedToWindow) {
-                post(::updateClock)
+                scheduleUpdateClock()
             }
         }
 
@@ -118,6 +123,27 @@ class VariableDateViewController(
 
     private fun post(block: () -> Unit) = mView.handler?.post(block)
 
+    private fun scheduleUpdateClock() {
+        val handler = mView.handler ?: return
+        handler.removeCallbacks(updateClockRunnable)
+        handler.post(updateClockRunnable)
+    }
+
+    private fun clearCachedFormats() {
+        dateFormat = null
+        longerFormat = null
+        shorterFormat = null
+    }
+
+    private fun getCachedFormat(pattern: String): DateFormat {
+        return when (pattern) {
+            longerPattern -> longerFormat ?: getFormatFromPattern(pattern).also { longerFormat = it }
+            shorterPattern ->
+                shorterFormat ?: getFormatFromPattern(pattern).also { shorterFormat = it }
+            else -> getFormatFromPattern(pattern)
+        }
+    }
+
     private val intentReceiver: BroadcastReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -127,7 +153,7 @@ class VariableDateViewController(
                         Intent.ACTION_TIMEZONE_CHANGED == action
                 ) {
                     // need to get a fresh date format
-                    dateFormat = null
+                    clearCachedFormats()
                     shadeLogger.d(
                         "VariableDateViewController received intent to refresh date format"
                     )
@@ -154,6 +180,15 @@ class VariableDateViewController(
     private val onMeasureListener =
         object : VariableDateView.OnMeasureListener {
             override fun onMeasureAction(availableWidth: Int, widthMeasureSpec: Int) {
+                if (!mView.isShown) {
+                    return
+                }
+                val frameTime = Choreographer.getMainThreadInstance()?.frameTime
+                if (frameTime != null && frameTime == lastMeasureFrameTime) {
+                    // Ignore secondary MotionLayout.computeStartEndSize() probes in the same frame
+                    // so start/end ConstraintSets cannot ping-pong datePattern and requestLayout().
+                    return
+                }
                 if (
                     !isQsExpanded &&
                         MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.AT_MOST &&
@@ -162,6 +197,9 @@ class VariableDateViewController(
                 ) {
                     // ignore measured width from AT_MOST passes when in QQS (b/289489856)
                     return
+                }
+                if (frameTime != null) {
+                    lastMeasureFrameTime = frameTime
                 }
                 if (availableWidth != lastWidth) {
                     // maybeChangeFormat will post if the pattern needs to change.
@@ -175,6 +213,7 @@ class VariableDateViewController(
         val newIsQsExpanded = qsExpansionFraction > 0.5
         if (newIsQsExpanded != isQsExpanded) {
             isQsExpanded = newIsQsExpanded
+            lastMeasureFrameTime = Long.MIN_VALUE
             // manually trigger a measure pass midway through the transition from QS to QQS
             post { mView.measure(0, 0) }
         }
@@ -205,14 +244,16 @@ class VariableDateViewController(
     }
 
     override fun onViewDetached() {
-        dateFormat = null
+        mView.handler?.removeCallbacks(updateClockRunnable)
+        clearCachedFormats()
+        lastMeasureFrameTime = Long.MIN_VALUE
         mView.onAttach(null)
         broadcastDispatcher.unregisterReceiver(intentReceiver)
     }
 
     private fun updateClock() {
         if (dateFormat == null) {
-            dateFormat = getFormatFromPattern(datePattern)
+            dateFormat = getCachedFormat(datePattern)
         }
 
         currentTime.time = systemClock.currentTimeMillis()
@@ -235,14 +276,14 @@ class VariableDateViewController(
         }
         if (DEBUG) Log.d(TAG, "Width changed. Maybe changing pattern")
         // Start with longer pattern and see what fits
-        var text = getTextForFormat(currentTime, getFormatFromPattern(longerPattern))
+        var text = getTextForFormat(currentTime, getCachedFormat(longerPattern))
         var length = mView.getDesiredWidthForText(text)
         if (length <= availableWidth) {
             changePattern(longerPattern)
             return
         }
 
-        text = getTextForFormat(currentTime, getFormatFromPattern(shorterPattern))
+        text = getTextForFormat(currentTime, getCachedFormat(shorterPattern))
         length = mView.getDesiredWidthForText(text)
         if (length <= availableWidth) {
             changePattern(shorterPattern)
