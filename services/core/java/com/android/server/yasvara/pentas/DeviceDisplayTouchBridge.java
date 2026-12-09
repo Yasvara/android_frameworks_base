@@ -53,8 +53,11 @@ final class DeviceDisplayTouchBridge {
     private static final int EXPERT_MODE = 26;
     private static final int EXPERT_VALUE = 0;
     private static final int EXPERT_COOKIE = 10;
+    private static final String PROP_SF_NATIVE_MODE = "persist.sys.sf.native_mode";
+    private static final int VENDOR_COLOR_MODE_MIN = 256;
+    private static final int VENDOR_COLOR_MODE_MAX = 511;
     private static final int DEFAULT_COLOR_MODE =
-            SystemProperties.getInt("persist.sys.sf.native_mode", 0);
+            SystemProperties.getInt(PROP_SF_NATIVE_MODE, 0);
 
     // Single-tap-to-wake
     private static final String KEY_SINGLE_TAP_TO_WAKE = "single_tap_to_wake";
@@ -176,6 +179,13 @@ final class DeviceDisplayTouchBridge {
     /** Called on {@code mHandler} on ACTION_SCREEN_ON / ACTION_SCREEN_OFF. */
     void onScreenStateChanged(boolean screenOn) {
         if (!mHasDisplayFeature) return;
+        if (isSurfaceFlingerVendorColorOwner()) {
+            // SurfaceFlinger/SDM owns the vendor render intent on the DSPP/PCC/LUT.
+            // Do not force IDisplayFeature STANDARD (ppMode 257) on Doze/AOD.
+            mIsDozing = false;
+            mHandler.removeCallbacks(mRestoreColorRunnable);
+            return;
+        }
         if (screenOn) {
             if (mIsDozing) {
                 mIsDozing = false;
@@ -210,6 +220,18 @@ final class DeviceDisplayTouchBridge {
 
     // ── Display Color Mode ──────────────────────────────────────────────────
 
+    private boolean isSurfaceFlingerVendorColorOwner() {
+        final int sfNativeMode = SystemProperties.getInt(PROP_SF_NATIVE_MODE, 0);
+        return sfNativeMode >= VENDOR_COLOR_MODE_MIN && sfNativeMode <= VENDOR_COLOR_MODE_MAX;
+    }
+
+    private boolean isSurfaceFlingerVendorColorOwner(int colorMode) {
+        final int sfNativeMode = SystemProperties.getInt(PROP_SF_NATIVE_MODE, 0);
+        return sfNativeMode >= VENDOR_COLOR_MODE_MIN
+                && sfNativeMode <= VENDOR_COLOR_MODE_MAX
+                && sfNativeMode == colorMode;
+    }
+
     private void applyCurrentColorMode() {
         if (!mHasDisplayFeature || mIsDozing) return;
         final int user = ActivityManager.getCurrentUser();
@@ -218,6 +240,10 @@ final class DeviceDisplayTouchBridge {
                 Settings.System.DISPLAY_COLOR_MODE,
                 DEFAULT_COLOR_MODE,
                 user);
+        if (isSurfaceFlingerVendorColorOwner(colorMode)) {
+            // SurfaceFlinger/SDM already programs this vendor render intent; avoid dual DSPP writes.
+            return;
+        }
         switch (colorMode) {
             case 258: // VIVID
                 setDisplayFeature(0, 2, 255);
