@@ -46,6 +46,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Region;
 import android.graphics.RenderNode;
+import android.hardware.HardwareBuffer;
 import android.hardware.input.InputManager;
 import android.media.quality.PictureProfileHandle;
 import android.os.Build;
@@ -1270,6 +1271,11 @@ public class SurfaceView extends View implements ViewRootImpl.SurfaceChangedCall
                 mBackgroundControl = null;
             }
             if (mBlastSurfaceControl != null) {
+                if (mBlastSurfaceControl.isValid()) {
+                    try (Transaction clearTx = new Transaction()) {
+                        clearTx.setBuffer(mBlastSurfaceControl, (HardwareBuffer) null).apply();
+                    }
+                }
                 transaction.remove(mBlastSurfaceControl);
                 mBlastSurfaceControl = null;
             }
@@ -2000,8 +2006,10 @@ public class SurfaceView extends View implements ViewRootImpl.SurfaceChangedCall
                     .setCallsite("SurfaceView.updateSurface")
                     .build();
         } else {
-            // update blast layer
+            // update blast layer; clear the previous queue's latched buffer so it is not presented
+            // while the recreated BLASTBufferQueue waits for the new producer's first frame.
             surfaceUpdateTransaction
+                    .setBuffer(mBlastSurfaceControl, (HardwareBuffer) null)
                     .setOpaque(mBlastSurfaceControl, (mSurfaceFlags & SurfaceControl.OPAQUE) != 0)
                     .setSecure(mBlastSurfaceControl, (mSurfaceFlags & SurfaceControl.SECURE) != 0)
                     .show(mBlastSurfaceControl);
