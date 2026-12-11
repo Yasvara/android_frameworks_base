@@ -78,4 +78,12 @@ interface IYasvaraRoot {
 
     /** Runs a WebUI X `ksu.exec()` command scoped to `moduleId`. Returns "<exitCode>\n<output>". */
     String execModuleShell(String moduleId, String command);
+
+    /**
+     * Runs the short-lived KeyMint TA exchange for an RKP CSR v2 as root (hex arguments:
+     * 1..64-byte challenge, 32-byte P-256 x and y). Returns "<exitCode>\n<json>" where the
+     * JSON is either {"ok":true,"payload_hex":...} or {"ok":false,"code":...,...}.
+     * The private key never enters this call: only a public COSE key is sent to the TA.
+     */
+    String provisionRkpTa(String challengeHex, String xHex, String yHex);
 }

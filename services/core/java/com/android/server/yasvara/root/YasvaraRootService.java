@@ -945,6 +945,36 @@ public final class YasvaraRootService extends IYasvaraRoot.Stub {
         return mgmtCall("EXEC " + moduleId + "\n" + command, 30_000);
     }
 
+    /**
+     * A single typed operation on the KeyMint TA: the root daemon runs the short-lived
+     * `rkp_ta` helper, whose vendor call needs `/dev/smcinvoke` and the vendor KeymasterUtils
+     * library. Laras never executes a root shell itself; this is the narrowest capability
+     * that makes RKP keybox renewal possible.
+     */
+    @Override
+    public String provisionRkpTa(String challengeHex, String xHex, String yHex) {
+        enforceMutate();
+        if (!isValidHex(challengeHex, 1, 64)
+                || !isValidHex(xHex, 32, 32)
+                || !isValidHex(yHex, 32, 32)) {
+            return "2\ninvalid request";
+        }
+        svcAudit("RKP_TA", challengeHex.substring(0, Math.min(8, challengeHex.length())));
+        return mgmtCall("RKP_TA " + challengeHex + " " + xHex + " " + yHex, 120_000);
+    }
+
+    private static boolean isValidHex(String value, int minBytes, int maxBytes) {
+        if (value == null || value.isEmpty() || value.length() % 2 != 0) return false;
+        int bytes = value.length() / 2;
+        if (bytes < minBytes || bytes > maxBytes) return false;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    }
+
     // ---------------------------------------------------------------------------------------
     // Access
     // ---------------------------------------------------------------------------------------
