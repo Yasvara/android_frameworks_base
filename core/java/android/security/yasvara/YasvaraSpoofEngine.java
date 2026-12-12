@@ -352,8 +352,11 @@ public final class YasvaraSpoofEngine {
     /** True when stock collector Build.ID/INCREMENTAL/RELEASE were aligned to Build.FINGERPRINT. */
     private static volatile boolean sStockAligned;
 
-    /** Optional global TrickyStore patch override applied to collectors when PIF is off. */
+    /** Optional global/per-app TrickyStore patch override applied to collectors when PIF is off. */
     private static volatile String sStockPatchOverride;
+
+    /** Stock collector flavor (`<product>-user`) derived from Build.FINGERPRINT when PIF is off. */
+    private static volatile String sStockFlavor;
 
     /** Downgraded SDK strings when collector fingerprint release is below host platform release. */
     private static volatile String sSpoofedSdk;
@@ -484,6 +487,7 @@ public final class YasvaraSpoofEngine {
                     sSpoofedApiLevel = apiLevel.isEmpty() ? null : apiLevel;
                     sStockAligned = false;
                     sStockPatchOverride = null;
+                    sStockFlavor = null;
                     sPropSpoofGate = 1;
                 } else {
                     sSpoofedApiLevel = null;
@@ -491,6 +495,7 @@ public final class YasvaraSpoofEngine {
                     sSpoofedSdkFull = null;
                     sStockAligned = false;
                     sStockPatchOverride = null;
+                    sStockFlavor = null;
                     if (collectorProtected) {
                         alignStockCollectorFields(context, !pifEnabled);
                     }
@@ -587,6 +592,9 @@ public final class YasvaraSpoofEngine {
                         if (sSpoofedSdkFull != null && key.endsWith(".build.version.sdk_full")) {
                             return sSpoofedSdkFull;
                         }
+                        if (sStockFlavor != null && key.endsWith(".build.flavor")) {
+                            return sStockFlavor;
+                        }
                     }
                     return null;
                 }
@@ -627,10 +635,14 @@ public final class YasvaraSpoofEngine {
             switch (key) {
                 case "ro.build.product": return Build.DEVICE;
                 case "ro.board.first_api_level":
+                    // Match PlayIntegrityFork v19 enforced prop check: keep ro.board.first_api_level
+                    // at 32 for PIF-spoofed collectors (enables felix/tangorpro/Pixel 11 Canary),
+                    // while ro.product.first_api_level carries the profile's DEVICE_INITIAL_SDK_INT.
+                    return "32";
                 case "ro.vendor.first_api_level":
                 case "ro.odm.first_api_level":
                     // Android 15+ GRF devices use 6-digit YYYYMM (e.g. 202404) for
-                    // ro.board.first_api_level; never overwrite it with a 2-digit SDK >= 35.
+                    // ro.vendor/odm.first_api_level; never overwrite it with a 2-digit SDK >= 35.
                     return (Build.VERSION.DEVICE_INITIAL_SDK_INT > 0
                             && Build.VERSION.DEVICE_INITIAL_SDK_INT < 35)
                             ? String.valueOf(Build.VERSION.DEVICE_INITIAL_SDK_INT)
@@ -1502,6 +1514,10 @@ public final class YasvaraSpoofEngine {
             if (!TextUtils.isEmpty(fp)) {
                 int colon = fp.indexOf(':');
                 if (colon > 0) {
+                    String[] head = fp.substring(0, colon).split("/");
+                    if (head.length >= 2 && !head[1].isEmpty()) {
+                        sStockFlavor = head[1] + "-user";
+                    }
                     String[] rest = fp.substring(colon + 1).split("/");
                     if (rest.length >= 4) {
                         String[] incType = rest[2].split(":", 2);
@@ -1512,27 +1528,25 @@ public final class YasvaraSpoofEngine {
                                     alignSdkToRelease(rest[0]);
                                 }
                             }
-                            if (!rest[1].isEmpty()) setProp("ID", rest[1]);
+                            if (!rest[1].isEmpty()) {
+                                setProp("ID", rest[1]);
+                                setProp("DISPLAY", rest[1]);
+                            }
                             if (!incType[0].isEmpty()) setProp("INCREMENTAL", incType[0]);
                             sStockAligned = true;
                         }
                     }
                 }
             }
-            // Read TrickyStore global patch override from Settings.Secure (the persist.sys.yasvara
-            // mirror is hidden from collectors by Bionic); fall back to ro.build.version.security_patch
-            // which Bionic already aligned to K_PATCH_OVERRIDE_PROP.
+            // Read TrickyStore patch override from Settings.Secure (supports both plain YYYY-MM-DD
+            // and JSON map {"pkg":"YYYY-MM-DD","*":"YYYY-MM-DD"} written by Laras); fall back to
+            // ro.build.version.security_patch which Bionic aligned to K_PATCH_OVERRIDE_PROP.
             String patchOverride = "";
             if (context != null) {
                 try {
                     String raw = Settings.Secure.getString(
                             context.getContentResolver(), KEY_PATCH_OVERRIDE);
-                    if (raw != null) {
-                        raw = raw.trim();
-                        if (!raw.isEmpty() && !raw.startsWith("{")) {
-                            patchOverride = raw;
-                        }
-                    }
+                    patchOverride = resolvePatchOverrideValue(raw, context.getPackageName());
                 } catch (Throwable ignored) {
                 }
             }
@@ -1551,9 +1565,9 @@ public final class YasvaraSpoofEngine {
     }
 
     /**
-     * Aligns {@code Build.VERSION.SDK_INT} / {@code SDK_INT_FULL} / {@code RELEASE_OR_CODENAME}
-     * downward inside collector processes whenever the active fingerprint targets an earlier
-     * Android major release than the host ROM (e.g. stock Android 16 fingerprint on Android 17).
+     * Aligns {@code RELEASE_OR_CODENAME} / {@code RELEASE_OR_PREVIEW_DISPLAY} with the active
+     * fingerprint release without downgrading {@code Build.VERSION.SDK_INT} / {@code SDK_INT_FULL}
+     * below the host platform (downgrading SDK_INT 37 -> 36 breaks DroidGuard on Android 17).
      */
     private static void alignSdkToRelease(String release) {
         sSpoofedSdk = null;
@@ -1562,28 +1576,22 @@ public final class YasvaraSpoofEngine {
         final String rel = release.trim();
         setProp("RELEASE_OR_CODENAME", rel);
         setProp("RELEASE_OR_PREVIEW_DISPLAY", rel);
-        final int targetSdk = sdkIntForRelease(rel);
-        if (targetSdk > 0 && targetSdk < Build.VERSION.SDK_INT) {
-            final String sdkStr = String.valueOf(targetSdk);
-            final String sdkFullStr = sdkStr + ".0";
-            setProp("SDK_INT", targetSdk);
-            setProp("SDK_INT_FULL", targetSdk * 100000);
-            setProp("SDK", sdkStr);
-            sSpoofedSdk = sdkStr;
-            sSpoofedSdkFull = sdkFullStr;
-        }
     }
 
-    private static int sdkIntForRelease(String release) {
-        int dot = release.indexOf('.');
-        String major = dot > 0 ? release.substring(0, dot) : release;
-        switch (major) {
-            case "17": return 37;
-            case "16": return 36;
-            case "15": return 35;
-            case "14": return 34;
-            case "13": return 33;
-            default: return 0;
+    private static String resolvePatchOverrideValue(String raw, String packageName) {
+        if (TextUtils.isEmpty(raw)) return "";
+        final String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        if (!trimmed.startsWith("{")) return trimmed;
+        try {
+            JSONObject obj = new JSONObject(trimmed);
+            if (!TextUtils.isEmpty(packageName)) {
+                String perPkg = obj.optString(packageName, "").trim();
+                if (!perPkg.isEmpty()) return perPkg;
+            }
+            return obj.optString("*", "").trim();
+        } catch (Throwable ignored) {
+            return "";
         }
     }
 
