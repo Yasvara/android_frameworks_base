@@ -688,7 +688,10 @@ public final class ActiveServices {
                 // even the app is background-restricted.
                 if (r.isForeground()
                         && r.mAllowStartForegroundAtEntering != REASON_ALARM_MANAGER_ALARM_CLOCK
-                        && !isDeviceProvisioningPackage(r.packageName)) {
+                        && !isDeviceProvisioningPackage(r.packageName)
+                        && !isLelapMediaPlaybackFgs(r.packageName,
+                                r.getForegroundServiceType()
+                                        | r.serviceInfo.getForegroundServiceType())) {
                     toStop.add(r);
                 }
             }
@@ -2364,6 +2367,11 @@ public final class ActiveServices {
         }
     }
 
+    private static boolean isLelapMediaPlaybackFgs(String packageName, int fgsType) {
+        return (fgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) != 0
+                && com.android.server.yasvara.lelap.LelapPolicy.allowMediaPlaybackFgs(packageName);
+    }
+
     void logFgsApiBeginLocked(int uid, int pid, int apiType) {
         synchronized (mFGSLogger) {
             mFGSLogger.logForegroundServiceApiEventBegin(uid, pid, apiType, "");
@@ -2506,7 +2514,9 @@ public final class ActiveServices {
                 // their services even if they are restricted from doing that while in bg.
                 if (!ignoreForeground
                         && !isForegroundServiceAllowedInBackgroundRestricted(r.getHostProcess())
-                        && !isTempAllowedByAlarmClock(r.getHostProcess().uid)) {
+                        && !isTempAllowedByAlarmClock(r.getHostProcess().uid)
+                        && !isLelapMediaPlaybackFgs(r.packageName,
+                                foregroundServiceType | manifestType)) {
                     Slog.w(TAG,
                             "Service.startForeground() not allowed due to bg restriction: service "
                                     + r.shortInstanceName);
