@@ -135,15 +135,14 @@ public final class LelapPolicy {
     }
 
     /**
-     * Strict packages are pinned with {@code OP_RUN_ANY_IN_BACKGROUND = MODE_IGNORED}, which
-     * causes {@code ActiveServices} to demote and reject {@code startForeground()} once the app
-     * leaves top. Keep active media-playback FGS alive while the app is awake so background
-     * music continues playing instead of being stopped and frozen.
+     * Packages with {@code OP_RUN_ANY_IN_BACKGROUND = MODE_IGNORED} (whether pinned by Lelap
+     * {@code strict} or restricted via Battery settings) have their foreground services demoted
+     * and {@code startForeground()} rejected by {@code ActiveServices} once they leave top. Keep
+     * active media-playback FGS alive as long as the package is not put to sleep by Lelap so
+     * background music continues playing instead of being stopped and frozen.
      */
     public static boolean allowMediaPlaybackFgs(String pkg) {
-        final LelapPolicy p = sCurrent;
-        return pkg != null && !p.mStrict.isEmpty() && p.mStrict.contains(pkg)
-                && !sAsleep.contains(pkg);
+        return pkg != null && !sAsleep.contains(pkg);
     }
 
     static void sleep(String pkg) {
