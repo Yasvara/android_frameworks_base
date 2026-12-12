@@ -23,6 +23,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.util.ArrayMap;
 import android.util.AtomicFile;
 import android.util.Base64;
@@ -47,6 +48,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.zip.CRC32;
@@ -69,6 +71,12 @@ public final class NadaService extends INadaManager.Stub {
     private static final int CHUNK = 24000;
 
     private static final String DOLBY = Nada.DOLBY;
+    private static final String EQ_BYPASS_EXT = "eq.bypass_ext";
+    private static final String COOP_PRESET = "coop";
+    private static final long DOLBY_PROBE_INTERVAL_MS = 2_000L;
+    private static final int MAX_RECOVERY_RETRIES = 5;
+    private static final long[] RECOVERY_BACKOFF_MS = {200L, 500L, 1_000L, 2_000L, 4_000L};
+
     private static final UUID DAP = UUID.fromString("9d4921da-8225-4f29-aefa-39537a04bcaa");
     // Parameter ids of the DAP effect (DAX3).
     private static final int DAP_VALUES = 5;
@@ -93,6 +101,10 @@ public final class NadaService extends INadaManager.Stub {
     };
     private static final int DAP_HEADPHONE_VIRTUALIZER = 101;
     private static final int DAP_SPEAKER_VIRTUALIZER = 102;
+    private static final int DAP_LEVELER = 103;
+    private static final int DAP_DIALOGUE = 105;
+    private static final int DAP_BASS = 111;
+    private static final int DAP_WIDENING = 113;
 
     private final Context mContext;
     private final Handler mHandler;
@@ -101,6 +113,8 @@ public final class NadaService extends INadaManager.Stub {
     private final ArrayMap<String, String> mPushed = new ArrayMap<>();
     private final AtomicFile mFile =
             new AtomicFile(new File(Environment.getDataSystemDirectory(), "yasvara_nada.json"));
+    private final AtomicFile mMetaFile =
+            new AtomicFile(new File(Environment.getDataSystemDirectory(), "yasvara_nada_meta.json"));
     private final File mImpulseDir =
             new File(Environment.getDataSystemDirectory(), "yasvara_nada_ir");
     @Nullable
@@ -108,17 +122,30 @@ public final class NadaService extends INadaManager.Stub {
     @Nullable
     private String mTopPackage;
     private String mPushedMmap = "";
+    private int mDspCoordMode = Nada.DSP_COORD_COOP;
+    private String mUserDolbyPreset = "";
+
+    private volatile boolean mDolbyAvailable;
+    private volatile long mLastDolbyProbeMs;
+    private volatile String mDolbyApplied = "";
+
     // Handler thread only.
     @Nullable
     private AudioEffect mDap;
-    private String mDolbyApplied = "";
-    private Boolean mDolbyAvailable;
+    private boolean mCoopActive;
+    private boolean mBypassExtActive;
+    private boolean mHwDspKvSupported;
+    private int mRecoveryAttempt;
+    private final Runnable mRecoveryRunnable = this::recoverAfterAudioServerUp;
 
     public NadaService(@NonNull Context context) {
         mContext = context;
         final HandlerThread thread = new HandlerThread(TAG);
         thread.start();
         mHandler = new Handler(thread.getLooper());
+        // Load persisted profiles and coordination metadata synchronously before the service
+        // is published to ServiceManager so early clients never observe uninitialized defaults.
+        load();
         mHandler.post(this::initWhenAudioReady);
     }
 
@@ -130,21 +157,25 @@ public final class NadaService extends INadaManager.Stub {
             return;
         }
         try {
-            load();
             final AudioManager am = mContext.getSystemService(AudioManager.class);
             am.setAudioServerStateCallback(mHandler::post,
                     new AudioManager.AudioServerStateCallback() {
                         @Override
+                        public void onAudioServerDown() {
+                            Slog.w(TAG, "audioserver down; resetting DSP session state");
+                            mHandler.removeCallbacks(mRecoveryRunnable);
+                            mRecoveryAttempt = 0;
+                            resetAudioSessionState();
+                        }
+
+                        @Override
                         public void onAudioServerUp() {
                             // audioserver starts with every profile off and no impulse responses.
-                            synchronized (mLock) {
-                                mPushed.clear();
-                                mPushedMmap = "";
-                                mSchema = null;
-                            }
-                            releaseDap();
-                            uploadAllImpulses();
-                            push();
+                            Slog.i(TAG, "audioserver up; recovering persisted DSP state");
+                            mHandler.removeCallbacks(mRecoveryRunnable);
+                            mRecoveryAttempt = 0;
+                            resetAudioSessionState();
+                            recoverAfterAudioServerUp();
                         }
                     });
             ActivityTaskManager.getService().registerTaskStackListener(new TaskStackListener() {
@@ -172,6 +203,52 @@ public final class NadaService extends INadaManager.Stub {
         }
     }
 
+    private void resetAudioSessionState() {
+        synchronized (mLock) {
+            mPushed.clear();
+            mPushedMmap = "";
+            mSchema = null;
+        }
+        releaseDap();
+        mCoopActive = false;
+        mBypassExtActive = false;
+        mDolbyAvailable = false;
+        mLastDolbyProbeMs = 0L;
+    }
+
+    private void recoverAfterAudioServerUp() {
+        uploadAllImpulses();
+        final boolean ok = pushInternal();
+        final String schema = AudioSystem.getParameters("nada_schema");
+        final boolean ready = ok && schema != null && !schema.isEmpty();
+        if (ready) {
+            mRecoveryAttempt = 0;
+            return;
+        }
+        if (mRecoveryAttempt < MAX_RECOVERY_RETRIES) {
+            final long delay = RECOVERY_BACKOFF_MS[
+                    Math.min(mRecoveryAttempt, RECOVERY_BACKOFF_MS.length - 1)];
+            mRecoveryAttempt++;
+            Slog.w(TAG, "audioserver recovery attempt " + mRecoveryAttempt + "/"
+                    + MAX_RECOVERY_RETRIES + " incomplete; retrying in " + delay + "ms");
+            synchronized (mLock) {
+                mPushed.clear();
+                mPushedMmap = "";
+            }
+            mDolbyApplied = "";
+            mDolbyAvailable = false;
+            mLastDolbyProbeMs = 0L;
+            mHandler.postDelayed(mRecoveryRunnable, delay);
+        } else {
+            Slog.e(TAG, "audioserver recovery exhausted after " + MAX_RECOVERY_RETRIES + " attempts");
+            mRecoveryAttempt = 0;
+        }
+    }
+
+    private static int clampCoordMode(int mode) {
+        return Math.max(Nada.DSP_COORD_OFF, Math.min(Nada.DSP_COORD_EXCLUSIVE, mode));
+    }
+
     private void load() {
         try (InputStream in = mFile.openRead()) {
             final JSONObject o = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
@@ -184,6 +261,18 @@ public final class NadaService extends INadaManager.Stub {
         } catch (IOException | org.json.JSONException e) {
             // No file yet, or an unreadable one: start with no profiles.
         }
+        try (InputStream in = mMetaFile.openRead()) {
+            final JSONObject meta = new JSONObject(
+                    new String(in.readAllBytes(), StandardCharsets.UTF_8));
+            final int mode = clampCoordMode(meta.optInt("dsp_coord_mode", Nada.DSP_COORD_COOP));
+            final String preset = meta.optString("user_dolby_preset", "");
+            synchronized (mLock) {
+                mDspCoordMode = mode;
+                mUserDolbyPreset = preset != null ? preset : "";
+            }
+        } catch (IOException | org.json.JSONException e) {
+            // No metadata file yet, or an unreadable one: keep defaults.
+        }
     }
 
     private void saveLocked() {
@@ -195,6 +284,21 @@ public final class NadaService extends INadaManager.Stub {
         } catch (IOException e) {
             mFile.failWrite(out);
             Slog.w(TAG, "profiles not saved", e);
+        }
+    }
+
+    private void saveMetaLocked() {
+        FileOutputStream out = null;
+        try {
+            final JSONObject o = new JSONObject();
+            o.put("dsp_coord_mode", mDspCoordMode);
+            o.put("user_dolby_preset", mUserDolbyPreset != null ? mUserDolbyPreset : "");
+            out = mMetaFile.startWrite();
+            out.write(o.toString().getBytes(StandardCharsets.UTF_8));
+            mMetaFile.finishWrite(out);
+        } catch (IOException | org.json.JSONException e) {
+            mMetaFile.failWrite(out);
+            Slog.w(TAG, "coordination metadata not saved", e);
         }
     }
 
@@ -214,17 +318,114 @@ public final class NadaService extends INadaManager.Stub {
         push();
     }
 
-    // Sends each device class the profile in force: the front app's when it has one.
+    // Sends each device class the profile in force and coordinates HW-DSP/Dolby on mHandler.
     private void push() {
+        if (Thread.currentThread() != mHandler.getLooper().getThread()) {
+            mHandler.post(this::push);
+            return;
+        }
+        pushInternal();
+    }
+
+    private boolean pushInternal() {
+        final String route = currentRoute();
+        final boolean hasHw = dolbyAvailable();
+        final int mode;
+        final String activeSpec;
+        final Map<String, String> activeDolby;
+        synchronized (mLock) {
+            mode = mDspCoordMode;
+            final String app = mTopPackage == null ? null : mProfiles.get(Nada.SCOPE_APP + mTopPackage);
+            activeSpec = app != null ? app : mProfiles.getOrDefault(route, OFF);
+            activeDolby = dolbyMapLocked(route);
+        }
+
+        final boolean wantNadaOn = isNadaOn(activeSpec);
+        final boolean wantDolbyOn = hasHw && isDolbyOn(activeDolby);
+        final boolean wantCoop = hasHw && mode == Nada.DSP_COORD_COOP && wantDolbyOn && wantNadaOn;
+        final boolean wantBypassExt = hasHw && mode == Nada.DSP_COORD_EXCLUSIVE && wantDolbyOn;
+
+        boolean dolbyOk = true;
+        if (!mCoopActive && wantCoop) {
+            // Entering COOP: save user preset -> set Dolby to coop FIRST -> clear eq.bypass_ext / push NadaDSP.
+            captureUserDolbyPreset(activeDolby);
+            dolbyOk = applyDolby(route, activeDolby, true, true);
+            mCoopActive = dolbyOk;
+            mBypassExtActive = false;
+            pushNadaParameters(hasHw, mode, false);
+        } else if (mCoopActive && !wantCoop) {
+            // Leaving COOP: disable or bypass NadaDSP FIRST -> restore user Dolby preset.
+            if (wantBypassExt) {
+                pushNadaParameters(hasHw, mode, true);
+                mBypassExtActive = true;
+            } else if (!wantNadaOn) {
+                pushNadaRouteOverride(route, activeSpec, true, false);
+                mBypassExtActive = false;
+            } else {
+                // Switching COOP -> OFF while both remain active: momentarily bypass EQ during preset restore.
+                pushNadaRouteOverride(route, activeSpec, false, true);
+            }
+            mDolbyApplied = "";
+            dolbyOk = applyDolby(route, activeDolby, false, wantDolbyOn);
+            mCoopActive = false;
+            if (!wantBypassExt) {
+                pushNadaParameters(hasHw, mode, false);
+                mBypassExtActive = false;
+            }
+        } else if (!mBypassExtActive && wantBypassExt) {
+            // Entering EXCLUSIVE with Dolby ON: send eq.bypass_ext:1 to NadaDSP FIRST -> turn Dolby ON.
+            pushNadaParameters(hasHw, mode, false);
+            mBypassExtActive = true;
+            mDolbyApplied = "";
+            dolbyOk = applyDolby(route, activeDolby, false, true);
+        } else if (mBypassExtActive && !wantBypassExt) {
+            // Leaving EXCLUSIVE: turn Dolby OFF (or restore user mode) FIRST -> clear eq.bypass_ext:0 on NadaDSP.
+            mDolbyApplied = "";
+            dolbyOk = applyDolby(route, activeDolby, false, wantDolbyOn);
+            mBypassExtActive = false;
+            pushNadaParameters(hasHw, mode, false);
+        } else {
+            // Steady state (including OFF mode or parameter updates within the same coordination state).
+            pushNadaParameters(hasHw, mode, false);
+            if (hasHw) {
+                if (wantCoop) {
+                    captureUserDolbyPreset(activeDolby);
+                }
+                dolbyOk = applyDolby(route, activeDolby, wantCoop, wantDolbyOn);
+            }
+        }
+        return dolbyOk;
+    }
+
+    private void pushNadaRouteOverride(String route, String spec, boolean forceEqOff, boolean forceBypassExt) {
+        final Map<String, String> v = Nada.decode(spec);
+        v.keySet().removeIf(k -> k.startsWith(DOLBY));
+        if (forceEqOff) {
+            v.put("eq.on", "0");
+        }
+        v.put(EQ_BYPASS_EXT, forceBypassExt ? "1" : "0");
+        final String eng = Nada.encode(v);
+        synchronized (mLock) {
+            mPushed.put(route, eng);
+        }
+        AudioSystem.setParameters("nada_cfg=" + route + "|" + eng);
+    }
+
+    private void pushNadaParameters(boolean hasHw, int mode, boolean forceCurrentRouteBypass) {
         final List<String> out = new ArrayList<>();
+        final String activeRoute = currentRoute();
         String mmap;
         synchronized (mLock) {
             final String app = mTopPackage == null ? null : mProfiles.get(Nada.SCOPE_APP + mTopPackage);
-            for (String route : Nada.ROUTES) {
-                final String spec = app != null ? app : mProfiles.getOrDefault(route, OFF);
-                if (!spec.equals(mPushed.get(route))) {
-                    mPushed.put(route, spec);
-                    out.add("nada_cfg=" + route + "|" + engineSpec(spec));
+            for (String r : Nada.ROUTES) {
+                final String spec = app != null ? app : mProfiles.getOrDefault(r, OFF);
+                final boolean routeBypass = (forceCurrentRouteBypass && r.equals(activeRoute))
+                        || (hasHw && mode == Nada.DSP_COORD_EXCLUSIVE
+                                && isDolbyOn(dolbyMapLocked(r)));
+                final String eng = engineSpec(spec, routeBypass);
+                if (!eng.equals(mPushed.get(r))) {
+                    mPushed.put(r, eng);
+                    out.add("nada_cfg=" + r + "|" + eng);
                 }
             }
             // An app with its own profile must reach a mixer, so it gets no MMAP stream.
@@ -248,27 +449,121 @@ public final class NadaService extends INadaManager.Stub {
         }
         for (String kv : out) AudioSystem.setParameters(kv);
         if (mmap != null) AudioSystem.setParameters("nada_mmap=" + mmap);
-        if (Thread.currentThread() == mHandler.getLooper().getThread()) applyDolby();
-        else mHandler.post(this::applyDolby);
     }
 
-    // The engine does not know the Dolby keys.
-    private static String engineSpec(String spec) {
+    // The engine does not know the Dolby keys; coordination injects eq.bypass_ext.
+    private static String engineSpec(String spec, boolean bypassExt) {
         final Map<String, String> v = Nada.decode(spec);
         v.keySet().removeIf(k -> k.startsWith(DOLBY));
+        v.put(EQ_BYPASS_EXT, bypassExt ? "1" : "0");
         return Nada.encode(v);
     }
 
+    private static boolean isNadaOn(@Nullable String spec) {
+        if (spec == null || spec.isEmpty()) return false;
+        final String on = Nada.decode(spec).get(Nada.MASTER);
+        return on != null && !on.isEmpty() && !"0".equals(on) && !"0.0".equals(on)
+                && !"false".equalsIgnoreCase(on);
+    }
+
+    private static boolean isDolbyOn(@NonNull Map<String, String> dolbyParams) {
+        final String on = dolbyParams.get("dolby.on");
+        return on == null || (!"0".equals(on) && !"0.0".equals(on) && !"false".equalsIgnoreCase(on));
+    }
+
+    private Map<String, String> dolbyMapLocked(String route) {
+        final Map<String, String> v = Nada.decode(mProfiles.getOrDefault(route, ""));
+        if (mTopPackage != null) {
+            Nada.decode(mProfiles.get(Nada.SCOPE_APP + mTopPackage)).forEach((k, x) -> {
+                if (k.startsWith(DOLBY)) v.put(k, x);
+            });
+        }
+        v.keySet().removeIf(k -> !k.startsWith(DOLBY));
+        return v;
+    }
+
+    private void captureUserDolbyPreset(@NonNull Map<String, String> dolbyParams) {
+        String candidate = dolbyParams.get("dolby.profile");
+        if (candidate != null && COOP_PRESET.equalsIgnoreCase(candidate.trim())) {
+            candidate = null;
+        }
+        if (candidate == null || candidate.isEmpty()) {
+            synchronized (mLock) {
+                if (mUserDolbyPreset != null && !mUserDolbyPreset.isEmpty()
+                        && !COOP_PRESET.equalsIgnoreCase(mUserDolbyPreset)) {
+                    return;
+                }
+            }
+            if (mDap != null && !mHwDspKvSupported) {
+                try {
+                    candidate = String.valueOf(dapProfile());
+                } catch (RuntimeException e) {
+                    candidate = "0";
+                }
+            } else {
+                candidate = "0";
+            }
+        }
+        synchronized (mLock) {
+            if (!candidate.equals(mUserDolbyPreset)) {
+                mUserDolbyPreset = candidate;
+                saveMetaLocked();
+            }
+        }
+    }
+
+    private static String mapToHwDspPresetName(@Nullable String preset) {
+        if (preset == null || preset.isEmpty()) return "full";
+        final String p = preset.trim().toLowerCase(Locale.ROOT);
+        return switch (p) {
+            case "full", "flat", "voice", "cinema", "custom" -> p;
+            case "1" -> "cinema";
+            case "3" -> "custom";
+            case "8" -> "voice";
+            default -> "full";
+        };
+    }
+
+    private static int parseDapProfileIndex(@Nullable String preset, int fallback) {
+        if (preset == null || preset.isEmpty()) return fallback;
+        try {
+            return Math.max(0, Math.min(8, Math.round(Float.parseFloat(preset.trim()))));
+        } catch (NumberFormatException e) {
+            return switch (preset.trim().toLowerCase(Locale.ROOT)) {
+                case "cinema", "movie" -> 1;
+                case "music" -> 2;
+                case "custom" -> 3;
+                case "voice" -> 8;
+                default -> fallback;
+            };
+        }
+    }
+
     private boolean dolbyAvailable() {
-        if (mDolbyAvailable == null) {
-            boolean found = false;
+        if (mDolbyAvailable) return true;
+        final long now = SystemClock.elapsedRealtime();
+        if (mLastDolbyProbeMs != 0L && now - mLastDolbyProbeMs < DOLBY_PROBE_INTERVAL_MS) {
+            return false;
+        }
+        mLastDolbyProbeMs = now;
+        boolean found = false;
+        try {
             final AudioEffect.Descriptor[] all = AudioEffect.queryEffects();
             if (all != null) {
-                for (AudioEffect.Descriptor d : all) found |= DAP.equals(d.uuid) || DAP.equals(d.type);
+                for (AudioEffect.Descriptor d : all) {
+                    if (DAP.equals(d.uuid) || DAP.equals(d.type)) {
+                        found = true;
+                        break;
+                    }
+                }
             }
-            mDolbyAvailable = found;
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "effect query failed", e);
         }
-        return mDolbyAvailable;
+        if (found) {
+            mDolbyAvailable = true;
+        }
+        return found;
     }
 
     private void releaseDap() {
@@ -277,11 +572,40 @@ public final class NadaService extends INadaManager.Stub {
         mDolbyApplied = "";
     }
 
-    private void dapSet(int... words) {
+    private static byte[] dapWords(int... words) {
         final ByteBuffer b = ByteBuffer.allocate(words.length * 4).order(ByteOrder.LITTLE_ENDIAN);
         for (int w : words) b.putInt(w);
-        final int status = mDap.setParameter(DAP_VALUES, b.array());
+        return b.array();
+    }
+
+    private void dapSet(int... words) {
+        final int status = mDap.setParameter(DAP_VALUES, dapWords(words));
         if (status != AudioEffect.SUCCESS) throw new IllegalStateException("DAP status " + status);
+    }
+
+    private int dapSetKv(@NonNull String kv) {
+        return mDap.setParameter(DAP_VALUES, kv.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void setDapEnable(boolean on) {
+        if (mHwDspKvSupported) {
+            final int st = dapSetKv("enable=" + (on ? "1" : "0"));
+            if (st != AudioEffect.SUCCESS) throw new IllegalStateException("HW-DSP status " + st);
+            mDap.setEnabled(on);
+            return;
+        }
+        final int st = mDap.setParameter(DAP_VALUES, dapWords(DAP_ENABLE, 1, on ? 1 : 0));
+        if (st == AudioEffect.SUCCESS) {
+            mDap.setEnabled(on);
+            return;
+        }
+        final int kvSt = dapSetKv("enable=" + (on ? "1" : "0"));
+        if (kvSt == AudioEffect.SUCCESS) {
+            mHwDspKvSupported = true;
+            mDap.setEnabled(on);
+            return;
+        }
+        throw new IllegalStateException("DAP status " + st);
     }
 
     private int dapProfile() {
@@ -292,47 +616,69 @@ public final class NadaService extends INadaManager.Stub {
 
     // Sends the Dolby keys in force on the playing device to the DAP effect: the device's,
     // then the front app's over them. A key neither sets keeps the value of the Dolby tuning.
-    private void applyDolby() {
-        if (!dolbyAvailable()) return;
-        final String route = currentRoute();
-        final Map<String, String> v;
+    private boolean applyDolby(String route, Map<String, String> v, boolean coop, boolean on) {
+        if (!dolbyAvailable()) return true;
+        final String savedPreset;
         synchronized (mLock) {
-            v = Nada.decode(mProfiles.getOrDefault(route, ""));
-            if (mTopPackage != null) {
-                Nada.decode(mProfiles.get(Nada.SCOPE_APP + mTopPackage)).forEach((k, x) -> {
-                    if (k.startsWith(DOLBY)) v.put(k, x);
-                });
-            }
+            savedPreset = mUserDolbyPreset;
         }
-        v.keySet().removeIf(k -> !k.startsWith(DOLBY));
-        final String want = route + "|" + Nada.encode(v);
-        if (want.equals(mDolbyApplied)) return;
+        final String want = route + "|" + (on ? "1" : "0") + "|" + (coop ? "coop" : "user:" + savedPreset)
+                + "|" + Nada.encode(v);
+        if (want.equals(mDolbyApplied)) return true;
         try {
             if (mDap == null) {
                 mDap = new AudioEffect(AudioEffect.EFFECT_TYPE_NULL, DAP, 100, 0);
             }
-            final boolean on = !"0".equals(v.get("dolby.on"));
-            dapSet(DAP_ENABLE, 1, on ? 1 : 0);
-            mDap.setEnabled(on);
+            setDapEnable(on);
             if (on) {
-                if (v.containsKey("dolby.profile")) {
-                    dapSet(DAP_PROFILE, 1, Math.round(Float.parseFloat(v.get("dolby.profile"))));
-                }
-                final int profile = dapProfile();
-                for (String[] row : DOLBY_PARAMS) {
-                    final String value = v.get(row[0]);
-                    int id = Integer.parseInt(row[2]);
-                    if (row[0].equals("dolby.virtualizer")) {
-                        id = route.equals("spk") ? DAP_SPEAKER_VIRTUALIZER : DAP_HEADPHONE_VIRTUALIZER;
+                if (coop) {
+                    if (mHwDspKvSupported) {
+                        final int st = dapSetKv("preset=" + COOP_PRESET);
+                        if (st != AudioEffect.SUCCESS) {
+                            throw new IllegalStateException("HW-DSP coop status " + st);
+                        }
+                    } else if (dapSetKv("preset=" + COOP_PRESET) == AudioEffect.SUCCESS) {
+                        mHwDspKvSupported = true;
+                    } else {
+                        final int profile = dapProfile();
+                        dapSet(DAP_SET_PROFILE_PARAM, 2, profile, DAP_SPEAKER_VIRTUALIZER, 0);
+                        dapSet(DAP_SET_PROFILE_PARAM, 2, profile, DAP_HEADPHONE_VIRTUALIZER, 0);
+                        dapSet(DAP_SET_PROFILE_PARAM, 2, profile, DAP_DIALOGUE, 0);
+                        dapSet(DAP_SET_PROFILE_PARAM, 2, profile, DAP_BASS, 0);
+                        dapSet(DAP_SET_PROFILE_PARAM, 2, profile, DAP_LEVELER, 0);
+                        dapSet(DAP_SET_PROFILE_PARAM, 2, profile, DAP_WIDENING, 4);
                     }
-                    if (value == null || id == 0) continue;
-                    dapSet(DAP_SET_PROFILE_PARAM, 2, profile, id, Math.round(Float.parseFloat(value)));
+                } else if (mHwDspKvSupported) {
+                    final String targetPreset = v.containsKey("dolby.profile")
+                            ? v.get("dolby.profile") : savedPreset;
+                    final int st = dapSetKv("preset=" + mapToHwDspPresetName(targetPreset));
+                    if (st != AudioEffect.SUCCESS) {
+                        throw new IllegalStateException("HW-DSP restore status " + st);
+                    }
+                } else {
+                    final String targetProfile = v.containsKey("dolby.profile")
+                            ? v.get("dolby.profile") : savedPreset;
+                    if (targetProfile != null && !targetProfile.isEmpty()) {
+                        dapSet(DAP_PROFILE, 1, parseDapProfileIndex(targetProfile, 0));
+                    }
+                    final int profile = dapProfile();
+                    for (String[] row : DOLBY_PARAMS) {
+                        final String value = v.get(row[0]);
+                        int id = Integer.parseInt(row[2]);
+                        if (row[0].equals("dolby.virtualizer")) {
+                            id = route.equals("spk") ? DAP_SPEAKER_VIRTUALIZER : DAP_HEADPHONE_VIRTUALIZER;
+                        }
+                        if (value == null || id == 0) continue;
+                        dapSet(DAP_SET_PROFILE_PARAM, 2, profile, id, Math.round(Float.parseFloat(value)));
+                    }
                 }
             }
             mDolbyApplied = want;
+            return true;
         } catch (RuntimeException e) {
             Slog.w(TAG, "Dolby not applied", e);
             releaseDap();
+            return false;
         }
     }
 
@@ -427,6 +773,26 @@ public final class NadaService extends INadaManager.Stub {
     }
 
     @Override
+    public int getDspCoordMode() {
+        enforce();
+        synchronized (mLock) {
+            return mDspCoordMode;
+        }
+    }
+
+    @Override
+    public void setDspCoordMode(int mode) {
+        enforce();
+        final int clamped = clampCoordMode(mode);
+        synchronized (mLock) {
+            if (mDspCoordMode == clamped) return;
+            mDspCoordMode = clamped;
+            saveMetaLocked();
+        }
+        mHandler.post(this::push);
+    }
+
+    @Override
     public String getRoute() {
         enforce();
         return currentRoute();
@@ -434,9 +800,10 @@ public final class NadaService extends INadaManager.Stub {
 
     private String currentRoute() {
         final AudioManager am = mContext.getSystemService(AudioManager.class);
+        if (am == null) return "spk";
         final List<AudioDeviceAttributes> devs = am.getDevicesForAttributes(
                 new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build());
-        if (devs.isEmpty()) return "spk";
+        if (devs == null || devs.isEmpty()) return "spk";
         return switch (devs.get(0).getType()) {
             case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> "spk";
             case AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
@@ -450,15 +817,44 @@ public final class NadaService extends INadaManager.Stub {
         };
     }
 
+    private String computeCoordStateLocked(String route, boolean hwAvailable) {
+        if (!hwAvailable) return "no_hw";
+        if (mDspCoordMode == Nada.DSP_COORD_OFF) return "off";
+        final String app = mTopPackage == null ? null : mProfiles.get(Nada.SCOPE_APP + mTopPackage);
+        final String activeSpec = app != null ? app : mProfiles.getOrDefault(route, OFF);
+        final Map<String, String> dolbyMap = dolbyMapLocked(route);
+        final boolean dolbyOn = isDolbyOn(dolbyMap);
+        final boolean nadaOn = isNadaOn(activeSpec);
+        if (mDspCoordMode == Nada.DSP_COORD_COOP) {
+            return (dolbyOn && nadaOn) ? "coop_active" : "coop_idle";
+        }
+        return dolbyOn ? "exclusive_hw" : "exclusive_sw";
+    }
+
     @Override
     public String getState() {
         enforce();
+        final String route = currentRoute();
+        final boolean hwAvailable = dolbyAvailable();
         final String top;
+        final int mode;
+        final String coordState;
         synchronized (mLock) {
             top = mTopPackage != null && mProfiles.containsKey(Nada.SCOPE_APP + mTopPackage)
                     ? mTopPackage : "";
+            mode = mDspCoordMode;
+            coordState = computeCoordStateLocked(route, hwAvailable);
         }
-        return AudioSystem.getParameters("nada_dump") + "app_profile " + top + "\n";
+        final String dump = AudioSystem.getParameters("nada_dump");
+        final StringBuilder sb = new StringBuilder();
+        if (dump != null && !dump.isEmpty()) {
+            sb.append(dump);
+            if (dump.charAt(dump.length() - 1) != '\n') sb.append('\n');
+        }
+        sb.append("app_profile ").append(top).append('\n');
+        sb.append("dsp_coord_mode=").append(mode).append('\n');
+        sb.append("dsp_coord_state=").append(coordState).append('\n');
+        return sb.toString();
     }
 
     private File impulseFile(String name, int rate, int channels) {
@@ -562,9 +958,14 @@ public final class NadaService extends INadaManager.Stub {
     @Override
     protected void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
         if (!DumpUtils.checkDumpPermission(mContext, TAG, pw)) return;
+        final String route = currentRoute();
+        final boolean hwAvailable = dolbyAvailable();
         synchronized (mLock) {
             pw.println("front app: " + mTopPackage);
             pw.println("dolby: " + mDolbyApplied);
+            pw.println("dsp_coord_mode: " + mDspCoordMode);
+            pw.println("dsp_coord_state: " + computeCoordStateLocked(route, hwAvailable));
+            pw.println("user_dolby_preset: " + mUserDolbyPreset);
             for (Map.Entry<String, String> e : mProfiles.entrySet()) {
                 pw.println("profile " + e.getKey() + " " + e.getValue());
             }

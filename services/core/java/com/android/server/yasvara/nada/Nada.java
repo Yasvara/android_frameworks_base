@@ -6,6 +6,7 @@ package com.android.server.yasvara.nada;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.os.RemoteException;
 import android.os.ServiceManager;
 
 import java.util.ArrayList;
@@ -30,9 +31,33 @@ public final class Nada {
     /** The engine's master switch. */
     public static final String MASTER = "on";
 
+    public static final int DSP_COORD_OFF = 0;
+    public static final int DSP_COORD_COOP = 1;
+    public static final int DSP_COORD_EXCLUSIVE = 2;
+
     @Nullable
     public static INadaManager get() {
         return INadaManager.Stub.asInterface(ServiceManager.getService(SERVICE_NAME));
+    }
+
+    public static int getDspCoordMode() {
+        final INadaManager svc = get();
+        if (svc == null) return DSP_COORD_COOP;
+        try {
+            return svc.getDspCoordMode();
+        } catch (RemoteException e) {
+            return DSP_COORD_COOP;
+        }
+    }
+
+    public static void setDspCoordMode(int mode) {
+        final INadaManager svc = get();
+        if (svc == null) return;
+        try {
+            svc.setDspCoordMode(mode);
+        } catch (RemoteException e) {
+            // Service unavailable.
+        }
     }
 
     public static final class Param {

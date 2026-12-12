@@ -40,4 +40,9 @@ interface INadaManager {
     String[] listImpulses();
 
     void removeImpulse(String name);
+
+    /** Coordination mode between NadaDSP and HW-DSP/Dolby ({@link Nada#DSP_COORD_OFF}..{@link Nada#DSP_COORD_EXCLUSIVE}). */
+    int getDspCoordMode();
+
+    void setDspCoordMode(int mode);
 }
