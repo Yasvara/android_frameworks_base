@@ -47,6 +47,7 @@ import static com.android.server.wm.ActivityTaskManagerDebugConfig.POSTFIX_TASKS
 import static com.android.server.wm.ActivityTaskManagerDebugConfig.TAG_ATM;
 import static com.android.server.wm.ActivityTaskManagerDebugConfig.TAG_WITH_CLASS_NAME;
 import static com.android.server.wm.ActivityTaskSupervisor.REMOVE_FROM_RECENTS;
+import static com.android.wm.shell.Flags.enablePipOnAnyAppSwitch;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -66,19 +67,14 @@ import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.Environment;
 import android.os.IBinder;
-import android.os.Process;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import android.os.UserHandle;
 import android.text.TextUtils;
 import android.util.ArraySet;
-import android.util.IntArray;
 import android.util.Slog;
 import android.util.SparseArray;
 import android.util.SparseBooleanArray;
-// QTI_BEGIN: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-import android.util.BoostFramework;
-// QTI_END: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
 import android.view.InsetsState;
 import android.view.MotionEvent;
 import android.view.WindowManager;
@@ -88,6 +84,7 @@ import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.protolog.ProtoLog;
 import com.android.server.am.ActivityManagerService;
 import com.android.server.wm.utils.OptPropFactory;
+import com.android.window.flags.Flags;
 
 import com.google.android.collect.Sets;
 
@@ -193,6 +190,12 @@ class RecentTasks {
             DEFAULT_INITIAL_CAPACITY);
 
     /**
+     * Mapping of user id -> whether persistent storage has been successfully cleared for that user
+     * since system boot.
+     */
+    private final SparseBooleanArray mUsersClearedOnBoot = new SparseBooleanArray();
+
+    /**
      * Stores for each user task ids that are taken by tasks residing in persistent storage. These
      * tasks may or may not currently be in memory.
      */
@@ -229,9 +232,6 @@ class RecentTasks {
     private final HashMap<ComponentName, ActivityInfo> mTmpAvailActCache = new HashMap<>();
     private final HashMap<String, ApplicationInfo> mTmpAvailAppCache = new HashMap<>();
     private final SparseBooleanArray mTmpQuietProfileUserIds = new SparseBooleanArray();
-// QTI_BEGIN: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-    private final BoostFramework mUxPerf = new BoostFramework();
-// QTI_END: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
     private final Rect mTmpRect = new Rect();
 
     // TODO(b/127498985): This is currently a rough heuristic for interaction inside an app
@@ -454,7 +454,7 @@ class RecentTasks {
      * @return whether the current caller has the same uid as the recents component.
      */
     boolean isCallerRecents(int callingUid) {
-        return isSameApp(callingUid, mRecentsUid);
+        return UserHandle.isSameAppIdWithPcc(callingUid, mRecentsUid);
     }
 
     /**
@@ -462,19 +462,7 @@ class RecentTasks {
      * recents component.
      */
     boolean isRecentsComponent(ComponentName cn, int uid) {
-        return isSameApp(uid, mRecentsUid) && cn.equals(mRecentsComponent);
-    }
-
-    private boolean isSameApp(int uid1, int uid2) {
-        if (uid1 == uid2) {
-            return true;
-        }
-        final PackageManager pm = mService.mContext.getPackageManager();
-        final int mappedUid1 = pm.getAppUidForPrivateComputeCoreUid(uid1);
-        final int mappedUid2 = pm.getAppUidForPrivateComputeCoreUid(uid2);
-        return UserHandle.isSameApp(
-                mappedUid1 != Process.INVALID_UID ? mappedUid1 : uid1,
-                mappedUid2 != Process.INVALID_UID ? mappedUid2 : uid2);
+        return UserHandle.isSameAppIdWithPcc(uid, mRecentsUid) && cn.equals(mRecentsComponent);
     }
 
     /**
@@ -580,57 +568,82 @@ class RecentTasks {
                 // The recent tasks of the user are already loaded.
                 return;
             }
-            // Read task files from storage.
-            final SparseBooleanArray persistedTaskIds =
-                    mTaskPersister.readPersistedTaskIdsFromFileForUser(userId);
-            final TaskPersister.RecentTaskFiles taskFiles = TaskPersister.loadTasksForUser(userId);
-            synchronized (mService.mGlobalLock) {
-                restoreRecentTasksLocked(userId, persistedTaskIds, taskFiles);
+            boolean needsClearOnBoot = false;
+            if (Flags.enableFreshStartOnReboot() && mService.mContext.getResources().getBoolean(
+                    com.android.internal.R.bool.config_freshStartOnReboot)) {
+                synchronized (mService.mGlobalLock) {
+                    needsClearOnBoot = !mUsersClearedOnBoot.get(userId);
+                    if (needsClearOnBoot) {
+                        mUsersClearedOnBoot.put(userId, true);
+                    }
+                }
+            }
+
+            if (needsClearOnBoot) {
+                Slog.i(TAG, "loadRecentTasksIfNeeded: clearing persistent storage on first load "
+                        + "for user=" + userId);
+                mTaskPersister.clearPersistentStorage(userId);
+                synchronized (mService.mGlobalLock) {
+                    mPersistedTaskIds.put(userId, new SparseBooleanArray());
+                    mTaskPersister.setPersistedTaskIds(userId, new SparseBooleanArray());
+                }
+            } else {
+                // Read task files from storage.
+                final SparseBooleanArray persistedTaskIds =
+                        mTaskPersister.readPersistedTaskIdsFromFileForUser(userId);
+                final TaskPersister.RecentTaskFiles taskFiles =
+                        mTaskPersister.loadTasksForUser(userId);
+                restoreRecentTasks(userId, persistedTaskIds, taskFiles);
             }
             userLoaded.set(true);
         }
     }
 
-    /** Restores recent tasks from raw data (the files are already read into memory). */
-    private void restoreRecentTasksLocked(int userId, SparseBooleanArray persistedTaskIds,
+    /** Restores recent tasks from raw data. */
+    private void restoreRecentTasks(int userId, SparseBooleanArray persistedTaskIds,
             TaskPersister.RecentTaskFiles taskFiles) {
-        mTaskPersister.setPersistedTaskIds(userId, persistedTaskIds);
-        mPersistedTaskIds.put(userId, persistedTaskIds.clone());
-        // Check if any tasks are added before recents is loaded.
-        final IntArray existedTaskIds = new IntArray();
-        for (int i = mTasks.size() - 1; i >= 0; i--) {
-            final Task task = mTasks.get(i);
-            if (task.mUserId == userId && shouldPersistTaskLocked(task)) {
-                existedTaskIds.add(task.mTaskId);
+        boolean hasEarlyTasks = false;
+        synchronized (mService.mGlobalLock) {
+            mTaskPersister.setPersistedTaskIds(userId, persistedTaskIds);
+            mPersistedTaskIds.put(userId, persistedTaskIds.clone());
+            // Check if any tasks are added before recents is loaded.
+            for (int i = mTasks.size() - 1; i >= 0; i--) {
+                final Task task = mTasks.get(i);
+                if (task.mUserId == userId && shouldPersistTaskLocked(task)) {
+                    hasEarlyTasks = true;
+                    break;
+                }
             }
         }
+
         Slog.i(TAG, "Restoring recents for user " + userId);
-        final ArrayList<Task> tasks = mTaskPersister.restoreTasksForUserLocked(userId, taskFiles,
-                existedTaskIds);
+        final ArrayList<Task> tasks = mTaskPersister.restoreTasksForUser(userId, taskFiles);
 
-        // Tasks are ordered from most recent to least recent. Update the last active time to be
-        // in sync with task recency when device reboots, so the most recent task has the
-        // highest last active time
-        long currentElapsedTime = SystemClock.elapsedRealtime();
-        for (int i = 0; i < tasks.size(); i++) {
-            Task task = tasks.get(i);
-            // Remove the task restored from xml if any existing tasks match.
-            if (findRemoveIndexForAddTask(task) >= 0) {
-                tasks.remove(i);
-                i--;
-                continue;
+        synchronized (mService.mGlobalLock) {
+            // Tasks are ordered from most recent to least recent. Update the last active time to be
+            // in sync with task recency when device reboots, so the most recent task has the
+            // highest last active time
+            long currentElapsedTime = SystemClock.elapsedRealtime();
+            for (int i = 0; i < tasks.size(); i++) {
+                Task task = tasks.get(i);
+                // Remove the task restored from xml if any existing tasks match.
+                if (findRemoveIndexForAddTask(task) >= 0) {
+                    tasks.remove(i);
+                    i--;
+                    continue;
+                }
+                task.lastActiveTime = currentElapsedTime - i;
             }
-            task.lastActiveTime = currentElapsedTime - i;
-        }
 
-        mTasks.addAll(tasks);
-        cleanupLocked(userId);
+            mTasks.addAll(tasks);
+            cleanupLocked(userId);
 
-        // If we have tasks added before loading recents, we need to update persistent task IDs.
-        if (existedTaskIds.size() > 0) {
-            syncPersistentTaskIdsLocked();
+            // If we have tasks added before loading recents, we need to update persistent task IDs.
+            if (hasEarlyTasks) {
+                syncPersistentTaskIdsLocked();
+            }
+            mTaskNotificationController.notifyTaskListUpdated();
         }
-        mTaskNotificationController.notifyTaskListUpdated();
     }
 
     private boolean isRecentTasksLoaded(int userId) {
@@ -1400,28 +1413,6 @@ class RecentTasks {
     void remove(Task task) {
         mTasks.remove(task);
         notifyTaskRemoved(task, false /* wasTrimmed */, false /* killProcess */);
-// QTI_BEGIN: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-        if (task != null) {
-// QTI_END: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-            final Intent intent = task.getBaseIntent();
-            if (intent == null) return;
-            final ComponentName componentName = intent.getComponent();
-            if (componentName == null) return;
-
-            final String taskPkgName = componentName.getPackageName();
-// QTI_BEGIN: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-            if (mUxPerf != null) {
-// QTI_END: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-                if (mUxPerf.board_first_api_lvl < BoostFramework.VENDOR_T_API_LEVEL &&
-                    mUxPerf.board_api_lvl < BoostFramework.VENDOR_T_API_LEVEL) {
-                    mUxPerf.perfUXEngine_events(BoostFramework.UXE_EVENT_KILL, 0, taskPkgName, 0);
-                } else {
-                    mUxPerf.perfEvent(BoostFramework.VENDOR_HINT_KILL, taskPkgName, 2, 0, 0);
-                }
-// QTI_BEGIN: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-            }
-        }
-// QTI_END: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
     }
 
     /**
@@ -1597,7 +1588,14 @@ class RecentTasks {
         // Ignore certain windowing modes
         switch (task.getWindowingMode()) {
             case WINDOWING_MODE_PINNED:
-                return false;
+                if (enablePipOnAnyAppSwitch()
+                        && task.getTaskInfo().lastParentTaskIdBeforePip == INVALID_TASK_ID) {
+                    // Include the task in Recent if the flag is on, and it enters PiP from a
+                    // single Activity Task.
+                    break;
+                } else {
+                    return false;
+                }
             case WINDOWING_MODE_MULTI_WINDOW:
                 // Ignore tasks that are always on top
                 if (task.isAlwaysOnTopWhenVisible()) {

@@ -109,7 +109,7 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
     protected final NotificationManager mNotificationManager;
     protected final UserContextProvider mUserContextTracker;
     protected int mNotificationId = NOTIF_BASE_ID;
-    private RecordingServiceStrings mStrings;
+    private RecordingServiceStringsLegacy mStrings;
 
     private final ScreenRecordingPreferenceRepository mRecordingPreferenceRepository =
             new ScreenRecordingPreferenceRepository(this);
@@ -236,6 +236,7 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
                         mAudioSource,
                         captureTarget,
                         displayId,
+                        null,
                         this
                 );
                 setLowQuality(mLowQuality);
@@ -607,15 +608,15 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
         return CHANNEL_ID;
     }
 
-    private RecordingServiceStrings strings() {
+    private RecordingServiceStringsLegacy strings() {
         if (mStrings == null) {
             mStrings = provideRecordingServiceStrings();
         }
         return mStrings;
     }
 
-    protected RecordingServiceStrings provideRecordingServiceStrings() {
-        return new RecordingServiceStrings(getResources());
+    protected RecordingServiceStringsLegacy provideRecordingServiceStrings() {
+        return new RecordingServiceStringsLegacy(getResources());
     }
 
     /**

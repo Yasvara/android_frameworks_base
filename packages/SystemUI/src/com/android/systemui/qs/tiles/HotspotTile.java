@@ -16,21 +16,18 @@
 
 package com.android.systemui.qs.tiles;
 
-import android.content.Context;
 import static com.android.systemui.util.PluralMessageFormaterKt.icuMessageFormat;
 
 import android.content.Intent;
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-import android.net.wifi.ScanResult;
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-import android.net.wifi.WifiManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.UserManager;
 import android.provider.Settings;
 import android.service.quicksettings.Tile;
+import android.text.TextUtils;
 import android.util.Log;
 import android.widget.Switch;
+import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 
@@ -46,6 +43,7 @@ import com.android.systemui.plugins.qs.QSTile.BooleanState;
 import com.android.systemui.plugins.statusbar.StatusBarStateController;
 import com.android.systemui.qs.QSHost;
 import com.android.systemui.qs.QsEventLogger;
+import com.android.systemui.qs.flags.QsTilesAccessibilityImprovements;
 import com.android.systemui.qs.logging.QSLogger;
 import com.android.systemui.qs.tileimpl.QSTileImpl;
 import com.android.systemui.res.R;
@@ -57,10 +55,6 @@ import javax.inject.Inject;
 /** Quick settings tile: Hotspot **/
 public class HotspotTile extends QSTileImpl<BooleanState> {
 
-    private final Icon mWifi4EnabledStatic = ResourceIcon.get(R.drawable.ic_wifi_4_hotspot);
-    private final Icon mWifi5EnabledStatic = ResourceIcon.get(R.drawable.ic_wifi_5_hotspot);
-    private final Icon mWifi6EnabledStatic = ResourceIcon.get(R.drawable.ic_wifi_6_hotspot);
-
     public static final String TILE_SPEC = "hotspot";
     private final HotspotController mHotspotController;
     private final DataSaverController mDataSaverController;
@@ -68,7 +62,6 @@ public class HotspotTile extends QSTileImpl<BooleanState> {
 
     private final HotspotAndDataSaverCallbacks mCallbacks = new HotspotAndDataSaverCallbacks();
     private boolean mListening;
-    private WifiManager mWifiManager;
 
     @Inject
     public HotspotTile(
@@ -92,7 +85,6 @@ public class HotspotTile extends QSTileImpl<BooleanState> {
         mUserManager = userManager;
         mHotspotController.observe(this, mCallbacks);
         mDataSaverController.observe(this, mCallbacks);
-        mWifiManager = (WifiManager) mContext.getSystemService(Context.WIFI_SERVICE);
     }
 
     @Override
@@ -133,11 +125,12 @@ public class HotspotTile extends QSTileImpl<BooleanState> {
         }
         if (!isEnabled && !mUserManager.isUserUnlockingOrUnlocked(getCurrentTileUser())) {
             mActivityStarter.postQSRunnableDismissingKeyguard(() -> {
-                if (mDataSaverController.isDataSaverEnabled()) {
-                    return;
-                }
-                refreshState(ARG_SHOW_TRANSIENT_ENABLING);
-                mHotspotController.setHotspotEnabled(true);
+                // Show a Toast message instructing the user to tap the tile again
+                Toast.makeText(
+                        mContext,
+                        R.string.quick_settings_hotspot_unlock_to_enable,
+                        Toast.LENGTH_LONG
+                ).show();
             });
             return;
         }
@@ -197,7 +190,14 @@ public class HotspotTile extends QSTileImpl<BooleanState> {
 
         state.secondaryLabel = getSecondaryLabel(isTileActive, isTransient, isDataSaverEnabled,
                 numConnectedDevices, isWifiTetheringAllowed);
-        state.stateDescription = state.secondaryLabel;
+
+        if (QsTilesAccessibilityImprovements.isEnabled()) {
+            if (!TextUtils.isEmpty(state.secondaryLabel)) {
+                state.contentDescription = state.contentDescription + ", " + state.secondaryLabel;
+            }
+        } else {
+            state.stateDescription = state.secondaryLabel;
+        }
     }
 
     @Nullable

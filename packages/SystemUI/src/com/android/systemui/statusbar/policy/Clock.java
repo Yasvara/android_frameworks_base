@@ -87,9 +87,8 @@ public class Clock extends TextView implements
     private boolean mAttached;
     private boolean mScreenReceiverRegistered;
     private Calendar mCalendar;
-    private String mContentDescriptionFormatString;
+    private String mClockFormatString;
     private SimpleDateFormat mClockFormat;
-    private SimpleDateFormat mContentDescriptionFormat;
     private Locale mLocale;
     private DateTimePatternGenerator mDateTimePatternGenerator;
 
@@ -106,6 +105,11 @@ public class Clock extends TextView implements
     private final InterestingConfigChanges mInterestingConfigChanges;
 
     private boolean mShouldApplyPadding = true;
+
+    /**
+     * Optional override value for start padding to apply to the clock view. Use -1 as a null value.
+     */
+    private int mOverrideStartPaddingPx = -1;
 
     /**
      * Color to be set on this {@link TextView}, when wallpaperTextColor is <b>not</b> utilized.
@@ -217,7 +221,7 @@ public class Clock extends TextView implements
 
         // The time zone may have changed while the receiver wasn't registered, so update the Time
         mCalendar = Calendar.getInstance(TimeZone.getDefault());
-        mContentDescriptionFormatString = "";
+        mClockFormatString = "";
         mDateTimePatternGenerator = null;
 
         // Make sure we update to the current time
@@ -262,9 +266,6 @@ public class Clock extends TextView implements
                     if (mClockFormat != null) {
                         mClockFormat.setTimeZone(mCalendar.getTimeZone());
                     }
-                    if (mContentDescriptionFormat != null) {
-                        mContentDescriptionFormat.setTimeZone(mCalendar.getTimeZone());
-                    }
                 });
             } else if (action.equals(Intent.ACTION_CONFIGURATION_CHANGED)) {
                 final Locale newLocale = getResources().getConfiguration().locale;
@@ -272,7 +273,7 @@ public class Clock extends TextView implements
                     if (!newLocale.equals(mLocale)) {
                         mLocale = newLocale;
                         // Force refresh of dependent variables.
-                        mContentDescriptionFormatString = "";
+                        mClockFormatString = "";
                         mDateTimePatternGenerator = null;
                     }
                 });
@@ -291,7 +292,6 @@ public class Clock extends TextView implements
         if (forceTextUpdate || !TextUtils.equals(smallTime, getText())) {
             setText(smallTime);
         }
-        setContentDescription(mContentDescriptionFormat.format(mCalendar.getTime()));
     }
 
     final void updateClock() {
@@ -369,15 +369,30 @@ public class Clock extends TextView implements
         mShouldApplyPadding = shouldApply;
     }
 
+    /**
+     * Optionally override the start padding on clock with a custom value. Set to null to go back to
+     * default padding. Use -1 as a null value.
+     */
+    public void setOverrideStartPaddingPx(int overrideStartPaddingPx) {
+        mOverrideStartPaddingPx = overrideStartPaddingPx;
+        reloadDimens();
+    }
+
     private void reloadDimens() {
         FontSizeUtils.updateFontSize(this, R.dimen.status_bar_clock_size);
 
         if (mShouldApplyPadding) {
+            int startPadding;
+            if (mOverrideStartPaddingPx > 0) {
+                startPadding = mOverrideStartPaddingPx;
+            } else {
+                startPadding = mContext.getResources().getDimensionPixelSize(
+                        R.dimen.status_bar_clock_starting_padding);
+            }
             // Note: The padding for the clock in the shade is controlled by ShadeHeaderController
             // so this just affects the status bar clock.
             setPaddingRelative(
-                    mContext.getResources().getDimensionPixelSize(
-                            R.dimen.status_bar_clock_starting_padding),
+                    startPadding,
                     0,
                     mContext.getResources().getDimensionPixelSize(
                             R.dimen.status_bar_clock_end_padding),
@@ -446,9 +461,8 @@ public class Clock extends TextView implements
                 ? is24 ? "Hms" : "hms"
                 : is24 ? "Hm" : "hm";
         String format = mDateTimePatternGenerator.getBestPattern(formatSkeleton);
-        if (!format.equals(mContentDescriptionFormatString)) {
-            mContentDescriptionFormatString = format;
-            mContentDescriptionFormat = new SimpleDateFormat(format);
+        if (!format.equals(mClockFormatString)) {
+            mClockFormatString = format;
             /*
              * Search for an unquoted "a" in the format string, so we can
              * add marker characters around it to let us find it again after
@@ -528,7 +542,6 @@ public class Clock extends TextView implements
             mCalendar.set(Calendar.MINUTE, mm);
         }
         setText(getSmallTime());
-        setContentDescription(mContentDescriptionFormat.format(mCalendar.getTime()));
     }
 
     @Override

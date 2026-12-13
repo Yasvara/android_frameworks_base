@@ -14,12 +14,6 @@
  * limitations under the License.
  */
 
-/**
- * Changes from Qualcomm Innovation Center are provided under the following license:
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
- */
-
 package com.android.keyguard;
 
 import static com.android.keyguard.logging.CarrierTextManagerLogger.REASON_ACTIVE_DATA_SUB_CHANGED;
@@ -52,9 +46,7 @@ import com.android.systemui.keyguard.WakefulnessLifecycle;
 import com.android.systemui.res.R;
 import com.android.systemui.statusbar.pipeline.satellite.ui.viewmodel.DeviceBasedSatelliteViewModel;
 import com.android.systemui.statusbar.pipeline.wifi.data.repository.WifiRepository;
-import com.android.systemui.statusbar.policy.FiveGServiceClient;
 import com.android.systemui.telephony.TelephonyListenerManager;
-import com.android.systemui.util.CarrierNameCustomization;
 import com.android.systemui.util.kotlin.JavaAdapter;
 
 import kotlinx.coroutines.Job;
@@ -121,8 +113,7 @@ public class CarrierTextManager {
                     if (callback != null) callback.startedGoingToSleep();
                 }
             };
-    private FiveGServiceClient mFiveGServiceClient;
-    private CarrierNameCustomization mCarrierNameCustomization;
+
     @VisibleForTesting
     protected final KeyguardUpdateMonitorCallback mCallback = new KeyguardUpdateMonitorCallback() {
         @Override
@@ -208,8 +199,8 @@ public class CarrierTextManager {
             @Main Executor mainExecutor,
             @Background Executor bgExecutor,
             KeyguardUpdateMonitor keyguardUpdateMonitor,
-            CarrierTextManagerLogger logger,
-            CarrierNameCustomization carrierNameCustomization) {
+            CarrierTextManagerLogger logger) {
+
         mContext = context;
         boolean hasTelephony = mContext.getPackageManager()
                 .hasSystemFeature(PackageManager.FEATURE_TELEPHONY);
@@ -240,7 +231,6 @@ public class CarrierTextManager {
                 });
             }
         });
-        mCarrierNameCustomization = carrierNameCustomization;
     }
 
     private TelephonyManager getTelephonyManager() {
@@ -307,7 +297,6 @@ public class CarrierTextManager {
                 // Keyguard update monitor expects callbacks from main thread
                 mMainExecutor.execute(() -> {
                     mWakefulnessLifecycle.addObserver(mWakefulnessObserver);
-                    mCarrierNameCustomization.registerCallback(mCallback);
                 });
                 mTelephonyListenerManager.addActiveDataSubscriptionIdListener(mPhoneStateListener);
                 cancelSatelliteCollectionJob(/* reason= */ "Starting new job");
@@ -332,7 +321,6 @@ public class CarrierTextManager {
             mCarrierTextCallback = null;
             mMainExecutor.execute(() -> {
                 mWakefulnessLifecycle.removeObserver(mWakefulnessObserver);
-                mCarrierNameCustomization.removeCallback(mCallback);
             });
             mTelephonyListenerManager.removeActiveDataSubscriptionIdListener(mPhoneStateListener);
             cancelSatelliteCollectionJob(/* reason= */ "#handleSetListening has null callback");
@@ -360,19 +348,15 @@ public class CarrierTextManager {
         updateCarrierText();
     }
 
-    public void updateCarrierText() {
+    protected void updateCarrierText() {
         Trace.beginSection("CarrierTextManager#updateCarrierText");
         boolean allSimsMissing = true;
         boolean anySimReadyAndInService = false;
-        boolean missingSimsWithSubs = false;
-        boolean showCustomizeName = getContext().getResources().getBoolean(
-                com.android.settingslib.R.bool.config_show_customize_carrier_name);
         CharSequence displayText = null;
         List<SubscriptionInfo> subs = getSubscriptionInfo();
 
         final int numSubs = subs.size();
         final int[] subsIds = new int[numSubs];
-        if (DEBUG) Log.d(TAG, "updateCarrierText(): " + numSubs);
         // This array will contain in position i, the index of subscription in slot ID i.
         // -1 if no subscription in that slot
         final int[] subOrderBySlot = new int[mSimSlotsNumber];
@@ -390,15 +374,6 @@ public class CarrierTextManager {
             subOrderBySlot[slotId] = i;
             int simState = mKeyguardUpdateMonitor.getSimStateForSlotId(slotId);
             CharSequence carrierName = subs.get(i).getCarrierName();
-            if (showCustomizeName) {
-                if (mCarrierNameCustomization.isRoamingCustomizationEnabled()
-                        && mCarrierNameCustomization.isRoaming(subId)) {
-                    carrierName = mCarrierNameCustomization.getRoamingCarrierName(subId);
-                } else {
-                    carrierName = mCarrierNameCustomization.
-                            getCustomizeCarrierNameOld(carrierName, subs.get(i));
-                }
-            }
             CharSequence carrierTextForSimState = getCarrierTextForSimState(simState, carrierName);
             mLogger.logUpdateLoopStart(subId, simState, String.valueOf(carrierName));
             if (carrierTextForSimState != null) {
@@ -632,7 +607,6 @@ public class CarrierTextManager {
                 return CarrierTextManager.StatusMode.SimLocked;
             case TelephonyManager.SIM_STATE_PUK_REQUIRED:
                 return CarrierTextManager.StatusMode.SimPukLocked;
-            case TelephonyManager.SIM_STATE_LOADED:
             case TelephonyManager.SIM_STATE_READY:
                 return CarrierTextManager.StatusMode.Normal;
             case TelephonyManager.SIM_STATE_PERM_DISABLED:
@@ -713,7 +687,6 @@ public class CarrierTextManager {
         private boolean mShowAirplaneMode;
         private boolean mShowMissingSim;
         private String mDebugLocation;
-        private CarrierNameCustomization mCarrierNameCustomization;
 
         @Inject
         public Builder(
@@ -728,8 +701,7 @@ public class CarrierTextManager {
                 @Main Executor mainExecutor,
                 @Background Executor bgExecutor,
                 KeyguardUpdateMonitor keyguardUpdateMonitor,
-                CarrierTextManagerLogger logger,
-                CarrierNameCustomization carrierNameCustomization) {
+                CarrierTextManagerLogger logger) {
             mContext = context;
             mSeparator = resources.getString(
                     com.android.internal.R.string.kg_text_message_separator);
@@ -743,7 +715,6 @@ public class CarrierTextManager {
             mBgExecutor = bgExecutor;
             mKeyguardUpdateMonitor = keyguardUpdateMonitor;
             mLogger = logger;
-            mCarrierNameCustomization = carrierNameCustomization;
         }
 
         /** */
@@ -784,8 +755,7 @@ public class CarrierTextManager {
                     mMainExecutor,
                     mBgExecutor,
                     mKeyguardUpdateMonitor,
-                    mLogger,
-                    mCarrierNameCustomization);
+                    mLogger);
         }
     }
 
@@ -860,9 +830,5 @@ public class CarrierTextManager {
          * Notifies the View that the device finished waking up
          */
         default void finishedWakingUp() {};
-    }
-
-    public void loadCarrierMap() {
-        mCarrierNameCustomization.loadCarrierMap(getContext());
     }
 }

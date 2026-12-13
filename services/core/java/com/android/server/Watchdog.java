@@ -21,6 +21,7 @@ import static com.android.server.Watchdog.HandlerCheckerAndTimeout.withDefaultTi
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.app.AnrTypes;
 import android.app.IActivityController;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -53,14 +54,12 @@ import android.util.SparseBooleanArray;
 
 import com.android.internal.os.BackgroundThread;
 import com.android.internal.os.ProcessCpuTracker;
+import com.android.internal.os.TimeoutRecord;
+import com.android.internal.os.TimeoutRecordTracker;
 import com.android.internal.os.ZygoteConnectionConstants;
 import com.android.internal.util.FrameworkStatsLog;
 import com.android.server.am.ActivityManagerService;
 import com.android.server.am.StackTracesDumpHelper;
-import com.android.server.am.TraceErrorLogger;
-// QTI_BEGIN: 2021-06-28: Core: Add smart trace module
-import com.android.server.am.trace.SmartTraceUtils;
-// QTI_END: 2021-06-28: Core: Add smart trace module
 import com.android.server.criticalevents.CriticalEventLog;
 import com.android.server.wm.SurfaceAnimationThread;
 
@@ -69,9 +68,7 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileReader;
 import java.io.FileWriter;
-import java.io.FileReader;
 import java.io.IOException;
-import java.io.BufferedReader;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.time.Clock;
@@ -85,8 +82,6 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.Date;
-import java.text.SimpleDateFormat;
 
 /**
  * This class calls its monitor every minute. Killing this process if they don't return
@@ -137,7 +132,6 @@ public class Watchdog implements Dumpable {
         "/system/bin/idmap2d",
         "/system/bin/mediadrmserver",
         "/system/bin/mediaserver",
-        "/system/bin/mediaserver64",
         "/system/bin/netd",
         "/system/bin/sdcard",
         "/system/bin/servicemanager",
@@ -190,6 +184,7 @@ public class Watchdog implements Dumpable {
             "android.hardware.biometrics.fingerprint.IFingerprint/",
             "android.hardware.bluetooth.IBluetoothHci/",
             "android.hardware.camera.provider.ICameraProvider/",
+            "android.hardware.contexthub.IContextHub/",
             "android.hardware.drm.IDrmFactory/",
             "android.hardware.gnss.IGnss/",
             "android.hardware.graphics.allocator.IAllocator/",
@@ -225,9 +220,12 @@ public class Watchdog implements Dumpable {
     // We start with DEFAULT_TIMEOUT. This will then be update with the timeout values from Settings
     // once the settings provider is initialized.
     private volatile long mWatchdogTimeoutMillis = DEFAULT_TIMEOUT;
-    SimpleDateFormat mTraceDateFormat = new SimpleDateFormat("dd_MM_HH_mm_ss.SSS");
     private final List<Integer> mInterestingJavaPids = new ArrayList<>();
-    private final TraceErrorLogger mTraceErrorLogger;
+    private final TimeoutRecordTracker mTimeoutRecordTracker;
+
+    // Last ANR id triggered if any, this is used to track to link pre-watchdog and post-watchdog
+    // and keep the same ANR for both.
+    private int mAnrId;
 
     /** Holds a checker and its timeout. */
     static final class HandlerCheckerAndTimeout {
@@ -552,7 +550,7 @@ public class Watchdog implements Dumpable {
         assert DB || Build.IS_USERDEBUG ||
                 DEFAULT_TIMEOUT > ZygoteConnectionConstants.WRAPPED_PID_TIMEOUT_MILLIS;
 
-        mTraceErrorLogger = new TraceErrorLogger();
+        mTimeoutRecordTracker = new TimeoutRecordTracker();
     }
 
     /**
@@ -847,7 +845,7 @@ public class Watchdog implements Dumpable {
         }
     }
 
-    public static ArrayList<Integer> getInterestingNativePids() {
+    static ArrayList<Integer> getInterestingNativePids() {
         HashSet<Integer> pids = new HashSet<>();
         addInterestingAidlPids(pids);
         addInterestingHidlPids(pids);
@@ -918,6 +916,7 @@ public class Watchdog implements Dumpable {
                 if (waitState == COMPLETED) {
                     // The monitors have returned; reset
                     preWatchdogTriggered = false;
+                    mAnrId = TimeoutRecord.NO_ORIGINATION_ID;
                     continue;
                 } else if (waitState == WAITING) {
                     // still waiting but within their configured intervals; back off and recheck
@@ -932,6 +931,7 @@ public class Watchdog implements Dumpable {
                         subject = describeCheckersLocked(blockedCheckers);
                         pids = new ArrayList<>(mInterestingJavaPids);
                         doWaitedPreDump = true;
+                        mAnrId = TimeoutRecord.NO_ORIGINATION_ID;
                     } else {
                         continue;
                     }
@@ -949,15 +949,6 @@ public class Watchdog implements Dumpable {
             // First collect stack traces from all threads of the system process.
             //
             // Then, if we reached the full timeout, kill this process so that the system will
-            // restart. If we reached half of the timeout, just log some information and continue.
-// QTI_BEGIN: 2021-06-28: Core: Add smart trace module
-            long dueTime = 0;
-            if(SmartTraceUtils.isPerfettoDumpEnabled()){
-// QTI_END: 2021-06-28: Core: Add smart trace module
-                SmartTraceUtils.traceStart();
-                //delay 30s to make sure perfetto trace dumped completely
-                dueTime = SystemClock.uptimeMillis() + 30000;
-            }
             // restart. If we reached pre-watchdog timeout, just log some information and continue.
 
             // Get critical event log before logging the watchdog so that it doesn't
@@ -1008,15 +999,6 @@ public class Watchdog implements Dumpable {
                 Slog.w(TAG, "*** WATCHDOG KILLING SYSTEM PROCESS: " + subject);
                 WatchdogDiagnostics.diagnoseCheckers(blockedCheckers);
                 Slog.w(TAG, "*** GOODBYE!");
-// QTI_BEGIN: 2021-06-28: Core: Add smart trace module
-                if(SmartTraceUtils.isPerfettoDumpEnabled() && dueTime > SystemClock.uptimeMillis()){
-                    long timeDelta = dueTime - SystemClock.uptimeMillis();
-                    // wait until perfetto log to be dumped completely
-                    Slog.i(TAG,"Sleep "+ timeDelta
-                            +" ms to make sure perfetto log to be dumped completely");
-                    SystemClock.sleep(timeDelta);
-                }
-// QTI_END: 2021-06-28: Core: Add smart trace module
                 if (!Build.IS_USER && isCrashLoopFound()
                         && !WatchdogProperties.should_ignore_fatal_count().orElse(false)) {
                     breakCrashLoop();
@@ -1030,13 +1012,17 @@ public class Watchdog implements Dumpable {
     }
 
     private UUID logWatchdog(boolean preWatchdog, String subject) {
-        ArrayList<Integer> nativePids = getInterestingNativePids();
-        final UUID errorId = mTraceErrorLogger.generateErrorId();
-        if (mTraceErrorLogger.isAddErrorIdEnabled()) {
-            mTraceErrorLogger.addProcessInfoAndErrorIdToTrace("system_server", Process.myPid(),
-                    errorId);
-            mTraceErrorLogger.addSubjectToTrace(subject, errorId);
+        int pid = Process.myPid();
+        final int oldAnrId = mAnrId;
+        TimeoutRecord record = mTimeoutRecordTracker.getOrCreateTimeoutRecord(oldAnrId,
+                AnrTypes.ANR_TYPE_OTHER, SystemClock.uptimeMillis());
+        record.setReason(subject);
+        record.setAnrProcess("system_server", pid);
+        if (oldAnrId == TimeoutRecord.NO_ORIGINATION_ID) {
+            mAnrId = record.getOriginationId();
         }
+        final UUID errorId = record.getErrorId();
+        record.traceAnr();
 
         if (preWatchdog) {
             CriticalEventLog.getInstance().logHalfWatchdog(subject);
@@ -1062,77 +1048,18 @@ public class Watchdog implements Dumpable {
         report.append(ResourcePressureUtil.currentPsiState());
         ProcessCpuTracker processCpuTracker = new ProcessCpuTracker(false);
         StringWriter tracesFileException = new StringWriter();
-        final File finalStack = StackTracesDumpHelper.dumpStackTraces(
+        final File stack = StackTracesDumpHelper.dumpStackTraces(
                 pids, processCpuTracker, new SparseBooleanArray(),
                 CompletableFuture.completedFuture(getInterestingNativePids()),
                 tracesFileException, subject, criticalEvents, headersMap,
                 Runnable::run, /* latencyTracker= */null);
-        if (finalStack != null){
-            SmartTraceUtils.dumpStackTraces(Process.myPid(), pids, getInterestingNativePids(), finalStack);
-        }
-        //Collect Binder State logs to get status of all the transactions
-        if (Build.IS_DEBUGGABLE) {
-            binderStateRead();
-        }
-
         // Give some extra time to make sure the stack traces get written.
         // The system's been hanging for a whlie, another second or two won't hurt much.
         SystemClock.sleep(5000);
         processCpuTracker.update();
         report.append(processCpuTracker.printCurrentState(anrTime, 10));
         report.append(tracesFileException.getBuffer());
-        File watchdogTraces;
-        String newTracesPath = "traces_SystemServer_WDT"
-                + mTraceDateFormat.format(new Date()) + "_pid"
-                + String.valueOf(Process.myPid());
-        File tracesDir = new File(StackTracesDumpHelper.ANR_TRACE_DIR);
-        watchdogTraces = new File(tracesDir, newTracesPath);
-        File initialStack = null;
-        initialStack = StackTracesDumpHelper.dumpStackTraces(pids, null, null,
-                    CompletableFuture.completedFuture(getInterestingNativePids()), null, subject,
-                    criticalEvents, /* extraHeaders */null, Runnable::run,/* latencyTracker= */null);
-        try {
-            if (watchdogTraces.createNewFile()) {
-                FileUtils.setPermissions(watchdogTraces.getAbsolutePath(),
-                        0600, -1, -1); // -rw------- permissions
 
-                // Append both traces from the first and second half
-                // to a new file, making it easier to debug Watchdog timeouts
-                // dumpStackTraces() can return a null instance, so check the same
-                if (initialStack != null) {
-                    // check the last-modified time of this file.
-                    // we are interested in this only it was written to in the
-                    // last 5 minutes or so
-                    final long age = System.currentTimeMillis()
-                            - initialStack.lastModified();
-                    final long FIVE_MINUTES_IN_MILLIS = 1000 * 60 * 5;
-                    if (age < FIVE_MINUTES_IN_MILLIS) {
-                        Slog.e(TAG, "First set of traces taken from "
-                                + initialStack.getAbsolutePath());
-                        appendFile(watchdogTraces, initialStack);
-                    } else {
-                        Slog.e(TAG, "First set of traces were collected more than "
-                                + "5 minutes ago, ignoring ...");
-                    }
-                } else {
-                    Slog.e(TAG, "First set of traces are empty!");
-                }
-
-                if (finalStack != null) {
-                    Slog.e(TAG, "Second set of traces taken from "
-                            + finalStack.getAbsolutePath());
-                    appendFile(watchdogTraces, finalStack);
-                } else {
-                    Slog.e(TAG, "Second set of traces are empty!");
-                }
-            } else {
-                    Slog.w(TAG, "Unable to create Watchdog dump file: createNewFile failed");
-            }
-        } catch (Exception e) {
-                // catch any exception that happens here;
-                // why kill the system when it is going to die anyways?
-                Slog.e(TAG, "Exception creating Watchdog dump file:", e);
-        }
         if (!preWatchdog) {
             // Trigger the kernel to dump all blocked threads, and backtraces on all CPUs to the
             // kernel log
@@ -1151,7 +1078,7 @@ public class Watchdog implements Dumpable {
                     if (mActivity != null) {
                         mActivity.addErrorToDropBox(
                                 dropboxTag, null, "system_server", null, null, null,
-                                null, report.toString(), finalStack, null, null, null,
+                                null, report.toString(), stack, null, null, null,
                                 errorId, null);
                     }
                 }
@@ -1160,23 +1087,6 @@ public class Watchdog implements Dumpable {
         try {
             dropboxThread.join(2000);  // wait up to 2 seconds for it to return.
         } catch (InterruptedException ignored) { }
-        // At times, when user space watchdog traces don't give an indication on
-        // which component held a lock, because of which other threads are blocked,
-        // (thereby causing Watchdog), trigger kernel panic
-        boolean crashOnWatchdog = SystemProperties
-                                    .getBoolean("persist.sys.crashOnWatchdog", false);
-        if (crashOnWatchdog) {
-            // Trigger the kernel to dump all blocked threads, and backtraces
-            // on all CPUs to the kernel log
-            Slog.e(TAG, "Triggering SysRq for system_server watchdog,s");
-            doSysRq('w');
-            doSysRq('l');
-
-            // wait until the above blocked threads be dumped into kernel log
-            SystemClock.sleep(3000);
-
-            doSysRq('c');
-        }
     }
 
     private void doSysRq(char c) {
@@ -1296,60 +1206,6 @@ public class Watchdog implements Dumpable {
     public void dump(@NonNull PrintWriter pw, @Nullable String[] args) {
         pw.print("WatchdogTimeoutMillis=");
         pw.println(mWatchdogTimeoutMillis);
-    }
-
-    private void appendFile (File writeTo, File copyFrom) {
-        try {
-            BufferedReader in = new BufferedReader(new FileReader(copyFrom));
-            FileWriter out = new FileWriter(writeTo, true);
-            String line = null;
-
-            // Write line-by-line from "copyFrom" to "writeTo"
-            while ((line = in.readLine()) != null) {
-                out.write(line);
-                out.write('\n');
-            }
-            in.close();
-            out.close();
-        } catch (IOException e) {
-            Slog.e(TAG, "Exception while writing watchdog traces to new file!");
-            e.printStackTrace();
-        }
-    }
-
-    private void binderStateRead() {
-        try {
-            boolean binderfsNodePresent = false;
-            BufferedReader in = null;
-            Slog.i(TAG,"Collecting Binder Transaction Status Information");
-            try {
-                in = new BufferedReader(new FileReader("/dev/binderfs/binder_logs/state"));
-                Slog.i(TAG, "Collecting Binder state file from binderfs");
-                binderfsNodePresent = true;
-            } catch(IOException e) {
-                Slog.i(TAG, "Binderfs node not found, Trying to collect it from debugfs", e);
-            }
-            try {
-                if (binderfsNodePresent == false) {
-                    in = new BufferedReader(new FileReader("/sys/kernel/debug/binder/state"));
-                    Slog.i(TAG, "Collecting Binder state file from debugfs");
-                }
-            } catch(IOException e) {
-                Slog.i(TAG, "Debugfs node not found", e);
-            }
-            FileWriter out = new FileWriter("/data/anr/BinderTraces_pid" +
-                    String.valueOf(Process.myPid()) + ".txt");
-            String line = null;
-
-            // Write line-by-line
-            while ((line = in.readLine()) != null) {
-                out.write(line);
-                out.write('\n');
-            }
-            in.close();
-            out.close();
-        } catch (IOException e) {
-            Slog.w(TAG, "Failed to collect state file", e);
-        }
+        mTimeoutRecordTracker.dump(pw);
     }
 }

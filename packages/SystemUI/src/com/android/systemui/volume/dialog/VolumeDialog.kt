@@ -31,6 +31,7 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.activity.ComponentDialog
+import androidx.annotation.StyleRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -58,6 +59,16 @@ import kotlinx.coroutines.flow.collectLatest
 import android.provider.Settings
 import com.android.internal.yasvara.YasvaraSettings
 
+sealed interface VolumeDialogAnimation {
+
+    data object Spring : VolumeDialogAnimation
+
+    data class Window(@param:StyleRes @field:StyleRes val windowAnimationStyle: Int) :
+        VolumeDialogAnimation
+
+    data object Disabled : VolumeDialogAnimation
+}
+
 class VolumeDialog
 @AssistedInject
 constructor(
@@ -67,12 +78,8 @@ constructor(
     private val volumeDialogController: VolumeDialogController,
     private val yasVolumeRenderers: Map<String, @JvmSuppressWildcards Provider<YasVolumeRenderer>>,
     @Assisted private val isVolumeDialogVertical: Boolean,
+    @Assisted private val animation: VolumeDialogAnimation,
 ) : ComponentDialog(context, R.style.Theme_SystemUI_Dialog_Volume) {
-
-    @AssistedFactory
-    interface Factory {
-        fun create(isVolumeDialogVertical: Boolean): VolumeDialog
-    }
 
     private val customRendererProvider: Provider<YasVolumeRenderer>? =
         yasVolumeRenderers[YasKacaState.volumeDialogConfig.style]
@@ -157,7 +164,6 @@ constructor(
             win.setGravity(Gravity.TOP or side)
         }
     }
-
     init {
         with(window!!) {
             addFlags(
@@ -168,7 +174,9 @@ constructor(
             )
             addPrivateFlags(WindowManager.LayoutParams.PRIVATE_FLAG_TRUSTED_OVERLAY)
             setType(WindowManager.LayoutParams.TYPE_VOLUME_OVERLAY)
-            setWindowAnimations(-1)
+            setWindowAnimations(
+                (animation as? VolumeDialogAnimation.Window)?.windowAnimationStyle ?: -1
+            )
 
             attributes =
                 attributes.apply {
@@ -246,7 +254,11 @@ constructor(
             coroutineScopeTraced("[Volume]dialog") {
                 val component = componentFactory.create(this)
                 with(component.volumeDialogViewBinder()) {
-                    bind(this@VolumeDialog, isVolumeDialogVertical)
+                    bind(
+                        dialog = this@VolumeDialog,
+                        isVolumeDialogVertical = isVolumeDialogVertical,
+                        shouldAnimateVisibility = animation is VolumeDialogAnimation.Spring,
+                    )
                 }
 
                 awaitCancellation()
@@ -297,5 +309,10 @@ constructor(
             }
         }
         return false
+    }
+
+    @AssistedFactory
+    interface Factory {
+        fun create(isVolumeDialogVertical: Boolean, animation: VolumeDialogAnimation): VolumeDialog
     }
 }

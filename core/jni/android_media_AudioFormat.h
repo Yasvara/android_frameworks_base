@@ -65,18 +65,6 @@
 #define ENCODING_IAMF_BASE_ENHANCED_PROFILE_FLAC 43
 #define ENCODING_IAMF_BASE_ENHANCED_PROFILE_PCM 44
 
-// QTI_BEGIN: 2018-02-19: Audio: add support for extended formats
-#define ENCODING_AMR_NB     100
-#define ENCODING_AMR_WB     101
-#define ENCODING_EVRC       102
-#define ENCODING_EVRC_B     103
-#define ENCODING_EVRC_WB    104
-#define ENCODING_EVRC_NW    105
-// QTI_END: 2018-02-19: Audio: add support for extended formats
-#define ENCODING_AAC_ADTS_LC 106
-#define ENCODING_AAC_ADTS_HE_V1 107
-#define ENCODING_AAC_ADTS_HE_V2 108
-
 #define ENCODING_INVALID    0
 #define ENCODING_DEFAULT    1
 
@@ -123,20 +111,6 @@ static inline audio_format_t audioFormatToNative(int audioFormat)
         return AUDIO_FORMAT_AC4;
     case ENCODING_AC4_L4:
         return AUDIO_FORMAT_AC4_L4;
-// QTI_BEGIN: 2018-02-19: Audio: add support for extended formats
-    case ENCODING_AMR_NB:
-        return AUDIO_FORMAT_AMR_NB;
-    case ENCODING_AMR_WB:
-        return AUDIO_FORMAT_AMR_WB;
-    case ENCODING_EVRC:
-        return AUDIO_FORMAT_EVRC;
-    case ENCODING_EVRC_B:
-        return AUDIO_FORMAT_EVRCB;
-    case ENCODING_EVRC_WB:
-        return AUDIO_FORMAT_EVRCWB;
-    case ENCODING_EVRC_NW:
-        return AUDIO_FORMAT_EVRCNW;
-// QTI_END: 2018-02-19: Audio: add support for extended formats
     case ENCODING_E_AC3_JOC:
         return AUDIO_FORMAT_E_AC3_JOC;
     case ENCODING_DEFAULT:
@@ -191,12 +165,6 @@ static inline audio_format_t audioFormatToNative(int audioFormat)
         return AUDIO_FORMAT_IAMF_BASE_ENHANCED_FLAC;
     case ENCODING_IAMF_BASE_ENHANCED_PROFILE_PCM:
         return AUDIO_FORMAT_IAMF_BASE_ENHANCED_PCM;
-    case ENCODING_AAC_ADTS_LC:
-        return AUDIO_FORMAT_AAC_ADTS_LC;
-    case ENCODING_AAC_ADTS_HE_V1:
-        return AUDIO_FORMAT_AAC_ADTS_HE_V1;
-    case ENCODING_AAC_ADTS_HE_V2:
-        return AUDIO_FORMAT_AAC_ADTS_HE_V2;
     default:
         return AUDIO_FORMAT_INVALID;
     }
@@ -251,20 +219,6 @@ static inline int audioFormatFromNative(audio_format_t nativeFormat)
         return ENCODING_AC4;
     case AUDIO_FORMAT_AC4_L4:
         return ENCODING_AC4_L4;
-// QTI_BEGIN: 2018-02-19: Audio: add support for extended formats
-    case AUDIO_FORMAT_AMR_NB:
-        return ENCODING_AMR_NB;
-    case AUDIO_FORMAT_AMR_WB:
-        return ENCODING_AMR_WB;
-    case AUDIO_FORMAT_EVRC:
-        return ENCODING_EVRC;
-    case AUDIO_FORMAT_EVRCB:
-        return ENCODING_EVRC_B;
-    case AUDIO_FORMAT_EVRCWB:
-        return ENCODING_EVRC_WB;
-    case AUDIO_FORMAT_EVRCNW:
-        return ENCODING_EVRC_NW;
-// QTI_END: 2018-02-19: Audio: add support for extended formats
     case AUDIO_FORMAT_E_AC3_JOC:
         return ENCODING_E_AC3_JOC;
     case AUDIO_FORMAT_MAT:
@@ -318,12 +272,6 @@ static inline int audioFormatFromNative(audio_format_t nativeFormat)
         return ENCODING_IAMF_BASE_ENHANCED_PROFILE_FLAC;
     case AUDIO_FORMAT_IAMF_BASE_ENHANCED_PCM:
         return ENCODING_IAMF_BASE_ENHANCED_PROFILE_PCM;
-    case AUDIO_FORMAT_AAC_ADTS_LC:
-        return ENCODING_AAC_ADTS_LC;
-    case AUDIO_FORMAT_AAC_ADTS_HE_V1:
-        return ENCODING_AAC_ADTS_HE_V1;
-    case AUDIO_FORMAT_AAC_ADTS_HE_V2:
-        return ENCODING_AAC_ADTS_HE_V2;
     default:
         return ENCODING_INVALID;
     }

@@ -35,8 +35,6 @@
 #include <com_android_base_core_jni_flags.h>
 #include <cutils/fs.h>
 #include <cutils/multiuser.h>
-#include <cutils/properties.h>
-#include <cutils/sched_policy.h>
 #include <cutils/sockets.h>
 #include <dirent.h>
 #include <dlfcn.h>
@@ -393,6 +391,7 @@ enum MountExternalKind {
 };
 
 // Must match values in com.android.internal.os.Zygote.
+// LINT.IfChange(RuntimeFlags)
 enum RuntimeFlags : uint32_t {
     DEBUG_ENABLE_JDWP = 1,
     PROFILE_SYSTEM_SERVER = 1 << 14,
@@ -413,6 +412,10 @@ enum RuntimeFlags : uint32_t {
     AUDIT_OUTGOING_TRANSACTIONS = 1 << 27,
     YASVARA_KAIT = 1 << 28,  // Yasvara Kait: see YasvaraKaitAttach
 };
+// LINT.ThenChange(
+//     /libs/native_activity_thread/src/utils.rs:RuntimeFlags,
+//     /core/java/com/android/internal/os/Zygote.java:RuntimeFlags
+// )
 
 enum UnsolicitedZygoteMessageTypes : uint32_t {
     UNSOLICITED_ZYGOTE_MESSAGE_TYPE_RESERVED = 0,
@@ -696,14 +699,7 @@ static void EnableDebugger() {
     if (getrlimit(RLIMIT_CORE, &rl) == -1) {
       ALOGE("getrlimit(RLIMIT_CORE) failed");
     } else {
-      char prop_value[PROPERTY_VALUE_MAX];
-      property_get("persist.debug.trace", prop_value, "0");
-      if (prop_value[0] == '1') {
-        ALOGI("setting RLIM to infinity");
-        rl.rlim_cur = RLIM_INFINITY;
-      } else {
-        rl.rlim_cur = 0;
-      }
+      rl.rlim_cur = 0;
       if (setrlimit(RLIMIT_CORE, &rl) == -1) {
         ALOGE("setrlimit(RLIMIT_CORE) failed");
       }
@@ -1860,6 +1856,9 @@ static void ReloadBuildJavaConstant(JNIEnv* env, jclass build_class, const char*
     env->SetStaticObjectField(build_class, fieldId, string_arr);
   } else if (strcmp(field_signature, "J") == 0) {
     env->SetStaticLongField(build_class, fieldId, jlong(strtoll(new_value.c_str(), nullptr, 0)));
+  } else if (strcmp(field_signature, "Z") == 0) {
+      env->SetStaticBooleanField(build_class, fieldId,
+                                 jboolean(strtol(new_value.c_str(), nullptr, 0) == 1));
   }
 }
 
@@ -1893,6 +1892,9 @@ static void ReloadBuildJavaConstants(JNIEnv* env) {
   ReloadBuildJavaConstant(env, build_cls, "TIME", "J", "ro.build.date.utc");
   ReloadBuildJavaConstant(env, build_version_cls, "PREVIEW_SDK_INT", "I",
                           "ro.build.version.preview_sdk");
+
+  // Reload the public boolean IS_DEBUGGABLE constant
+  ReloadBuildJavaConstant(env, build_cls, "IS_DEBUGGABLE", "Z", "ro.debuggable");
 
   // Re-derive the fingerprint
   jmethodID derive_fingerprint =
@@ -2429,7 +2431,8 @@ static void TabirProject(uid_t uid, bool is_system_server, bool is_child_zygote)
 }
 
 // Utility routine to specialize a zygote child process.
-static void SpecializeCommon(JNIEnv* env, uid_t uid, gid_t gid, jintArray gids, jint runtime_flags,
+static void SpecializeCommon(JNIEnv* env, uid_t uid, uid_t cgroup_uid, gid_t gid,
+                             jintArray gids, jint runtime_flags,
                              jobjectArray rlimits, jlong permitted_capabilities,
                              jlong effective_capabilities, jlong bounding_capabilities,
                              jint mount_external, jstring managed_se_info,
@@ -2616,12 +2619,17 @@ static void SpecializeCommon(JNIEnv* env, uid_t uid, gid_t gid, jintArray gids, 
     // If this zygote isn't root, it won't be able to create a process group,
     // since the directory is owned by root.
     if (getuid() == 0) {
-        const int rc = createProcessGroup(uid, getpid());
+        const int rc = createProcessGroup(cgroup_uid, getpid());
         if (rc != 0) {
             fail_fn(rc == -EROFS ? CREATE_ERROR("createProcessGroup failed, kernel missing "
                                                 "CONFIG_CGROUP_CPUACCT?")
-                                 : CREATE_ERROR("createProcessGroup(%d, %d) failed: %s", uid,
-                                                /* pid= */ 0, strerror(-rc)));
+                                 : CREATE_ERROR(
+                                         "createProcessGroup(uid=%d, cgroupUid=%d) failed: %s",
+                                         uid, cgroup_uid, strerror(-rc)));
+        }
+
+        if (multiuser_get_app_id(cgroup_uid) >= AID_APP_START) {
+            CgroupOpenAttributePathForUser(cgroup_uid);
         }
 
         if (is_system_server) {
@@ -3309,7 +3317,8 @@ static void com_android_internal_os_Zygote_nativePreApplicationInit(JNIEnv*, jcl
 
 NO_STACK_PROTECTOR
 static jint com_android_internal_os_Zygote_nativeForkAndSpecialize(
-        JNIEnv* env, jclass, jint uid, jint gid, jintArray gids, jint runtime_flags,
+        JNIEnv* env, jclass, jint uid, jint cgroup_uid, jint gid, jintArray gids,
+        jint runtime_flags,
         jobjectArray rlimits, jint mount_external, jstring se_info, jstring nice_name,
         jintArray managed_fds_to_close, jintArray managed_fds_to_ignore, jboolean is_child_zygote,
         jstring instruction_set, jstring app_data_dir, jboolean is_top_app, jboolean use_fifo_ui,
@@ -3356,7 +3365,8 @@ static jint com_android_internal_os_Zygote_nativeForkAndSpecialize(
                                    true, is_top_app == JNI_TRUE, use_fifo_ui == JNI_TRUE);
 
     if (pid == 0) {
-        SpecializeCommon(env, uid, gid, gids, runtime_flags, rlimits, capabilities, capabilities,
+        SpecializeCommon(env, uid, cgroup_uid, gid, gids, runtime_flags, rlimits,
+                         capabilities, capabilities,
                          bounding_capabilities, mount_external, se_info, nice_name, false,
                          is_child_zygote == JNI_TRUE, instruction_set, app_data_dir,
                          is_top_app == JNI_TRUE, pkg_data_info_list, allowlisted_data_info_list,
@@ -3394,7 +3404,7 @@ static jint com_android_internal_os_Zygote_nativeForkSystemServer(
   if (pid == 0) {
       // System server prcoess does not need data isolation so no need to
       // know pkg_data_info_list.
-      SpecializeCommon(env, uid, gid, gids, runtime_flags, rlimits, permitted_capabilities,
+      SpecializeCommon(env, uid, uid, gid, gids, runtime_flags, rlimits, permitted_capabilities,
                        effective_capabilities, 0, MOUNT_EXTERNAL_DEFAULT, nullptr, nullptr, true,
                        false, nullptr, nullptr, /* is_top_app= */ false,
                        /* pkg_data_info_list */ nullptr,
@@ -3541,7 +3551,8 @@ static void com_android_internal_os_Zygote_nativeInstallSeccompUidGidFilter(
  * @param is_top_app  If the process is for top (high priority) application
  */
 static void com_android_internal_os_Zygote_nativeSpecializeAppProcess(
-        JNIEnv* env, jclass, jint uid, jint gid, jintArray gids, jint runtime_flags,
+        JNIEnv* env, jclass, jint uid, jint cgroup_uid, jint gid, jintArray gids,
+        jint runtime_flags,
         jobjectArray rlimits, jint mount_external, jstring se_info, jstring nice_name,
         jboolean is_child_zygote, jstring instruction_set, jstring app_data_dir,
         jboolean is_top_app, jobjectArray pkg_data_info_list,
@@ -3552,7 +3563,8 @@ static void com_android_internal_os_Zygote_nativeSpecializeAppProcess(
             GetEffectiveCapabilityMask(env);
     jlong bounding_capabilities = zygote::CalculateBoundingCapabilities(env, uid, gid, gids);
 
-    SpecializeCommon(env, uid, gid, gids, runtime_flags, rlimits, capabilities, capabilities,
+    SpecializeCommon(env, uid, cgroup_uid, gid, gids, runtime_flags, rlimits,
+                     capabilities, capabilities,
                      bounding_capabilities, mount_external, se_info, nice_name, false,
                      is_child_zygote == JNI_TRUE, instruction_set, app_data_dir,
                      is_top_app == JNI_TRUE, pkg_data_info_list, allowlisted_data_info_list,
@@ -3868,7 +3880,7 @@ static void com_android_internal_os_Zygote_nativeAllowFilesOpenedByPreload(JNIEn
 
 static const JNINativeMethod gMethods[] = {
         {"nativeForkAndSpecialize",
-         "(II[II[[IILjava/lang/String;Ljava/lang/String;[I[IZLjava/lang/String;Ljava/lang/"
+         "(III[II[[IILjava/lang/String;Ljava/lang/String;[I[IZLjava/lang/String;Ljava/lang/"
          "String;ZZ[Ljava/lang/String;[Ljava/lang/String;ZZZ)I",
          (void*)com_android_internal_os_Zygote_nativeForkAndSpecialize},
         {"nativeForkSystemServer", "(II[II[[IJJ)I",
@@ -3884,7 +3896,7 @@ static const JNINativeMethod gMethods[] = {
         {"nativeAddUsapTableEntry", "(II)V",
          (void*)com_android_internal_os_Zygote_nativeAddUsapTableEntry},
         {"nativeSpecializeAppProcess",
-         "(II[II[[IILjava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/"
+         "(III[II[[IILjava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/"
          "String;Z[Ljava/lang/String;[Ljava/lang/String;ZZZ)V",
          (void*)com_android_internal_os_Zygote_nativeSpecializeAppProcess},
         {"nativeInitNativeState", "(Z)V",

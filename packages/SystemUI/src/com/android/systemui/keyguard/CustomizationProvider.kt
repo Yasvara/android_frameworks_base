@@ -35,9 +35,12 @@ import com.android.systemui.application.ContentProviderContextAvailableCallback
 import com.android.systemui.application.ContentProviderContextInitializer
 import com.android.systemui.biometrics.domain.interactor.FingerprintPropertyInteractor
 import com.android.systemui.dagger.qualifiers.Main
+import com.android.systemui.keyguard.domain.interactor.AppLaunchQuickAffordanceInteractor
 import com.android.systemui.keyguard.domain.interactor.KeyguardQuickAffordanceInteractor
 import com.android.systemui.keyguard.ui.preview.KeyguardRemotePreviewManager
+import com.android.systemui.settings.UserTracker
 import com.android.systemui.shade.domain.interactor.ShadeModeInteractor
+import com.android.systemui.shared.Flags
 import com.android.systemui.shared.customization.data.content.CustomizationProviderContract as Contract
 import dagger.Lazy
 import com.android.systemui.yasvara.theme.YasProviderCalls
@@ -52,6 +55,9 @@ class CustomizationProvider : ContentProvider(), ContentProviderContextInitializ
     @Inject lateinit var previewManager: Lazy<KeyguardRemotePreviewManager>
     // Yasvara: theme apply transition calls from Laras.
     @Inject lateinit var yasCalls: Lazy<YasProviderCalls>
+    @Inject
+    lateinit var appLaunchQuickAffordanceInteractor: Lazy<AppLaunchQuickAffordanceInteractor>
+    @Inject lateinit var userTracker: Lazy<UserTracker>
     @Inject @Main lateinit var mainDispatcher: CoroutineDispatcher
 
     private var contextAvailableCallback: ContentProviderContextAvailableCallback? = null
@@ -190,6 +196,9 @@ class CustomizationProvider : ContentProvider(), ContentProviderContextInitializ
         if (method.startsWith("yas_")) {
             return if (::yasCalls.isInitialized) yasCalls.get().call(method, extras) else null
         }
+        if (Flags.appLaunchQuickAffordances()) {
+            if (!::mainDispatcher.isInitialized) return null
+        }
         return if (
             requireContext()
                 .checkPermission(
@@ -198,6 +207,45 @@ class CustomizationProvider : ContentProvider(), ContentProviderContextInitializ
                     Binder.getCallingUid(),
                 ) == PackageManager.PERMISSION_GRANTED
         ) {
+            if (Flags.appLaunchQuickAffordances()) {
+                if (method == "apply_app_shortcuts") {
+                    appLaunchQuickAffordanceInteractor.get().applyChanges()
+                    return Bundle().apply { putBoolean("success", true) }
+                }
+                if (method == "reset_app_shortcuts") {
+                    appLaunchQuickAffordanceInteractor.get().resetChanges()
+                    return Bundle().apply { putBoolean("success", true) }
+                }
+                if (method == "has_staged_shortcut_changes") {
+                    val hasChanges = appLaunchQuickAffordanceInteractor.get().hasStagedChanges()
+                    return Bundle().apply { putBoolean("has_staged_changes", hasChanges) }
+                }
+                if (method == "get_icon_package_name") {
+                    val resId = arg?.toIntOrNull() ?: return null
+                    val packageName =
+                        appLaunchQuickAffordanceInteractor
+                            .get()
+                            .getPackageNameForIconResourceId(resId)
+                    return Bundle().apply { putString("package_name", packageName) }
+                }
+
+                if (method == "get_affordance_icon") {
+                    val packageName = extras?.getString("package_name") ?: return null
+                    val resId = extras.getInt("resource_id", 0)
+                    if (resId == 0) return null
+
+                    val bitmap =
+                        appLaunchQuickAffordanceInteractor
+                            .get()
+                            .getAffordanceIconBitmap(
+                                packageName,
+                                resId,
+                                userTracker.get().userHandle,
+                            )
+                    return bitmap?.let { Bundle().apply { putParcelable("icon_bitmap", it) } }
+                }
+            }
+
             previewManager.get().preview(extras)
         } else {
             null
@@ -291,14 +339,22 @@ class CustomizationProvider : ContentProvider(), ContentProviderContextInitializ
                     Contract.LockScreenQuickAffordances.AffordanceTable.Columns.ID,
                     Contract.LockScreenQuickAffordances.AffordanceTable.Columns.NAME,
                     Contract.LockScreenQuickAffordances.AffordanceTable.Columns.ICON,
+                    Contract.LockScreenQuickAffordances.AffordanceTable.Columns.ICON_PACKAGE_NAME,
                     Contract.LockScreenQuickAffordances.AffordanceTable.Columns.IS_ENABLED,
+                    Contract.LockScreenQuickAffordances.AffordanceTable.Columns.ENABLEMENT_TITLE,
                     Contract.LockScreenQuickAffordances.AffordanceTable.Columns
                         .ENABLEMENT_EXPLANATION,
                     Contract.LockScreenQuickAffordances.AffordanceTable.Columns
                         .ENABLEMENT_ACTION_TEXT,
                     Contract.LockScreenQuickAffordances.AffordanceTable.Columns
                         .ENABLEMENT_ACTION_INTENT,
+                    Contract.LockScreenQuickAffordances.AffordanceTable.Columns
+                        .ENABLEMENT_ACTION_CANCEL_INTENT,
                     Contract.LockScreenQuickAffordances.AffordanceTable.Columns.CONFIGURE_INTENT,
+                    Contract.LockScreenQuickAffordances.AffordanceTable.Columns.DELETE_TITLE,
+                    Contract.LockScreenQuickAffordances.AffordanceTable.Columns.DELETE_DESCRIPTION,
+                    Contract.LockScreenQuickAffordances.AffordanceTable.Columns
+                        .DELETE_CONFIRMATION_ACTION_INTENT,
                 )
             )
             .apply {
@@ -308,11 +364,19 @@ class CustomizationProvider : ContentProvider(), ContentProviderContextInitializ
                             representation.id,
                             representation.name,
                             representation.iconResourceId,
+                            representation.iconPackageName,
                             if (representation.isEnabled) 1 else 0,
-                            representation.explanation,
-                            representation.actionText,
-                            representation.actionIntent?.toUri(Intent.URI_INTENT_SCHEME),
+                            representation.enablementTitle,
+                            representation.enablementExplanation,
+                            representation.enablementActionText,
+                            representation.enablementActionIntent?.toUri(Intent.URI_INTENT_SCHEME),
+                            representation.enablementCancelIntent?.toUri(Intent.URI_INTENT_SCHEME),
                             representation.configureIntent?.toUri(Intent.URI_INTENT_SCHEME),
+                            representation.deleteTitle,
+                            representation.deleteDescription,
+                            representation.deleteConfirmationActionIntent
+                                ?.intent
+                                ?.toUri(Intent.URI_INTENT_SCHEME),
                         )
                     )
                 }
@@ -372,7 +436,7 @@ class CustomizationProvider : ContentProvider(), ContentProviderContextInitializ
                 addRow(
                     arrayOf<Any?>(
                         Contract.RuntimeValuesTable.KEY_IS_SHADE_LAYOUT_WIDE,
-                        if (shadeModeInteractor.get().isFullWidthShade.value) 0 else 1,
+                        if (shadeModeInteractor.get().isFullWidthShade) 0 else 1,
                     )
                 )
                 addRow(

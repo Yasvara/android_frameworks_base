@@ -19,6 +19,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <android/sync.h>
+#include <com_android_graphics_hwui_flags.h>
 #include <gui/TraceUtils.h>
 #include <include/android/vk/AndroidVulkanMemoryAllocator.h>
 #include <include/gpu/ganesh/GrBackendSemaphore.h>
@@ -41,6 +42,8 @@
 #include "utils/TimeUtils.h"
 #include "hwui_vk_sem_pool.h"
 #include "renderstate/RenderState.h"
+
+namespace hwui_flags = com::android::graphics::hwui::flags;
 
 namespace android {
 namespace uirenderer {
@@ -84,6 +87,11 @@ static bool shouldEnableExtension(const std::string_view& extension) {
 // cache a weakptr to the context to enable a second thread to share the same vulkan state
 static wp<VulkanManager> sWeakInstance = nullptr;
 static std::mutex sLock;
+static std::string sVkInitFailedReason = "";
+
+const std::string& VulkanManager::getInitFailedReason() {
+    return sVkInitFailedReason;
+}
 
 sp<VulkanManager> VulkanManager::getInstance() {
     std::lock_guard _lock{sLock};
@@ -109,6 +117,10 @@ void VulkanManager::destroySemaphoreTrampoline(void* userData, uint64_t handle) 
 }
 
 VulkanManager::~VulkanManager() {
+    if (mUploadDevice != VK_NULL_HANDLE && mUploadDevice != mDevice) {
+        mDestroyDevice(mUploadDevice, nullptr);
+        mUploadDevice = VK_NULL_HANDLE;
+    }
     if (mDevice != VK_NULL_HANDLE) {
         if (mGraphicsQueue != VK_NULL_HANDLE && mQueueWaitIdle) {
             mQueueWaitIdle(mGraphicsQueue);
@@ -156,7 +168,7 @@ VulkanManager::~VulkanManager() {
     mGlobalPriorityQueryFeatures = {};
 }
 
-void VulkanManager::setupDevice() {
+bool VulkanManager::setupDevice() {
     VkResult err;
 
     constexpr VkApplicationInfo app_info = {
@@ -174,11 +186,17 @@ void VulkanManager::setupDevice() {
 
         uint32_t extensionCount = 0;
         err = mEnumerateInstanceExtensionProperties(nullptr, &extensionCount, nullptr);
-        LOG_ALWAYS_FATAL_IF(VK_SUCCESS != err);
+        if (VK_SUCCESS != err) {
+            sVkInitFailedReason = "Failed to enumerate instance extensions (count)";
+            return false;
+        }
         mInstanceExtensionsOwner.resize(extensionCount);
         err = mEnumerateInstanceExtensionProperties(nullptr, &extensionCount,
                                                     mInstanceExtensionsOwner.data());
-        LOG_ALWAYS_FATAL_IF(VK_SUCCESS != err);
+        if (VK_SUCCESS != err) {
+            sVkInitFailedReason = "Failed to enumerate instance extensions (data)";
+            return false;
+        }
         bool hasKHRSurfaceExtension = false;
         bool hasKHRAndroidSurfaceExtension = false;
         for (const VkExtensionProperties& extension : mInstanceExtensionsOwner) {
@@ -195,7 +213,10 @@ void VulkanManager::setupDevice() {
                 hasKHRAndroidSurfaceExtension = true;
             }
         }
-        LOG_ALWAYS_FATAL_IF(!hasKHRSurfaceExtension || !hasKHRAndroidSurfaceExtension);
+        if (!hasKHRSurfaceExtension || !hasKHRAndroidSurfaceExtension) {
+            sVkInitFailedReason = "Missing required surface extensions";
+            return false;
+        }
     }
 
     // Let Skia enable instance extensions.
@@ -217,9 +238,13 @@ void VulkanManager::setupDevice() {
 
     GET_PROC(CreateInstance);
     err = mCreateInstance(&instance_create, nullptr, &mInstance);
-    LOG_ALWAYS_FATAL_IF(err < 0);
+    if (err < 0) {
+        sVkInitFailedReason = "Failed to create Vulkan instance";
+        return false;
+    }
 
     GET_INST_PROC(CreateDevice);
+    GET_INST_PROC(DestroyDevice);
     GET_INST_PROC(DestroyInstance);
     GET_INST_PROC(EnumerateDeviceExtensionProperties);
     GET_INST_PROC(EnumeratePhysicalDevices);
@@ -227,26 +252,52 @@ void VulkanManager::setupDevice() {
     GET_INST_PROC(GetPhysicalDeviceImageFormatProperties2);
     GET_INST_PROC(GetPhysicalDeviceProperties);
     GET_INST_PROC(GetPhysicalDeviceQueueFamilyProperties2);
+    GET_INST_PROC(GetDeviceQueue);
+
+    auto vk_init_failed = [&](const std::string& reason) -> bool {
+        sVkInitFailedReason = reason;
+        ALOGW("Vulkan initialization failed: %s", reason.c_str());
+        if (mUploadDevice != VK_NULL_HANDLE && mUploadDevice != mDevice) {
+            mDestroyDevice(mUploadDevice, nullptr);
+            mUploadDevice = VK_NULL_HANDLE;
+        }
+        if (mDevice != VK_NULL_HANDLE) {
+            mDestroyDevice(mDevice, nullptr);
+            mDevice = VK_NULL_HANDLE;
+        }
+        if (mInstance != VK_NULL_HANDLE) {
+            mDestroyInstance(mInstance, nullptr);
+            mInstance = VK_NULL_HANDLE;
+        }
+        return false;
+    };
 
     uint32_t gpuCount;
-    LOG_ALWAYS_FATAL_IF(mEnumeratePhysicalDevices(mInstance, &gpuCount, nullptr));
-    LOG_ALWAYS_FATAL_IF(!gpuCount);
+    if (mEnumeratePhysicalDevices(mInstance, &gpuCount, nullptr) || !gpuCount) {
+        return vk_init_failed("Failed to enumerate physical devices (count)");
+    }
     // Just returning the first physical device instead of getting the whole array. Since there
     // should only be one device on android.
     gpuCount = 1;
     err = mEnumeratePhysicalDevices(mInstance, &gpuCount, &mPhysicalDevice);
     // VK_INCOMPLETE is returned when the count we provide is less than the total device count.
-    LOG_ALWAYS_FATAL_IF(err && VK_INCOMPLETE != err);
+    if (err && VK_INCOMPLETE != err) {
+        return vk_init_failed("Failed to enumerate physical devices (data)");
+    }
 
     VkPhysicalDeviceProperties physDeviceProperties;
     mGetPhysicalDeviceProperties(mPhysicalDevice, &physDeviceProperties);
-    LOG_ALWAYS_FATAL_IF(physDeviceProperties.apiVersion < VK_MAKE_VERSION(1, 1, 0));
+    if (physDeviceProperties.apiVersion < VK_MAKE_VERSION(1, 1, 0)) {
+        return vk_init_failed("Physical device Vulkan version < 1.1");
+    }
     mDriverVersion = physDeviceProperties.driverVersion;
 
     // query to get the initial queue props size
     uint32_t queueCount = 0;
     mGetPhysicalDeviceQueueFamilyProperties2(mPhysicalDevice, &queueCount, nullptr);
-    LOG_ALWAYS_FATAL_IF(!queueCount);
+    if (!queueCount) {
+        return vk_init_failed("Physical device has 0 queue families");
+    }
 
     // now get the actual queue props
     std::unique_ptr<VkQueueFamilyProperties2[]>
@@ -265,15 +316,26 @@ void VulkanManager::setupDevice() {
 
     // iterate to find the graphics queue
     mGraphicsQueueIndex = queueCount;
+    uint32_t availableQueueCount = 0;
     for (uint32_t i = 0; i < queueCount; i++) {
         if (queueProps[i].queueFamilyProperties.queueFlags & VK_QUEUE_GRAPHICS_BIT) {
             mGraphicsQueueIndex = i;
-            LOG_ALWAYS_FATAL_IF(
-                    queueProps[i].queueFamilyProperties.queueCount < kRequestedQueueCount);
+            availableQueueCount = queueProps[i].queueFamilyProperties.queueCount;
             break;
         }
     }
-    LOG_ALWAYS_FATAL_IF(mGraphicsQueueIndex == queueCount);
+    if (mGraphicsQueueIndex == queueCount || availableQueueCount == 0) {
+        return vk_init_failed("Failed to find graphics queue family");
+    }
+
+    uint32_t queuesToRequest = kRequestedQueueCount;
+    if (hwui_flags::vulkan_default_and_fallback()) {
+        queuesToRequest = std::min((uint32_t)kRequestedQueueCount, availableQueueCount);
+    } else {
+        if (availableQueueCount < kRequestedQueueCount) {
+            return vk_init_failed("Physical device does not support 2 queues (fallback disabled)");
+        }
+    }
 
     mPhysicalDeviceFeatures2 = {};
     mPhysicalDeviceFeatures2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -283,11 +345,15 @@ void VulkanManager::setupDevice() {
         uint32_t extensionCount = 0;
         err = mEnumerateDeviceExtensionProperties(mPhysicalDevice, nullptr, &extensionCount,
                                                   nullptr);
-        LOG_ALWAYS_FATAL_IF(VK_SUCCESS != err);
+        if (VK_SUCCESS != err) {
+            return vk_init_failed("Failed to enumerate device extensions (count)");
+        }
         mDeviceExtensionsOwner.resize(extensionCount);
         err = mEnumerateDeviceExtensionProperties(mPhysicalDevice, nullptr, &extensionCount,
                                                   mDeviceExtensionsOwner.data());
-        LOG_ALWAYS_FATAL_IF(VK_SUCCESS != err);
+        if (VK_SUCCESS != err) {
+            return vk_init_failed("Failed to enumerate device extensions (data)");
+        }
         bool hasKHRSwapchainExtension = false;
         bool hasGlobalPriority = mAPIVersion >= VK_API_VERSION_1_4;
         for (const VkExtensionProperties& extension : mDeviceExtensionsOwner) {
@@ -312,7 +378,9 @@ void VulkanManager::setupDevice() {
                 hasGlobalPriority = true;
             }
         }
-        LOG_ALWAYS_FATAL_IF(!hasKHRSwapchainExtension);
+        if (!hasKHRSwapchainExtension) {
+            return vk_init_failed("Missing required swapchain extension");
+        }
 
         if (hasGlobalPriority) {
             mGlobalPriorityQueryFeatures = {};
@@ -347,9 +415,9 @@ void VulkanManager::setupDevice() {
                       mInstanceExtensions.data(), mDeviceExtensions.size(),
                       mDeviceExtensions.data());
 
-    LOG_ALWAYS_FATAL_IF(!mExtensions.hasExtension(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME, 1));
-
-
+    if (!mExtensions.hasExtension(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME, 1)) {
+        return vk_init_failed("Missing required external semaphore extension");
+    }
 
     float queuePriorities[kRequestedQueueCount] = {0.0};
 
@@ -419,7 +487,7 @@ void VulkanManager::setupDevice() {
             queueNextPtr,                                // pNext
             0,                                           // VkDeviceQueueCreateFlags
             mGraphicsQueueIndex,                         // queueFamilyIndex
-            kRequestedQueueCount,                        // queueCount
+            queuesToRequest,                             // queueCount
             queuePriorities,                             // pQueuePriorities
     };
 
@@ -443,7 +511,19 @@ void VulkanManager::setupDevice() {
         queueInfo.pNext = nullptr;
         err = mCreateDevice(mPhysicalDevice, &deviceInfo, nullptr, &mDevice);
     }
-    LOG_ALWAYS_FATAL_IF(err != VK_SUCCESS, "vkCreateDevice failed: %d", err);
+    if (err != VK_SUCCESS) {
+        return vk_init_failed("Failed to create logical device");
+    }
+
+    if (hwui_flags::vulkan_default_and_fallback() && availableQueueCount < 2) {
+        err = mCreateDevice(mPhysicalDevice, &deviceInfo, nullptr, &mUploadDevice);
+        if (err != VK_SUCCESS) {
+            return vk_init_failed("Failed to create upload logical device");
+        }
+        ALOGI("VulkanManager: created separate upload device");
+    } else {
+        mUploadDevice = mDevice;
+    }
 
     GET_DEV_PROC(AllocateCommandBuffers);
     GET_DEV_PROC(BeginCommandBuffer);
@@ -452,13 +532,11 @@ void VulkanManager::setupDevice() {
     GET_DEV_PROC(CreateFence);
     GET_DEV_PROC(CreateSemaphore);
     GET_DEV_PROC(DestroyCommandPool);
-    GET_DEV_PROC(DestroyDevice);
     GET_DEV_PROC(DestroyFence);
     GET_DEV_PROC(DestroySemaphore);
     GET_DEV_PROC(DeviceWaitIdle);
     GET_DEV_PROC(EndCommandBuffer);
     GET_DEV_PROC(FreeCommandBuffers);
-    GET_DEV_PROC(GetDeviceQueue);
     GET_DEV_PROC(GetSemaphoreFdKHR);
     GET_DEV_PROC(ImportSemaphoreFdKHR);
     GET_DEV_PROC(QueueSubmit);
@@ -470,19 +548,39 @@ void VulkanManager::setupDevice() {
     GET_DEV_PROC(FrameBoundaryANDROID);
 
     mSignalSemaphorePool = hwui_vk_rs_sem_pool_create(16);
+    return true;
 }
 
-void VulkanManager::initialize() {
+bool VulkanManager::initialize() {
     std::call_once(mInitFlag, [&] {
         GET_PROC(EnumerateInstanceVersion);
+        if (!mEnumerateInstanceVersion) {
+            sVkInitFailedReason = "Failed to load vkEnumerateInstanceVersion";
+            ALOGW("%s", sVkInitFailedReason.c_str());
+            return;
+        }
         uint32_t instanceVersion;
-        LOG_ALWAYS_FATAL_IF(mEnumerateInstanceVersion(&instanceVersion));
-        LOG_ALWAYS_FATAL_IF(instanceVersion < VK_MAKE_VERSION(1, 1, 0));
+        if (mEnumerateInstanceVersion(&instanceVersion) != VK_SUCCESS) {
+            sVkInitFailedReason = "vkEnumerateInstanceVersion failed";
+            ALOGW("%s", sVkInitFailedReason.c_str());
+            return;
+        }
+        if (instanceVersion < VK_MAKE_VERSION(1, 1, 0)) {
+            sVkInitFailedReason = "Vulkan 1.1 not supported by instance";
+            ALOGW("%s", sVkInitFailedReason.c_str());
+            return;
+        }
 
-        this->setupDevice();
+        if (!this->setupDevice()) {
+            return;
+        }
 
         mGetDeviceQueue(mDevice, mGraphicsQueueIndex, 0, &mGraphicsQueue);
-        mGetDeviceQueue(mDevice, mGraphicsQueueIndex, 1, &mAHBUploadQueue);
+        if (hwui_flags::vulkan_default_and_fallback() && mUploadDevice != mDevice) {
+            mGetDeviceQueue(mUploadDevice, mGraphicsQueueIndex, 0, &mAHBUploadQueue);
+        } else {
+            mGetDeviceQueue(mDevice, mGraphicsQueueIndex, 1, &mAHBUploadQueue);
+        }
 
         if (Properties::enablePartialUpdates && Properties::useBufferAge) {
             mSwapBehavior = SwapBehavior::BufferAge;
@@ -490,6 +588,7 @@ void VulkanManager::initialize() {
 
         mInitialized = true;
     });
+    return mInitialized;
 }
 
 namespace {
@@ -582,7 +681,10 @@ sk_sp<GrDirectContext> VulkanManager::createContext(GrContextOptions& options,
     skgpu::VulkanBackendContext backendContext;
     backendContext.fInstance = mInstance;
     backendContext.fPhysicalDevice = mPhysicalDevice;
-    backendContext.fDevice = mDevice;
+    backendContext.fDevice =
+            (hwui_flags::vulkan_default_and_fallback() && contextType == ContextType::kUploadThread)
+                    ? mUploadDevice
+                    : mDevice;
     backendContext.fQueue =
             (contextType == ContextType::kRenderThread) ? mGraphicsQueue : mAHBUploadQueue;
     backendContext.fGraphicsQueueIndex = mGraphicsQueueIndex;

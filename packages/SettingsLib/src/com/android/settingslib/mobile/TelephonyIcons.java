@@ -14,15 +14,6 @@
  * limitations under the License.
  */
 
-/*
-  Changes from Qualcomm Innovation Center are provided under the following license:
-
-// QTI_BEGIN: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-  Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
-// QTI_END: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-  SPDX-License-Identifier: BSD-3-Clause-Clear
-*/
-
 package com.android.settingslib.mobile;
 
 import com.android.settingslib.R;
@@ -59,7 +50,6 @@ public class TelephonyIcons {
     public static final int ICON_4G_LTE_PLUS =
             flagged(R.drawable.ic_4g_lte_plus_mobiledata,
                     R.drawable.ic_4g_lte_plus_mobiledata_updated);
-    public static final int ICON_4G_LTE_NB_IOT = R.drawable.ic_4g_lte_nb_iot_mobiledata;
     public static final int ICON_5G_E =
             flagged(R.drawable.ic_5g_e_mobiledata, R.drawable.ic_5g_e_mobiledata_updated);
     public static final int ICON_1X =
@@ -70,18 +60,6 @@ public class TelephonyIcons {
             flagged(R.drawable.ic_5g_plus_mobiledata, R.drawable.ic_5g_plus_mobiledata_updated);
     public static final int ICON_CWF =
             flagged(R.drawable.ic_carrier_wifi, R.drawable.ic_carrier_wifi_updated);
-    public static final int ICON_5G_SA = R.drawable.ic_5g_mobiledata_updated;
-    public static final int ICON_5G_BASIC = R.drawable.ic_5g_mobiledata_updated;
-    public static final int ICON_5G_UWB = R.drawable.ic_5g_uwb_mobiledata;
-    public static final int ICON_5G_PLUS_PLUS = R.drawable.ic_5g_plus_plus_mobiledata;
-    public static final int ICON_5G_A = R.drawable.ic_5g_a_mobiledata;
-    public static final int ICON_VOWIFI = R.drawable.ic_vowifi;
-    public static final int ICON_VOWIFI_CALLING = R.drawable.ic_vowifi_calling;
-// QTI_BEGIN: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-    public static final int ICON_5G_BASIC_6RX = R.drawable.ic_5g_6rx_mobiledata;
-    public static final int ICON_5G_UWB_6RX = R.drawable.ic_5g_uwb_6rx_mobiledata;
-    public static final int ICON_5G_PLUS_PLUS_6RX = R.drawable.ic_5g_plus_plus_6rx_mobiledata;
-// QTI_END: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
 
     /** Make it slightly more obvious which resource we are using */
     private static int flagged(int oldIcon, int newIcon) {
@@ -150,9 +128,7 @@ public class TelephonyIcons {
     );
 
     public static final MobileIconGroup FOUR_G_PLUS = new MobileIconGroup(
-// QTI_BEGIN: 2016-06-23: Telephony: Add support for LTE CarrierAgregation
             "4G+",
-// QTI_END: 2016-06-23: Telephony: Add support for LTE CarrierAgregation
             R.string.data_connection_4g_plus,
             TelephonyIcons.ICON_4G_PLUS
     );
@@ -219,75 +195,6 @@ public class TelephonyIcons {
 
     // When adding a new MobileIconGroup, check if the dataContentDescription has to be filtered
     // in QSCarrier#hasValidTypeContentDescription
-    //
-    public static final MobileIconGroup FIVE_G = new MobileIconGroup(
-            "5G",
-            R.string.data_connection_5g,
-            TelephonyIcons.ICON_5G);
-
-    public static final MobileIconGroup FIVE_G_BASIC = new MobileIconGroup(
-            "5GBasic",
-            R.string.data_connection_5g_basic,
-            TelephonyIcons.ICON_5G_BASIC);
-
-    public static final MobileIconGroup FIVE_G_UWB = new MobileIconGroup(
-            "5GUWB",
-            R.string.data_connection_5g_uwb,
-            TelephonyIcons.ICON_5G_UWB);
-
-    public static final MobileIconGroup FIVE_G_A = new MobileIconGroup(
-            "5GA",
-            R.string.data_connection_5g_a,
-            TelephonyIcons.ICON_5G_A);
-
-    public static final MobileIconGroup FIVE_G_PLUS_PLUS = new MobileIconGroup(
-            "5G_PLUS_PLUS",
-            R.string.data_connection_5g_plus_plus,
-            TelephonyIcons.ICON_5G_PLUS_PLUS);
-
-    public static final MobileIconGroup FIVE_G_SA = new MobileIconGroup(
-            "5GSA",
-            R.string.data_connection_5g_sa,
-            TelephonyIcons.ICON_5G_SA);
-
-    public static final MobileIconGroup VOWIFI = new MobileIconGroup(
-            "VoWIFI",
-            0,
-            TelephonyIcons.ICON_VOWIFI);
-
-    public static final MobileIconGroup VOWIFI_CALLING = new MobileIconGroup(
-            "VoWIFICall",
-            0,
-            TelephonyIcons.ICON_VOWIFI_CALLING);
-
-// QTI_BEGIN: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-    public static final MobileIconGroup FIVE_G_BASIC_6RX = new MobileIconGroup(
-            "5GBasic_6Rx",
-// QTI_END: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-            R.string.data_connection_5g_basic,
-// QTI_BEGIN: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-            TelephonyIcons.ICON_5G_BASIC_6RX);
-
-    public static final MobileIconGroup FIVE_G_UWB_6RX = new MobileIconGroup(
-            "5GUWB_6Rx",
-// QTI_END: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-            R.string.data_connection_5g_uwb,
-// QTI_BEGIN: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-            TelephonyIcons.ICON_5G_UWB_6RX);
-
-    public static final MobileIconGroup FIVE_G_PLUS_PLUS_6RX = new MobileIconGroup(
-            "5G_PLUS_PLUS_6Rx",
-// QTI_END: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-            R.string.data_connection_5g_plus_plus,
-// QTI_BEGIN: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-            TelephonyIcons.ICON_5G_PLUS_PLUS_6RX);
-
-// QTI_END: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-
-    public static final MobileIconGroup FOURG_LTE_NB_IOT = new MobileIconGroup(
-        "4G_LTE_NB_IOT",
-        R.string.data_connection_nb_iot,
-        TelephonyIcons.ICON_4G_LTE_NB_IOT);
 
     /** Mapping icon name(lower case) to the icon object. */
     public static final Map<String, MobileIconGroup> ICON_NAME_TO_ICON;
@@ -311,11 +218,8 @@ public class TelephonyIcons {
         ICON_NAME_TO_ICON.put("lte+", LTE_PLUS);
         ICON_NAME_TO_ICON.put("5g", NR_5G);
         ICON_NAME_TO_ICON.put("5g_plus", NR_5G_PLUS);
-        ICON_NAME_TO_ICON.put("5guwb", FIVE_G_UWB);
-        ICON_NAME_TO_ICON.put("5g_plus_plus", FIVE_G_PLUS_PLUS);
         ICON_NAME_TO_ICON.put("datadisable", DATA_DISABLED);
         ICON_NAME_TO_ICON.put("notdefaultdata", NOT_DEFAULT_DATA);
-        ICON_NAME_TO_ICON.put("5ga", FIVE_G_A);
     }
 
     public static final int[] MOBILE_CALL_STRENGTH_ICONS = {

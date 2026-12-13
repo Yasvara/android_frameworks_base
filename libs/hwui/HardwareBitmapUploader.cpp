@@ -28,6 +28,7 @@
 #include <SkImageInfo.h>
 #include <SkRefCnt.h>
 #include <android-base/unique_fd.h>
+#include <com_android_graphics_hwui_flags.h>
 #include <gui/TraceUtils.h>
 #include <include/gpu/ganesh/GrDirectContext.h>
 #include <include/gpu/ganesh/GrTypes.h>
@@ -40,6 +41,7 @@
 #include <cstring>
 #include <thread>
 
+#include "MemoryPolicy.h"
 #include "hwui/Bitmap.h"
 #include "renderthread/EglManager.h"
 #include "renderthread/VulkanManager.h"
@@ -47,6 +49,8 @@
 #include "utils/TimeUtils.h"
 
 namespace android::uirenderer {
+
+namespace hwui_flags = com::android::graphics::hwui::flags;
 
 static constexpr auto kThreadTimeout = 60000_ms;
 
@@ -80,7 +84,7 @@ public:
     }
 
     void postIdleTimeoutCheck() {
-        mUploadThread->queue().postDelayed(kThreadTimeout, [this]() { this->idleTimeoutCheck(); });
+        mUploadThread->queue().postDelayed(getTimeout(), [this]() { this->idleTimeoutCheck(); });
     }
 
 protected:
@@ -95,9 +99,20 @@ private:
                                         AHardwareBuffer* ahb) = 0;
     virtual void onBeginUpload() = 0;
 
+    nsecs_t getTimeout() {
+        nsecs_t timeout = kThreadTimeout;
+        if (hwui_flags::cleanup_unused_contexts()) {
+            nsecs_t policyTimeout = loadMemoryPolicy().contextTimeout;
+            if (policyTimeout > 0) {
+                timeout = policyTimeout;
+            }
+        }
+        return timeout;
+    }
+
     bool shouldTimeOutLocked() {
         nsecs_t durationSince = systemTime() - mLastUpload;
-        return durationSince > kThreadTimeout;
+        return durationSince > getTimeout();
     }
 
     void idleTimeoutCheck() {
@@ -252,7 +267,11 @@ private:
                         LOG_ALWAYS_FATAL_IF(
                                 mGrContext,
                                 "GrContext exists with no VulkanManager for vulkan uploads");
-                        vkManager->initialize();
+                        if (!vkManager->initialize()) {
+                            LOG_ALWAYS_FATAL(
+                                    "Failed to initialize Vulkan for uploads: %s",
+                                    renderthread::VulkanManager::getInitFailedReason().c_str());
+                        }
                     }
 
                     if (!mGrContext) {
@@ -321,8 +340,7 @@ static bool checkSupport(AHardwareBuffer_Format format) {
             .usage = AHARDWAREBUFFER_USAGE_CPU_READ_NEVER | AHARDWAREBUFFER_USAGE_CPU_WRITE_NEVER |
                      AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE,
     };
-    UniqueAHardwareBuffer buffer = allocateAHardwareBuffer(desc);
-    return buffer != nullptr;
+    return AHardwareBuffer_isSupported(&desc);
 }
 
 bool HardwareBitmapUploader::hasFP16Support() {

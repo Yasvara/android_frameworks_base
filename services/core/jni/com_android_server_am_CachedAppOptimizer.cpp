@@ -96,8 +96,6 @@ static bindernetlink::BinderNetlink binderNetlink;
 // before starting next VMA batch
 static std::atomic<bool> cancelRunningCompaction;
 
-static bool inSystemCompaction = false;
-
 // A VmaBatch represents a set of VMAs that can be processed
 // as VMAs are processed by client code it is expected that the
 // VMAs get consumed which means they are discarded as they are
@@ -341,16 +339,12 @@ static int getAnonPageAdvice(const Vma& vma) {
     bool hasReadFlag = (vma.flags & PROT_READ) > 0;
     bool hasWriteFlag = (vma.flags & PROT_WRITE) > 0;
     bool hasExecuteFlag = (vma.flags & PROT_EXEC) > 0;
-    if ((hasReadFlag || hasWriteFlag) && !hasExecuteFlag ) {
+    if ((hasReadFlag || hasWriteFlag) && !hasExecuteFlag && !vma.is_shared) {
         return MADV_PAGEOUT;
     }
     return -1;
 }
 static int getAnyPageAdvice(const Vma& vma) {
-    if (inSystemCompaction == true) {
-        return MADV_PAGEOUT;
-    }
-
     if (vma.inode == 0 && !vma.is_shared) {
         return MADV_PAGEOUT;
     }
@@ -432,8 +426,6 @@ static void compactProcess(int pid, int compactionFlags) {
     bool compactAnon = compactionFlags & COMPACT_ACTION_ANON_FLAG;
     bool compactFile = compactionFlags & COMPACT_ACTION_FILE_FLAG;
 
-    static std::once_flag checkProcFsFlag;
-
     VmaToAdviseFunc vmaToAdviseFunc;
 
     if (compactAnon) {
@@ -445,15 +437,6 @@ static void compactProcess(int pid, int compactionFlags) {
     } else {
         vmaToAdviseFunc = getFilePageAdvice;
     }
-
-    // check once if per-process reclaim available
-    // we don't need to carry it forward once Kernel 5.4 becomes obsolete
-    std::call_once(checkProcFsFlag, []() {
-        FILE *fp = fopen("/proc/self/reclaim", "w");
-        if (fp != NULL) {
-            fclose(fp);
-        }
-    });
 
     compactProcess(pid, vmaToAdviseFunc);
 }
@@ -489,7 +472,6 @@ static void compactMemcg(int uid, int pid, int compactionFlags) {
 static void com_android_server_am_CachedAppOptimizer_compactSystem(JNIEnv *, jobject) {
     std::unique_ptr<DIR, decltype(&closedir)> proc(opendir("/proc"), closedir);
     struct dirent* current;
-    inSystemCompaction = true;
     while ((current = readdir(proc.get()))) {
         if (current->d_type != DT_DIR) {
             continue;
@@ -544,33 +526,6 @@ static void com_android_server_am_CachedAppOptimizer_compactSystemWithMemcg(JNIE
     if (!reclaim_file) {
         LOG(ERROR) << "Could not write to system memory.reclaim";
     }
-    inSystemCompaction = false;
-}
-
-static void com_android_server_am_CachedAppOptimizer_vendorCompactAll(JNIEnv *, jobject) {
-    std::unique_ptr<DIR, decltype(&closedir)> proc(opendir("/proc"), closedir);
-    struct dirent* current;
-
-    inSystemCompaction = true;
-
-    while ((current = readdir(proc.get()))) {
-        if (current->d_type != DT_DIR) {
-            continue;
-        }
-
-        // don't compact system_server, rely on persistent compaction during screen off
-        // in order to avoid mmap_sem-related stalls
-        if (atoi(current->d_name) == getpid()) {
-            continue;
-        }
-
-        int pid = atoi(current->d_name);
-
-        if (pid > 0) {
-            compactProcess(pid, COMPACT_ACTION_ANON_FLAG | COMPACT_ACTION_FILE_FLAG);
-        }
-    }
-    inSystemCompaction = false;
 }
 
 static void com_android_server_am_CachedAppOptimizer_cancelCompaction(JNIEnv*, jobject) {
@@ -616,9 +571,14 @@ static void com_android_server_am_CachedAppOptimizer_compactNativeProcess(JNIEnv
     compactProcess(pid, compactionFlags);
 }
 
+// LINT.IfChange(compact_profile)
 static jboolean com_android_server_am_CachedAppOptimizer_compactionFlagsValidForMemcg(
         JNIEnv* env, jobject, jint compactionFlags) {
-    static std::array<std::optional<bool>, 3> valid;
+    // The array size must be large enough to accommodate the maximum compaction flags value.
+    // Currently, flags value ranges from 0 to 3 (associated with CompactProfile
+    // values NONE=0, SOME=1, ANON=2, FULL=3).
+    static std::array<std::optional<bool>, 4> valid;
+// LINT.ThenChange(services/core/java/com/android/server/am/CachedAppOptimizer.java:compact_profile)
 
     if (compactionFlags >= valid.size() || compactionFlags < 0) {
         jniThrowException(env, "java/lang/IllegalArgumentException", "Invalid compaction flags");
@@ -695,7 +655,7 @@ static void com_android_server_am_CachedAppOptimizer_handleBinderReport(JNIEnv* 
         if (binderNetlink.getReport(&report) < 0) {
             // Pass the error to the Java layer.  The Java layer can ask that the thread
             // continue or exit.
-            if (!env->CallBooleanMethod(thiz, method, CAO_BR_REPORT_FAILED, 0, false, false)) {
+            if (!env->CallBooleanMethod(thiz, method, CAO_BR_REPORT_FAILED, 0, 0, false, false)) {
                 binderNetlink.close();
                 return;
             }
@@ -716,15 +676,16 @@ static void com_android_server_am_CachedAppOptimizer_handleBinderReport(JNIEnv* 
                 case BR_FROZEN_REPLY:
                 case BR_FAILED_REPLY:
                 case BR_ONEWAY_SPAM_SUSPECT:
-                case BR_TRANSACTION_PENDING_FROZEN:
-                    ATRACE_BEGIN(binderErrorToString(error));
+                case BR_TRANSACTION_PENDING_FROZEN: {
+                    android::ScopedTrace trace(ATRACE_TAG, binderErrorToString(error));
                     if (!env->CallBooleanMethod(thiz, method, ecode, fromPid, toPid, large,
                                                 oneway)) {
                         // The Java layer has requested that the thread exit.
+                        binderNetlink.close();
                         return;
                     }
-                    ATRACE_END();
                     break;
+                }
                 // Errors we know to ignore.
                 case BR_DEAD_REPLY:
                     break;
@@ -752,8 +713,6 @@ static const JNINativeMethod sMethods[] = {
         {"compactSystem", "()V", (void*)com_android_server_am_CachedAppOptimizer_compactSystem},
         {"compactSystemWithMemcg", "()V",
          (void*)com_android_server_am_CachedAppOptimizer_compactSystemWithMemcg},
-        {"vendorCompactAll", "()V",
-         (void*)com_android_server_am_CachedAppOptimizer_vendorCompactAll},
         {"compactProcess", "(II)V",
          (void*)com_android_server_am_CachedAppOptimizer_compactNativeProcess},
         {"performNativeMemcgCompaction", "(III)V",

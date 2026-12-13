@@ -20,7 +20,6 @@ import static android.Manifest.permission.MANAGE_DEVICE_ADMINS;
 import static android.Manifest.permission.SET_HARMFUL_APP_WARNINGS;
 import static android.app.AppOpsManager.MODE_IGNORED;
 import static android.app.admin.flags.Flags.crossUserSuspensionEnabledRo;
-import static android.content.pm.Flags.isDeviceUpgradingUsesSharedMemory;
 import static android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
 import static android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
 import static android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED;
@@ -35,8 +34,9 @@ import static android.content.pm.PackageManager.MATCH_SYSTEM_ONLY;
 import static android.content.pm.PackageManager.PERMISSION_GRANTED;
 import static android.content.pm.PackageManager.USER_MIN_ASPECT_RATIO_UNSET;
 import static android.content.pm.PackageManager.VIRTUAL_GAMEPAD_USER_OPTION_UNSET;
-import static android.os.Process.INVALID_UID;
 import static android.os.PerfettoCategories.BIG_LOCKS_CATEGORY;
+import static android.os.Process.INVALID_UID;
+import static android.os.Process.SYSTEM_UID;
 import static android.os.Trace.TRACE_TAG_PACKAGE_MANAGER;
 import static android.os.UserHandle.USER_ALL;
 import static android.os.storage.StorageManager.FLAG_STORAGE_CE;
@@ -52,6 +52,7 @@ import static com.android.server.pm.PackageManagerServiceUtils.logCriticalInfo;
 
 import android.Manifest;
 import android.annotation.AppIdInt;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -64,6 +65,8 @@ import android.app.ActivityManagerInternal;
 import android.app.AppOpsManager;
 import android.app.AppOpsManagerInternal;
 import android.app.ApplicationExitInfo;
+import android.app.ApplicationExitInfo.Reason;
+import android.app.ApplicationExitInfo.SubReason;
 import android.app.ApplicationPackageManager;
 import android.app.BroadcastOptions;
 import android.app.IActivityManager;
@@ -120,6 +123,7 @@ import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.SharedLibraryInfo;
 import android.content.pm.Signature;
+import android.content.pm.SignedPackage;
 import android.content.pm.SigningDetails;
 import android.content.pm.SuspendDialogInfo;
 import android.content.pm.TestUtilityService;
@@ -144,6 +148,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.IRemoteCallback;
+import android.os.LooperDoctor;
 import android.os.Message;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
@@ -154,6 +159,7 @@ import android.os.ReconcileSdkDataArgs;
 import android.os.RemoteException;
 import android.os.ResultReceiver;
 import android.os.ServiceManager;
+import android.os.SharedMemory;
 import android.os.ShellCallback;
 import android.os.SystemClock;
 import android.os.SystemProperties;
@@ -168,6 +174,7 @@ import android.permission.PermissionManager;
 import android.provider.DeviceConfig;
 import android.provider.Settings.Global;
 import android.provider.Settings.Secure;
+import android.system.OsConstants;
 import android.text.TextUtils;
 import android.util.ArrayMap;
 import android.util.ArraySet;
@@ -181,9 +188,6 @@ import android.util.Slog;
 import android.util.SparseArray;
 import android.util.SparseBooleanArray;
 import android.util.Xml;
-// QTI_BEGIN: 2018-10-31: Core: IOP/UXE: This change is related to IOP and UXE Feature.
-import android.util.BoostFramework;
-// QTI_END: 2018-10-31: Core: IOP/UXE: This change is related to IOP and UXE Feature.
 import android.view.Display;
 
 import com.android.internal.R;
@@ -233,7 +237,6 @@ import com.android.server.compat.PlatformCompat;
 import com.android.server.pm.Installer.InstallerException;
 import com.android.server.pm.Settings.VersionInfo;
 import com.android.server.pm.dex.ArtManagerService;
-import com.android.server.pm.dex.DynamicCodeLogger;
 import com.android.server.pm.local.PackageManagerLocalImpl;
 import com.android.server.pm.parsing.PackageCacher;
 import com.android.server.pm.parsing.PackageInfoUtils;
@@ -282,6 +285,7 @@ import java.io.InputStream;
 import java.io.PrintWriter;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.Certificate;
@@ -298,10 +302,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -350,6 +356,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
 
     static final String TAG = "PackageManager";
     public static final boolean DEBUG_SETTINGS = false;
+
+
     static final boolean DEBUG_PREFERRED = false;
     static final boolean DEBUG_UPGRADE = false;
     static final boolean DEBUG_DOMAIN_VERIFICATION = false;
@@ -576,8 +584,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
      * target sdk apps as malware can target older sdk versions to avoid
      * the enforcement of new API behavior.
      */
-    public static final int MIN_INSTALLABLE_TARGET_SDK =
-            Flags.minTargetSdk24() ? Build.VERSION_CODES.N : Build.VERSION_CODES.M;
+    public static final int MIN_INSTALLABLE_TARGET_SDK = Build.VERSION_CODES.N;
 
     static final String RANDOM_DIR_PREFIX = "~~";
     static final char RANDOM_CODEPATH_PREFIX = '-';
@@ -661,6 +668,20 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
     private final SnapshotCache<WatchedSparseIntArray> mIsolatedOwnersSnapshot =
             new SnapshotCache.Auto(mIsolatedOwners, mIsolatedOwners,
                                    "PackageManagerService.mIsolatedOwners");
+
+    private static final class IsolatedUidListenerEntry {
+        @NonNull final Executor mExecutor;
+        @NonNull final PackageManagerInternal.IsolatedUidListener mListener;
+
+        IsolatedUidListenerEntry(@NonNull Executor executor,
+                @NonNull PackageManagerInternal.IsolatedUidListener listener) {
+            mExecutor = executor;
+            mListener = listener;
+        }
+    }
+
+    final CopyOnWriteArrayList<IsolatedUidListenerEntry> mIsolatedUidListeners =
+            new CopyOnWriteArrayList<>();
 
     /**
      * Tracks existing packages prior to receiving an OTA. Keys are package name.
@@ -816,8 +837,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
     final PackageInstallerService mInstallerService;
     final ArtManagerService mArtManagerService;
 
-    private final DynamicCodeLogger mDynamicCodeLogger;
-
     private final AtomicInteger mNextMoveId = new AtomicInteger();
     final MovePackageHelper.MoveCallbacks mMoveCallbacks;
 
@@ -963,14 +982,16 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
     // Stores a list of users whose package restrictions file needs to be updated
     final ArraySet<Integer> mDirtyUsers = new ArraySet<>();
 
+    // Atomic flags for lock-free scheduling and coalescing of background writes
+    private final AtomicBoolean mSettingsWriteScheduled = new AtomicBoolean(false);
+    private final AtomicBoolean mPackageListWriteScheduled = new AtomicBoolean(false);
+    private final AtomicBoolean mPackageRestrictionsWriteScheduled = new AtomicBoolean(false);
+
     @GuardedBy("mRunningInstalls")
     final SparseArray<InstallRequest> mRunningInstalls = new SparseArray<>();
     int mNextInstallToken = 1;  // nonzero; will be wrapped back to 1 when ++ overflows
 
     final @NonNull String[] mRequiredVerifierPackages;
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-    final @Nullable String mOptionalVerifierPackage;
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
     final @NonNull String mRequiredInstallerPackage;
     final @NonNull String mRequiredUninstallerPackage;
     final @NonNull String mRequiredPermissionControllerPackage;
@@ -993,8 +1014,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
     private final @NonNull String mRequiredSdkSandboxPackage;
     private final @Nullable ComponentName mDeveloperVerificationServiceProvider;
     private final @Nullable String mDeveloperVerificationPolicyDelegatePackage;
-    @GuardedBy("mLock")
-    private final PackageUsage mPackageUsage = new PackageUsage();
 
     private final DomainVerificationConnection mDomainVerificationConnection;
 
@@ -1022,8 +1041,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
 
     /**
      * Boost the priority of the thread before holding PM traced lock.
-     * @hide
      */
+    @Hide
     public static void boostPriorityForPackageManagerTracedLockedSection() {
         if (ENABLE_BOOST) {
             sThreadPriorityBooster.boost();
@@ -1032,8 +1051,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
 
     /**
      * Restore the priority of the thread after release the PM traced lock.
-     * @hide
      */
+    @Hide
     public static void resetPriorityAfterPackageManagerTracedLockedSection() {
         if (ENABLE_BOOST) {
             sThreadPriorityBooster.reset();
@@ -1044,35 +1063,68 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
      * Emits a trace event indicating the start of an attempt to acquire the main PMS lock.
      */
     public static void traceBeforePmsLock() {
-        if (android.os.Flags.perfettoSdkTracingV3()) {
-            com.android.internal.dev.perfetto.sdk.PerfettoTrace.instant(BIG_LOCKS_CATEGORY,
-                    "pms_lock_acquire").emit();
-        }
+        com.android.internal.dev.perfetto.sdk.PerfettoTrace
+                .instant(BIG_LOCKS_CATEGORY, "pms_lock_acquire")
+                .emit();
     }
 
     /**
      * Emits a trace event indicating that the main PMS lock has been acquired and is now held.
      */
     public static void traceAfterPmsLock() {
-        if (android.os.Flags.perfettoSdkTracingV3()) {
-            com.android.internal.dev.perfetto.sdk.PerfettoTrace.begin(BIG_LOCKS_CATEGORY,
-                    "pms_lock_held").emit();
-        }
+        com.android.internal.dev.perfetto.sdk.PerfettoTrace
+                .begin(BIG_LOCKS_CATEGORY, "pms_lock_held")
+                .emit();
     }
 
     /**
      * Emits a trace event indicating the end of the critical section protected by the PMS lock.
      */
     public static void traceAfterPmsUnlock() {
-        if (android.os.Flags.perfettoSdkTracingV3()) {
-            com.android.internal.dev.perfetto.sdk.PerfettoTrace.end(BIG_LOCKS_CATEGORY).emit();
+        com.android.internal.dev.perfetto.sdk.PerfettoTrace.end(BIG_LOCKS_CATEGORY).emit();
+    }
+
+    private static SharedMemory sPermissionInvalidationCacheBuffer;
+    private static ByteBuffer sPermissionInvalidationCacheByteBuffer;
+
+    private static synchronized void initPermissionInvalidationCacheNative() {
+        if (sPermissionInvalidationCacheBuffer != null) return;
+        try {
+            sPermissionInvalidationCacheBuffer = SharedMemory.create(
+                    "PermissionInvalidationCacheNative", /* size= */ 4);
+            sPermissionInvalidationCacheByteBuffer =
+                    sPermissionInvalidationCacheBuffer.mapReadWrite();
+            sPermissionInvalidationCacheByteBuffer.putInt(0, 0);
+            sPermissionInvalidationCacheBuffer.setProtect(OsConstants.PROT_READ);
+        } catch (Exception e) {
+            Slog.e(TAG, "Failed to initialize PermissionInvalidationCacheNative", e);
+        }
+    }
+
+    /**
+     * Invalidate the native permission invalidation cache.
+     * <p>
+     * Native processes use native PermissionCache primarily to check permissions that are
+     * determined at install time (such as signature permissions and static roles permissions).
+     * These permissions remain constant throughout an application's lifecycle and only change
+     * when a package is installed, updated, or replaced.
+     */
+    @Hide
+    public static void invalidatePermissionInvalidationCacheNative() {
+        if (sPermissionInvalidationCacheByteBuffer != null) {
+            try {
+                int version = sPermissionInvalidationCacheByteBuffer.getInt(0) + 1;
+                sPermissionInvalidationCacheByteBuffer.putInt(0, version);
+            } catch (Exception e) {
+                Slog.e(TAG, "Failed to increment PermissionInvalidationCacheNative", e);
+            }
         }
     }
 
     /**
      * Invalidate the package info cache, which includes updating the cached computer.
-     * @hide
      */
+    @Hide
     public static void invalidatePackageInfoCache(int invalidationReason) {
         PackageManager.invalidatePackageInfoCache();
         onChanged();
@@ -1082,8 +1134,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
 
     /**
      * Invalidate the get packages for UID cache, which includes updating the cached computer.
-     * @hide
      */
+    @Hide
     public static void invalidateGetPackagesForUidCache(int invalidationReason) {
         ApplicationPackageManager.invalidateGetPackagesForUidCache();
         PackageMetrics.reportCacheInvalidationEvent(
@@ -1300,8 +1352,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
      * This method is called when the state of PackageManagerService changes so as to
      * invalidate the current snapshot.
      * @param what The {@link Watchable} that reported the change
-     * @hide
      */
+    @Hide
     public static void onChange(@Nullable Watchable what) {
         if (TRACE_SNAPSHOTS) {
             Log.i(TAG, "snapshot: onChange(" + what + ")");
@@ -1512,10 +1564,11 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
     ArchivedPackageParcel getArchivedPackageInternal(@NonNull String packageName, int userId) {
         Objects.requireNonNull(packageName);
         int binderUid = Binder.getCallingUid();
+        int binderPid = Binder.getCallingPid();
 
         Computer snapshot = snapshotComputer();
-        snapshot.enforceCrossUserPermission(binderUid, userId, true, true,
-                "getArchivedPackage");
+        snapshot.enforceCrossUserPermission(binderPid, binderUid, userId, true, true,
+                false /* requirePermissionWhenSameUser */, "getArchivedPackage");
 
         ArchivedPackageParcel archPkg = new ArchivedPackageParcel();
         archPkg.packageName = packageName;
@@ -1619,8 +1672,15 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         invalidatePackageInfoCache(
                 PackageMetrics.INVALIDATION_REASON_SCHEDULE_WRITE_SETTINGS);
         ApplicationPackageManager.invalidateQueryIntentActivitiesCache();
-        if (!mHandler.hasMessages(WRITE_SETTINGS)) {
-            mHandler.sendEmptyMessageDelayed(WRITE_SETTINGS, WRITE_SETTINGS_DELAY);
+        if (Flags.offloadSettingsWrite()) {
+            if (mSettingsWriteScheduled.compareAndSet(false, true)) {
+                Message msg = mBackgroundHandler.obtainMessage(WRITE_SETTINGS, this);
+                mBackgroundHandler.sendMessageDelayed(msg, WRITE_SETTINGS_DELAY);
+            }
+        } else {
+            if (!mHandler.hasMessages(WRITE_SETTINGS)) {
+                mHandler.sendEmptyMessageDelayed(WRITE_SETTINGS, WRITE_SETTINGS_DELAY);
+            }
         }
     }
 
@@ -1628,10 +1688,18 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         invalidatePackageInfoCache(
                 PackageMetrics.INVALIDATION_REASON_SCHEDULE_WRITE_PACKAGE_LIST);
         ApplicationPackageManager.invalidateQueryIntentActivitiesCache();
-        if (!mHandler.hasMessages(WRITE_PACKAGE_LIST)) {
-            Message msg = mHandler.obtainMessage(WRITE_PACKAGE_LIST);
-            msg.arg1 = userId;
-            mHandler.sendMessageDelayed(msg, WRITE_SETTINGS_DELAY);
+        if (Flags.offloadSettingsWrite()) {
+            if (mPackageListWriteScheduled.compareAndSet(false, true)) {
+                Message msg = mBackgroundHandler.obtainMessage(WRITE_PACKAGE_LIST, this);
+                msg.arg1 = userId;
+                mBackgroundHandler.sendMessageDelayed(msg, WRITE_SETTINGS_DELAY);
+            }
+        } else {
+            if (!mHandler.hasMessages(WRITE_PACKAGE_LIST)) {
+                Message msg = mHandler.obtainMessage(WRITE_PACKAGE_LIST);
+                msg.arg1 = userId;
+                mHandler.sendMessageDelayed(msg, WRITE_SETTINGS_DELAY);
+            }
         }
     }
 
@@ -1657,44 +1725,102 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 mDirtyUsers.add(userId);
             }
         }
-        if (!mBackgroundHandler.hasMessages(WRITE_DIRTY_PACKAGE_RESTRICTIONS)) {
-            mBackgroundHandler.sendMessageDelayed(
-                    mBackgroundHandler.obtainMessage(WRITE_DIRTY_PACKAGE_RESTRICTIONS, this),
-                    WRITE_SETTINGS_DELAY);
+        if (Flags.offloadSettingsWrite()) {
+            if (mPackageRestrictionsWriteScheduled.compareAndSet(false, true)) {
+                mBackgroundHandler.sendMessageDelayed(
+                        mBackgroundHandler.obtainMessage(WRITE_DIRTY_PACKAGE_RESTRICTIONS, this),
+                        WRITE_SETTINGS_DELAY);
+            }
+        } else {
+            if (!mBackgroundHandler.hasMessages(WRITE_DIRTY_PACKAGE_RESTRICTIONS)) {
+                mBackgroundHandler.sendMessageDelayed(
+                        mBackgroundHandler.obtainMessage(WRITE_DIRTY_PACKAGE_RESTRICTIONS, this),
+                        WRITE_SETTINGS_DELAY);
+            }
         }
     }
 
     void writePendingRestrictions() {
         final Integer[] dirtyUsers;
-        synchronized (mLock) {
-            mBackgroundHandler.removeMessages(WRITE_DIRTY_PACKAGE_RESTRICTIONS);
-            synchronized (mDirtyUsers) {
-                if (mDirtyUsers.isEmpty()) {
-                    return;
+        if (Flags.offloadSettingsWrite()) {
+            mPackageRestrictionsWriteScheduled.set(false);
+            synchronized (mLock) {
+                synchronized (mDirtyUsers) {
+                    if (mDirtyUsers.isEmpty()) {
+                        return;
+                    }
+                    dirtyUsers = mDirtyUsers.toArray(Integer[]::new);
+                    mDirtyUsers.clear();
                 }
-                dirtyUsers = mDirtyUsers.toArray(Integer[]::new);
-                mDirtyUsers.clear();
+            }
+        } else {
+            synchronized (mLock) {
+                mBackgroundHandler.removeMessages(WRITE_DIRTY_PACKAGE_RESTRICTIONS);
+                synchronized (mDirtyUsers) {
+                    if (mDirtyUsers.isEmpty()) {
+                        return;
+                    }
+                    dirtyUsers = mDirtyUsers.toArray(Integer[]::new);
+                    mDirtyUsers.clear();
+                }
             }
         }
         mSettings.writePackageRestrictions(dirtyUsers);
     }
 
     void writeSettings(boolean sync) {
-        synchronized (mLock) {
-            mHandler.removeMessages(WRITE_SETTINGS);
-            mBackgroundHandler.removeMessages(WRITE_DIRTY_PACKAGE_RESTRICTIONS);
+        if (Flags.offloadSettingsWrite()) {
+            if (!sync) {
+                // Delayed callback from handler: proceed only if a write was pending.
+                if (!mSettingsWriteScheduled.getAndSet(false)) {
+                    return;
+                }
+            } else {
+                // Synchronous write: clear scheduled flag so pending delayed message becomes
+                // a no-op.
+                mSettingsWriteScheduled.set(false);
+            }
+            mPackageListWriteScheduled.set(false);
+            synchronized (mLock) {
+                mPackageRestrictionsWriteScheduled.set(false);
+                synchronized (mDirtyUsers) {
+                    mDirtyUsers.clear();
+                }
+            }
             writeSettingsLPrTEMP(sync);
-            synchronized (mDirtyUsers) {
-                mDirtyUsers.clear();
+        } else {
+            synchronized (mLock) {
+                mHandler.removeMessages(WRITE_SETTINGS);
+                mBackgroundHandler.removeMessages(WRITE_DIRTY_PACKAGE_RESTRICTIONS);
+                synchronized (mDirtyUsers) {
+                    mDirtyUsers.clear();
+                }
+                writeSettingsLPrTEMP(sync);
+            }
+        }
+    }
+
+    @SuppressWarnings("GuardedBy")
+    void writePackageList(int userId, boolean sync) {
+        if (Flags.offloadSettingsWrite()) {
+            if (!sync) {
+                if (!mPackageListWriteScheduled.getAndSet(false)) {
+                    return;
+                }
+            } else {
+                mPackageListWriteScheduled.set(false);
+            }
+            mSettings.writePackageListLPr(userId);
+        } else {
+            synchronized (mLock) {
+                mHandler.removeMessages(WRITE_PACKAGE_LIST);
+                mSettings.writePackageListLPr(userId);
             }
         }
     }
 
     void writePackageList(int userId) {
-        synchronized (mLock) {
-            mHandler.removeMessages(WRITE_PACKAGE_LIST);
-            mSettings.writePackageListLPr(userId);
-        }
+        writePackageList(userId, /*sync=*/false);
     }
 
     private static final Handler.Callback BACKGROUND_HANDLER_CALLBACK = new Handler.Callback() {
@@ -1709,6 +1835,16 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 case WRITE_USER_PACKAGE_RESTRICTIONS: {
                     final Runnable r = (Runnable) msg.obj;
                     r.run();
+                    return true;
+                }
+                case WRITE_SETTINGS: {
+                    PackageManagerService pm = (PackageManagerService) msg.obj;
+                    pm.writeSettings(/*sync=*/false);
+                    return true;
+                }
+                case WRITE_PACKAGE_LIST: {
+                    PackageManagerService pm = (PackageManagerService) msg.obj;
+                    pm.writePackageList(msg.arg1);
                     return true;
                 }
             }
@@ -1726,11 +1862,16 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         final PackageManagerTracedLock lock = new PackageManagerTracedLock("mLock");
         final PackageManagerTracedLock installLock = new PackageManagerTracedLock("mInstallLock");
 
+        // Increase priority from THREAD_PRIORITY_BACKGROUND (nice 10) to nice 9 to prevent this
+        // thread from being locked to little cores (e.g. background cpuset) and artificially
+        // inflating priority inversions when holding internal locks or synchronizing state.
         HandlerThread backgroundThread = new ServiceThread("PackageManagerBg",
-                Process.THREAD_PRIORITY_BACKGROUND, true /*allowIo*/);
+                Process.THREAD_PRIORITY_BACKGROUND + Process.THREAD_PRIORITY_MORE_FAVORABLE,
+                true /*allowIo*/);
         backgroundThread.start();
         Handler backgroundHandler = new Handler(backgroundThread.getLooper(),
                 BACKGROUND_HANDLER_CALLBACK);
+        LooperDoctor.install(backgroundThread);
 
         PackageManagerServiceInjector injector = new PackageManagerServiceInjector(
                 context, lock, installer, installLock, new PackageAbiHelperImpl(),
@@ -1751,7 +1892,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                         i.getLocalService(PackageManagerInternal.class)),
                 (i, pm) -> (PlatformCompat) ServiceManager.getService("platform_compat"),
                 (i, pm) -> SystemConfig.getInstance(),
-                (i, pm) -> new DynamicCodeLogger(i.getInstaller()),
                 (i, pm) -> new ArtManagerService(i.getContext()),
                 (i, pm) -> ApexManager.getInstance(),
                 (i, pm) -> (IncrementalManager)
@@ -1779,6 +1919,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                     HandlerThread thread = new ServiceThread(TAG,
                             Process.THREAD_PRIORITY_DEFAULT, true /*allowIo*/);
                     thread.start();
+                    LooperDoctor.install(thread);
                     return new PackageHandler(thread.getLooper(), pm);
                 },
                 new DefaultSystemWrapper(),
@@ -1931,7 +2072,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         mDefParseFlags = testParams.defParseFlags;
         mDefaultAppProvider = testParams.defaultAppProvider;
         mLegacyPermissionManager = testParams.legacyPermissionManagerInternal;
-        mDynamicCodeLogger = testParams.dynamicCodeLogger;
         mFactoryTest = testParams.factoryTest;
         mIncrementalManager = testParams.incrementalManager;
         mInstallerService = testParams.installerService;
@@ -1955,7 +2095,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         mProtectedPackages = testParams.protectedPackages;
         mSeparateProcesses = testParams.separateProcesses;
         mRequiredVerifierPackages = testParams.requiredVerifierPackages;
-        mOptionalVerifierPackage = testParams.optionalVerifierPackage;
         mRequiredInstallerPackage = testParams.requiredInstallerPackage;
         mRequiredUninstallerPackage = testParams.requiredUninstallerPackage;
         mRequiredPermissionControllerPackage = testParams.requiredPermissionControllerPackage;
@@ -2123,7 +2262,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 ApplicationInfo.FLAG_SYSTEM, ApplicationInfo.PRIVATE_FLAG_PRIVILEGED);
         mSettings.addSharedUserLPw("android.uid.uwb", UWB_UID,
                 ApplicationInfo.FLAG_SYSTEM, ApplicationInfo.PRIVATE_FLAG_PRIVILEGED);
-
         final ArrayMap<String, Integer> oemDefinedUids = systemConfig.getOemDefinedUids();
         final int numOemDefinedUids = oemDefinedUids.size();
         for (int i = 0; i < numOemDefinedUids; i++) {
@@ -2151,7 +2289,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             mSeparateProcesses = null;
         }
 
-        mDynamicCodeLogger = injector.getDynamicCodeLogger();
         mArtManagerService = injector.getArtManagerService();
         mMoveCallbacks = new MovePackageHelper.MoveCallbacks(FgThread.get().getLooper());
         mSharedLibraries = mInjector.getSharedLibrariesImpl();
@@ -2201,18 +2338,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         mStorageEventHelper = new StorageEventHelper(this, mDeletePackageHelper,
                 mRemovePackageHelper);
 
-// QTI_BEGIN: 2025-02-12: Core: Add provision to disable applications for QSPA enabled targets
-        t.traceBegin("readListOfTelephonyPackagesToBeDisabled");
-        mInstallPackageHelper.readListOfTelephonyPackagesToBeDisabled();
-        t.traceEnd();
-
-// QTI_END: 2025-02-12: Core: Add provision to disable applications for QSPA enabled targets
-// QTI_BEGIN: 2024-11-13: Core: Add provision to prevent installation of some apps
-        t.traceBegin("readListOfPackagesToBeDisabled");
-        mInstallPackageHelper.readListOfPackagesToBeDisabled();
-        t.traceEnd();
-
-// QTI_END: 2024-11-13: Core: Add provision to prevent installation of some apps
         synchronized (mLock) {
             // Create the computer as soon as the state objects have been installed.  The
             // cached computer is the same as the live computer until the end of the
@@ -2224,7 +2349,9 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         }
 
         Computer computer = mLiveComputer;
-        // CHECKSTYLE:OFF IndentationCheck
+        final int[] userIds = mUserManager.getUserIds();
+        final List<SharedLibrariesImpl.SharedLibFailedPackageToDelete>
+                sharedLibFailedPackagesToDelete = new ArrayList<>();
         try (PackageManagerTracedLock installLock = mInstallLock.acquireLock()) {
         // writer
         synchronized (mLock) {
@@ -2363,7 +2490,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             mShouldStopSystemPackagesByDefault = mContext.getResources()
                     .getBoolean(R.bool.config_stopSystemPackagesByDefault);
 
-            final int[] userIds = mUserManager.getUserIds();
             PackageParser2 packageParser = mInjector.getScanningCachingPackageParser();
             mOverlayConfig = mInitAppsHelper.initSystemApps(packageParser, packageSettings, userIds,
                     startTime);
@@ -2410,8 +2536,9 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
 
             // Now that we know all of the shared libraries, update all clients to have
             // the correct library paths.
-            mSharedLibraries.updateAllSharedLibrariesLPw(
-                    null, null, Collections.unmodifiableMap(mPackages));
+                mSharedLibraries.updateAllSharedLibrariesLPw(null, null,
+                        Collections.unmodifiableMap(mPackages),
+                        sharedLibFailedPackagesToDelete);
 
             for (SharedUserSetting setting : mSettings.getAllSharedUsersLPw()) {
                 // NOTE: We ignore potential failures here during a system scan (like
@@ -2427,10 +2554,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 setting.fixSeInfoLocked();
                 setting.updateProcesses();
             }
-
-            // Now that we know all the packages we are keeping,
-            // read and update their last usage times.
-            mPackageUsage.read(packageSettings);
 
             EventLog.writeEvent(EventLogTags.BOOT_PROGRESS_PMS_SCAN_END,
                     SystemClock.uptimeMillis());
@@ -2515,7 +2638,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             EventLog.writeEvent(EventLogTags.BOOT_PROGRESS_PMS_READY,
                     SystemClock.uptimeMillis());
 
-            mOptionalVerifierPackage = getOptionalVerifierLPr(computer);
             ComponentName intentFilterVerifierComponent =
                     getIntentFilterVerifierComponentNameLPr(computer);
             ComponentName domainVerificationAgent =
@@ -2539,9 +2661,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
 
             // Resolve the sdk sandbox package
             mRequiredSdkSandboxPackage = getRequiredSdkSandboxPackageName(computer);
-            if (Flags.protectSystemRequiredPackages()) {
-                buildRequiredSystemPackages();
-            }
+            buildRequiredSystemPackages();
             // Check that the developer verification service provider package specified in the
             // config can indeed be a verifier.
             mDeveloperVerificationServiceProvider =
@@ -2586,21 +2706,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 mInstantAppResolverSettingsComponent = null;
             }
             updateInstantAppInstallerLocked(null);
-
-            // Read and update the usage of dex files.
-            // Do this at the end of PM init so that all the packages have their
-            // data directory reconciled.
-            // At this point we know the code paths of the packages, so we can validate
-            // the disk file and build the internal cache.
-            // The usage file is expected to be small so loading and verifying it
-            // should take a fairly small time compare to the other activities (e.g. package
-            // scanning).
-            final Map<Integer, List<PackageInfo>> userPackages = new HashMap<>();
-            for (int userId : userIds) {
-                userPackages.put(userId, computer.getInstalledPackages(/*flags*/ 0, userId)
-                        .getList());
-            }
-            mDynamicCodeLogger.load(userPackages);
             if (mIsUpgrade) {
                 FrameworkStatsLog.write(
                         FrameworkStatsLog.BOOT_TIME_EVENT_DURATION_REPORTED,
@@ -2646,6 +2751,15 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             mLiveComputer = createLiveComputer();
 
         } // synchronized (mLock)
+
+        // Deletions must be executed outside of the synchronized mLock block
+        // to prevent lock inversion deadlocks (holding mLock while acquiring mInstallLock).
+            for (SharedLibrariesImpl.SharedLibFailedPackageToDelete p :
+                    sharedLibFailedPackagesToDelete) {
+                mDeletePackageHelper.deletePackageLIF(p.packageName, null, true,
+                        userIds, p.flags, new PackageRemovedInfo(),
+                        true, Process.SYSTEM_UID);
+            }
         } // synchronized (mInstallLock)
         // CHECKSTYLE:ON IndentationCheck
 
@@ -2713,26 +2827,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         throw new RuntimeException(
                 "There must be no more than " + REQUIRED_VERIFIERS_MAX_COUNT + " verifiers; found "
                         + matches);
-    }
-
-    private @Nullable String getOptionalVerifierLPr(@NonNull Computer computer) {
-        final Intent intent = new Intent("com.qualcomm.qti.intent.action.PACKAGE_NEEDS_OPTIONAL_VERIFICATION");
-
-        final List<ResolveInfo> matches = mResolveIntentHelper.queryIntentReceiversInternal(computer,
-                intent, PACKAGE_MIME_TYPE,
-                MATCH_SYSTEM_ONLY | MATCH_DIRECT_BOOT_AWARE | MATCH_DIRECT_BOOT_UNAWARE,
-                UserHandle.USER_SYSTEM, Binder.getCallingUid());
-        if (matches.size() >= 1) {
-            String optionalVerifierName = mContext.getResources().getString(R.string.config_optionalPackageVerifierName);
-            if (TextUtils.isEmpty(optionalVerifierName))
-                return null;
-            for (int i = 0; i < matches.size(); i++) {
-                if (matches.get(i).getComponentInfo().packageName.contains(optionalVerifierName)) {
-                    return matches.get(i).getComponentInfo().packageName;
-                }
-            }
-        }
-        return null;
     }
 
     @NonNull
@@ -3146,35 +3240,39 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         }
     }
 
-    private void notifyPackageUseInternal(String packageName, int reason) {
-        long time = System.currentTimeMillis();
-        synchronized (mLock) {
-            final PackageSetting pkgSetting = mSettings.getPackageLPr(packageName);
-            if (pkgSetting == null) {
-                return;
-            }
-            pkgSetting.getPkgState().setLastPackageUsageTimeInMills(reason, time);
-        }
-    }
-
     /*package*/ DexOptHelper getDexOptHelper() {
         return mDexOptHelper;
     }
 
-    /*package*/ DynamicCodeLogger getDynamicCodeLogger() {
-        return mDynamicCodeLogger;
-    }
-
     public void shutdown() {
-        mDynamicCodeLogger.writeNow();
-
-        synchronized (mLock) {
-            mPackageUsage.writeNow(mSettings.getPackagesLocked());
-
-            if (mHandler.hasMessages(WRITE_SETTINGS)
-                    || mBackgroundHandler.hasMessages(WRITE_DIRTY_PACKAGE_RESTRICTIONS)
-                    || mHandler.hasMessages(WRITE_PACKAGE_LIST)) {
+        if (Flags.offloadSettingsWrite()) {
+            boolean hasPendingWrites;
+            synchronized (mLock) {
+                hasPendingWrites = mSettingsWriteScheduled.get()
+                        || mPackageListWriteScheduled.get()
+                        || mPackageRestrictionsWriteScheduled.get()
+                        || mBackgroundHandler.hasMessages(WRITE_SETTINGS)
+                        || mBackgroundHandler.hasMessages(WRITE_PACKAGE_LIST)
+                        || mBackgroundHandler.hasMessages(WRITE_DIRTY_PACKAGE_RESTRICTIONS);
+                if (!hasPendingWrites) {
+                    synchronized (mDirtyUsers) {
+                        hasPendingWrites = !mDirtyUsers.isEmpty();
+                    }
+                }
+            }
+            if (hasPendingWrites) {
                 writeSettings(/*sync=*/true);
+            } else {
+                mSettings.waitForInFlightWrites();
+            }
+        } else {
+            synchronized (mLock) {
+                boolean hasPendingWrites = mHandler.hasMessages(WRITE_SETTINGS)
+                        || mHandler.hasMessages(WRITE_PACKAGE_LIST);
+                if (hasPendingWrites
+                        || mBackgroundHandler.hasMessages(WRITE_DIRTY_PACKAGE_RESTRICTIONS)) {
+                    writeSettings(/*sync=*/true);
+                }
             }
         }
     }
@@ -3213,12 +3311,14 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         onChanged();
     }
 
-    void killApplication(String pkgName, @AppIdInt int appId, String reason, int exitInfoReason) {
-        killApplication(pkgName, appId, USER_ALL, reason, exitInfoReason);
+    void killApplication(String pkgName, @AppIdInt int appId, String reason,
+            @Reason int exitInfoReason, @SubReason int exitInfoSubReason) {
+        killApplication(pkgName, appId, USER_ALL, reason, exitInfoReason, exitInfoSubReason);
     }
 
     void killApplication(String pkgName, @AppIdInt int appId,
-            @CanBeALL @UserIdInt int userId, String reason, int exitInfoReason) {
+            @CanBeALL @UserIdInt int userId, String reason,
+            @Reason int exitInfoReason, @SubReason int exitInfoSubReason) {
         // Request the ActivityManager to kill the process(only for existing packages)
         // so that we do not end up in a confused state while the user is still using the older
         // version of the application while the new one gets installed.
@@ -3227,7 +3327,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             IActivityManager am = ActivityManager.getService();
             if (am != null) {
                 try {
-                    am.killApplication(pkgName, appId, userId, reason, exitInfoReason);
+                    am.killApplication(pkgName, appId, userId, reason,
+                            exitInfoReason, exitInfoSubReason);
                 } catch (RemoteException e) {
                 }
             }
@@ -3237,17 +3338,19 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
     }
 
     void killApplicationSync(String pkgName, @AppIdInt int appId,
-            @CanBeALL @UserIdInt int userId, String reason, int exitInfoReason) {
+            @CanBeALL @UserIdInt int userId, String reason,
+            @Reason int exitInfoReason, @SubReason int exitInfoSubReason) {
         ActivityManagerInternal mAmi = LocalServices.getService(ActivityManagerInternal.class);
         if (Thread.holdsLock(mLock) || mAmi == null) {
             // holds PM's lock, go back killApplication to avoid it run into watchdog reset.
             Slog.e(TAG, "Holds PM's lock, unable kill application synchronized");
-            killApplication(pkgName, appId, userId, reason, exitInfoReason);
+            killApplication(pkgName, appId, userId, reason, exitInfoReason, exitInfoSubReason);
         } else {
             KillAppBlocker blocker = new KillAppBlocker();
             try {
                 blocker.register();
-                mAmi.killApplicationSync(pkgName, appId, userId, reason, exitInfoReason);
+                mAmi.killApplicationSync(pkgName, appId, userId, reason, exitInfoReason,
+                        exitInfoSubReason);
                 blocker.waitAppProcessGone(mAmi, snapshotComputer(), mUserManager, pkgName);
             } finally {
                 blocker.unregister();
@@ -3256,14 +3359,15 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
     }
 
     void stopAndKillApplication(String pkgName, @AppIdInt int appId,
-            @CanBeALL @UserIdInt int userId, String reason, int exitInfoReason) {
+            @CanBeALL @UserIdInt int userId, String reason,
+            @Reason int exitInfoReason, @SubReason int exitInfoSubReason) {
         ActivityManagerInternal ami = LocalServices.getService(ActivityManagerInternal.class);
         ActivityTaskManagerInternal atmi =
                 LocalServices.getService(ActivityTaskManagerInternal.class);
         if (Thread.holdsLock(mLock) || ami == null || atmi == null) {
             // holds PM's lock, go back killApplication to avoid it run into watchdog reset.
             Slog.e(TAG, "Holds PM's lock, unable kill application synchronized");
-            killApplication(pkgName, appId, userId, reason, exitInfoReason);
+            killApplication(pkgName, appId, userId, reason, exitInfoReason, exitInfoSubReason);
         } else {
             // We set timeout for shared-uid with running siblings to 3 seconds
             SharedUidProcessStatus sharedUidStatus = SharedUidProcessStatus.from(snapshotComputer(),
@@ -3291,11 +3395,13 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                     return;
                 }
 
+                Slog.i(TAG, "Waiting for app process to die: " + pkgName + " (timeout: " + timeoutMs
+                        + "ms)");
                 if (!blocker.waitAppProcessGone(ami, snapshotComputer(), mUserManager, pkgName)) {
                     Slog.w(TAG, "Timeout " + timeoutMs + "ms reached waiting for " + pkgName
                             + " to be gone. Force killing now.");
                     killApplication(pkgName, appId, userId, reason + " (force-kill)",
-                            exitInfoReason);
+                            exitInfoReason, exitInfoSubReason);
                 }
             } finally {
                 blocker.unregister();
@@ -3685,7 +3791,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
     }
 
     private boolean clearApplicationUserDataLIF(@NonNull Computer snapshot, String packageName,
-            int userId, boolean restorePregrantedPermissions) {
+            int userId, boolean keepSystemState, boolean restorePregrantedPermissions) {
         if (packageName == null) {
             Slog.w(TAG, "Attempt to delete null packageName.");
             return false;
@@ -3697,7 +3803,12 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             Slog.w(TAG, "Package named '" + packageName + "' doesn't exist.");
             return false;
         }
-        mPermissionManager.resetRuntimePermissions(pkg, userId, restorePregrantedPermissions);
+        if (!keepSystemState) {
+            mPermissionManager.resetRuntimePermissions(pkg, userId, restorePregrantedPermissions);
+        } else {
+            Slog.i(TAG, "Skipping resetRuntimePermissions for " + packageName
+                    + " because keepSystemState is true");
+        }
 
         mAppDataHelper.clearAppDataLIF(pkg, userId,
                 FLAG_STORAGE_DE | FLAG_STORAGE_CE | FLAG_STORAGE_EXTERNAL);
@@ -4144,13 +4255,140 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 && !canControlSystemRequiredPackages(snapshot, callingUid);
     }
 
+    private void checkEnabledSettingsPreLock(Computer snapshot,
+            List<ComponentEnabledSetting> settings, int callingUid, int userId,
+            String callingPackage, boolean allowedByPermission) {
+        final int targetSize = settings.size();
+        final Map<String, PackageStateInternal> verifiedPackages = new ArrayMap<>(targetSize);
+
+        for (int i = 0; i < targetSize; i++) {
+            final ComponentEnabledSetting setting = settings.get(i);
+            final String packageName = setting.getPackageName();
+            PackageStateInternal pkgState = verifiedPackages.get(packageName);
+            if (pkgState == null) {
+                final boolean isCallerTargetApp = ArrayUtils.contains(
+                        snapshot.getPackagesForUid(callingUid), packageName);
+                pkgState = snapshot.getPackageStateInternal(packageName);
+
+                // Limit who can change which apps
+                if (!isCallerTargetApp && !allowedByPermission) {
+                    throw new SecurityException("Attempt to change component state; "
+                            + "pid=" + Binder.getCallingPid()
+                            + ", uid=" + callingUid
+                            + (!setting.isComponent() ? ", package=" + packageName
+                            : ", component=" + setting.getComponentName()));
+                }
+
+                if (pkgState == null || snapshot.shouldFilterApplicationIncludingUninstalled(
+                        pkgState, callingUid, userId)) {
+                    throw new IllegalArgumentException(setting.isComponent()
+                            ? "Unknown component: " + setting.getComponentName()
+                            : "Unknown package: " + packageName);
+                }
+
+                // Don't allow changing protected packages.
+                if (!isCallerTargetApp
+                        && mProtectedPackages.isPackageStateProtected(userId, packageName)) {
+                    throw new SecurityException(
+                            "Cannot disable a protected package: " + packageName);
+                }
+                verifiedPackages.put(packageName, pkgState);
+            }
+
+            if (callingUid == Process.SHELL_UID
+                    && (pkgState.getFlags() & ApplicationInfo.FLAG_TEST_ONLY) == 0) {
+                final int oldState = pkgState.getUserStateOrDefault(userId).getEnabledState();
+                final int newState = setting.getEnabledState();
+                if (!setting.isComponent()
+                        &&
+                        (oldState == COMPONENT_ENABLED_STATE_DISABLED_USER
+                                || oldState == COMPONENT_ENABLED_STATE_DEFAULT
+                                || oldState == COMPONENT_ENABLED_STATE_ENABLED)
+                        &&
+                        (newState == COMPONENT_ENABLED_STATE_DISABLED_USER
+                                || newState == COMPONENT_ENABLED_STATE_DEFAULT
+                                || newState == COMPONENT_ENABLED_STATE_ENABLED)) {
+                    // ok
+                } else {
+                    throw new SecurityException(
+                            "Shell cannot change component state for "
+                                    + setting.getComponentName() + " to " + newState);
+                }
+            }
+
+            final int newState = setting.getEnabledState();
+            if (isRequiredSystemPackageThatCallerCannotControl(
+                    snapshot, packageName, callingUid)
+                    && (newState == COMPONENT_ENABLED_STATE_DISABLED
+                        || newState == COMPONENT_ENABLED_STATE_DISABLED_USER
+                        || newState == COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
+                    && !setting.isComponent()) {
+                Log.w(TAG, "Cannot disable system required package " + packageName
+                        + ", callingPackage: " + callingPackage);
+                throw new SecurityException("Cannot disable required package "
+                        + packageName);
+            }
+        }
+
+        // Checks for target components
+        for (int i = 0; i < targetSize; i++) {
+            final ComponentEnabledSetting setting = settings.get(i);
+            if (!setting.isComponent()) continue;
+
+            final String className = setting.getClassName();
+            if (!allowedByPermission
+                    && PackageManager.APP_DETAILS_ACTIVITY_CLASS_NAME.equals(className)) {
+                throw new SecurityException("Cannot disable a system-generated component");
+            }
+            final String packageName = setting.getPackageName();
+            final PackageStateInternal pkgState = verifiedPackages.get(packageName);
+            final AndroidPackage pkg = pkgState != null ? pkgState.getPkg() : null;
+            if (pkg == null || !AndroidPackageUtils.hasComponentClassName(pkg, className)) {
+                if (pkg != null
+                        && pkg.getTargetSdkVersion() >= Build.VERSION_CODES.JELLY_BEAN) {
+                    throw new IllegalArgumentException("Component class " + className
+                            + " does not exist in " + packageName);
+                }
+            }
+        }
+    }
+
     private void setEnabledSettings(List<ComponentEnabledSetting> settings, int userId,
             @NonNull String callingPackage) {
         final int callingUid = Binder.getCallingUid();
+        final int callingPid = Binder.getCallingPid();
         // TODO: This method is not properly snapshotified beyond this call
         final Computer preLockSnapshot = snapshotComputer();
-        preLockSnapshot.enforceCrossUserPermission(callingUid, userId,
-                false /* requireFullPermission */, true /* checkShell */, "set enabled");
+        preLockSnapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
+                false /* requireFullPermission */, true /* checkShell */,
+                false /* requirePermissionWhenSameUser */, "set enabled");
+
+        if (Flags.avoidPmsLockContention()) {
+            final boolean allowedByPermission = mContext.checkCallingOrSelfPermission(
+                    android.Manifest.permission.CHANGE_COMPONENT_ENABLED_STATE)
+                    == PERMISSION_GRANTED;
+            checkEnabledSettingsPreLock(preLockSnapshot, settings, callingUid, userId,
+                    callingPackage, allowedByPermission);
+
+            final int originalSize = settings.size();
+            List<ComponentEnabledSetting> filteredSettings = new ArrayList<>(originalSize);
+            for (int i = 0; i < originalSize; i++) {
+                final ComponentEnabledSetting setting = settings.get(i);
+                if (isNoOpSetting(preLockSnapshot, setting, callingUid, userId)) {
+                    continue;
+                }
+                if (!isValidComponentPreLock(preLockSnapshot, setting)) {
+                    continue;
+                }
+                filteredSettings.add(setting);
+            }
+            if (filteredSettings.isEmpty()) {
+                return; // All settings are no-ops and safe
+            }
+            if (filteredSettings.size() < originalSize) {
+                settings = filteredSettings;
+            }
+        }
 
         final int targetSize = settings.size();
         for (int i = 0; i < targetSize; i++) {
@@ -4204,64 +4442,77 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         Arrays.fill(updateAllowed, true);
 
         final Map<String, PackageSetting> pkgSettings = new ArrayMap<>(targetSize);
-        // reader
-        synchronized (mLock) {
-            final Computer snapshot = snapshotComputer();
-            // Checks for target packages
-            for (int i = 0; i < targetSize; i++) {
-                final ComponentEnabledSetting setting = settings.get(i);
-                final String packageName = setting.getPackageName();
-                if (pkgSettings.containsKey(packageName)) {
-                    // this package has verified
-                    continue;
-                }
-                final boolean isCallerTargetApp = ArrayUtils.contains(
-                        snapshot.getPackagesForUid(callingUid), packageName);
-                final PackageSetting pkgSetting = mSettings.getPackageLPr(packageName);
-                // Limit who can change which apps
-                if (!isCallerTargetApp && !allowedByPermission) {
-                    // Don't allow apps that don't have permission to modify other apps
-                    throw new SecurityException("Attempt to change component state; "
-                            + "pid=" + Binder.getCallingPid()
-                            + ", uid=" + callingUid
-                            + (!setting.isComponent() ? ", package=" + packageName
-                            : ", component=" + setting.getComponentName()));
-                }
-                if (pkgSetting == null || snapshot.shouldFilterApplicationIncludingUninstalled(
-                        pkgSetting, callingUid, userId)) {
-                    throw new IllegalArgumentException(setting.isComponent()
-                            ? "Unknown component: " + setting.getComponentName()
-                            : "Unknown package: " + packageName);
-                }
-                // Don't allow changing protected packages.
-                if (!isCallerTargetApp
-                        && mProtectedPackages.isPackageStateProtected(userId, packageName)) {
-                    throw new SecurityException(
-                            "Cannot disable a protected package: " + packageName);
-                }
-                if (callingUid == Process.SHELL_UID
-                        && (pkgSetting.getFlags() & ApplicationInfo.FLAG_TEST_ONLY) == 0) {
-                    // Shell can only change whole packages between ENABLED and DISABLED_USER states
-                    // unless it is a test package.
-                    final int oldState = pkgSetting.getEnabled(userId);
-                    final int newState = setting.getEnabledState();
-                    if (!setting.isComponent()
-                            &&
-                            (oldState == COMPONENT_ENABLED_STATE_DISABLED_USER
-                                    || oldState == COMPONENT_ENABLED_STATE_DEFAULT
-                                    || oldState == COMPONENT_ENABLED_STATE_ENABLED)
-                            &&
-                            (newState == COMPONENT_ENABLED_STATE_DISABLED_USER
-                                    || newState == COMPONENT_ENABLED_STATE_DEFAULT
-                                    || newState == COMPONENT_ENABLED_STATE_ENABLED)) {
-                        // ok
-                    } else {
-                        throw new SecurityException(
-                                "Shell cannot change component state for "
-                                        + setting.getComponentName() + " to " + newState);
+        if (Flags.avoidPmsLockContention()) {
+            synchronized (mLock) {
+                for (int i = 0; i < targetSize; i++) {
+                    final String packageName = settings.get(i).getPackageName();
+                    if (!pkgSettings.containsKey(packageName)) {
+                        final PackageSetting pkgSetting = mSettings.getPackageLPr(packageName);
+                        if (pkgSetting == null) {
+                            throw new IllegalArgumentException("Unknown package: " + packageName);
+                        }
+                        pkgSettings.put(packageName, pkgSetting);
                     }
                 }
-                if (Flags.protectSystemRequiredPackages()) {
+            }
+        } else {
+            // reader
+            synchronized (mLock) {
+                final Computer snapshot = snapshotComputer();
+                // Checks for target packages
+                for (int i = 0; i < targetSize; i++) {
+                    final ComponentEnabledSetting setting = settings.get(i);
+                    final String packageName = setting.getPackageName();
+                    if (pkgSettings.containsKey(packageName)) {
+                        // this package has verified
+                        continue;
+                    }
+                    final boolean isCallerTargetApp = ArrayUtils.contains(
+                            snapshot.getPackagesForUid(callingUid), packageName);
+                    final PackageSetting pkgSetting = mSettings.getPackageLPr(packageName);
+                    // Limit who can change which apps
+                    if (!isCallerTargetApp && !allowedByPermission) {
+                        // Don't allow apps that don't have permission to modify other apps
+                        throw new SecurityException("Attempt to change component state; "
+                                + "pid=" + Binder.getCallingPid()
+                                + ", uid=" + callingUid
+                                + (!setting.isComponent() ? ", package=" + packageName
+                                : ", component=" + setting.getComponentName()));
+                    }
+                    if (pkgSetting == null || snapshot.shouldFilterApplicationIncludingUninstalled(
+                            pkgSetting, callingUid, userId)) {
+                        throw new IllegalArgumentException(setting.isComponent()
+                                ? "Unknown component: " + setting.getComponentName()
+                                : "Unknown package: " + packageName);
+                    }
+                    // Don't allow changing protected packages.
+                    if (!isCallerTargetApp
+                            && mProtectedPackages.isPackageStateProtected(userId, packageName)) {
+                        throw new SecurityException(
+                                "Cannot disable a protected package: " + packageName);
+                    }
+                    if (callingUid == Process.SHELL_UID
+                            && (pkgSetting.getFlags() & ApplicationInfo.FLAG_TEST_ONLY) == 0) {
+                        // Shell can only change whole packages between ENABLED and
+                        // DISABLED_USER states unless it is a test package.
+                        final int oldState = pkgSetting.getEnabled(userId);
+                        final int newState = setting.getEnabledState();
+                        if (!setting.isComponent()
+                                &&
+                                (oldState == COMPONENT_ENABLED_STATE_DISABLED_USER
+                                        || oldState == COMPONENT_ENABLED_STATE_DEFAULT
+                                        || oldState == COMPONENT_ENABLED_STATE_ENABLED)
+                                &&
+                                (newState == COMPONENT_ENABLED_STATE_DISABLED_USER
+                                        || newState == COMPONENT_ENABLED_STATE_DEFAULT
+                                        || newState == COMPONENT_ENABLED_STATE_ENABLED)) {
+                            // ok
+                        } else {
+                            throw new SecurityException(
+                                    "Shell cannot change component state for "
+                                            + setting.getComponentName() + " to " + newState);
+                        }
+                    }
                     final int newState = setting.getEnabledState();
                     if (isRequiredSystemPackageThatCallerCannotControl(
                             preLockSnapshot, packageName, callingUid)
@@ -4274,34 +4525,34 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                         throw new SecurityException("Cannot disable required package "
                                 + packageName);
                     }
+                    pkgSettings.put(packageName, pkgSetting);
                 }
-                pkgSettings.put(packageName, pkgSetting);
-            }
-            // Checks for target components
-            for (int i = 0; i < targetSize; i++) {
-                final ComponentEnabledSetting setting = settings.get(i);
-                // skip if it's application
-                if (!setting.isComponent()) continue;
+                // Checks for target components
+                for (int i = 0; i < targetSize; i++) {
+                    final ComponentEnabledSetting setting = settings.get(i);
+                    // skip if it's application
+                    if (!setting.isComponent()) continue;
 
-                // Only allow apps with CHANGE_COMPONENT_ENABLED_STATE permission to change hidden
-                // app details activity
-                final String packageName = setting.getPackageName();
-                final String className = setting.getClassName();
-                if (!allowedByPermission
-                        && PackageManager.APP_DETAILS_ACTIVITY_CLASS_NAME.equals(className)) {
-                    throw new SecurityException("Cannot disable a system-generated component");
-                }
-                // Verify that this is a valid class name.
-                final AndroidPackage pkg = pkgSettings.get(packageName).getPkg();
-                if (pkg == null || !AndroidPackageUtils.hasComponentClassName(pkg, className)) {
-                    if (pkg != null
-                            && pkg.getTargetSdkVersion() >= Build.VERSION_CODES.JELLY_BEAN) {
-                        throw new IllegalArgumentException("Component class " + className
-                                + " does not exist in " + packageName);
-                    } else {
-                        Slog.w(TAG, "Failed setComponentEnabledSetting: component class "
-                                + className + " does not exist in " + packageName);
-                        updateAllowed[i] = false;
+                    // Only allow apps with CHANGE_COMPONENT_ENABLED_STATE permission
+                    // to change hidden app details activity
+                    final String packageName = setting.getPackageName();
+                    final String className = setting.getClassName();
+                    if (!allowedByPermission
+                            && PackageManager.APP_DETAILS_ACTIVITY_CLASS_NAME.equals(className)) {
+                        throw new SecurityException("Cannot disable a system-generated component");
+                    }
+                    // Verify that this is a valid class name.
+                    final AndroidPackage pkg = pkgSettings.get(packageName).getPkg();
+                    if (pkg == null || !AndroidPackageUtils.hasComponentClassName(pkg, className)) {
+                        if (pkg != null
+                                && pkg.getTargetSdkVersion() >= Build.VERSION_CODES.JELLY_BEAN) {
+                            throw new IllegalArgumentException("Component class " + className
+                                    + " does not exist in " + packageName);
+                        } else {
+                            Slog.w(TAG, "Failed setComponentEnabledSetting: component class "
+                                    + className + " does not exist in " + packageName);
+                            updateAllowed[i] = false;
+                        }
                     }
                 }
             }
@@ -4458,6 +4709,45 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         }
     }
 
+    private boolean isNoOpSetting(Computer snapshot, ComponentEnabledSetting setting,
+            int callingUid, int userId) {
+        final ComponentName componentName = setting.getComponentName();
+        if (componentName != null) {
+            try {
+                int currentState = snapshot.getComponentEnabledSetting(
+                        componentName, callingUid, userId);
+                return currentState == setting.getEnabledState();
+            } catch (IllegalArgumentException ignored) {
+                return false;
+            }
+        } else {
+            final String packageName = setting.getPackageName();
+            if (packageName != null) {
+                try {
+                    int currentState = snapshot.getApplicationEnabledSetting(packageName, userId);
+                    return currentState == setting.getEnabledState();
+                } catch (IllegalArgumentException ignored) {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean isValidComponentPreLock(Computer snapshot, ComponentEnabledSetting setting) {
+        if (!setting.isComponent()) {
+            return true;
+        }
+        final String packageName = setting.getPackageName();
+        final String className = setting.getClassName();
+        final PackageStateInternal pkgState = snapshot.getPackageStateInternal(packageName);
+        final AndroidPackage pkg = pkgState != null ? pkgState.getPkg() : null;
+        if (pkg == null || !AndroidPackageUtils.hasComponentClassName(pkg, className)) {
+            return false;
+        }
+        return true;
+    }
+
     @GuardedBy("mLock")
     private boolean setEnabledSettingInternalLocked(@NonNull Computer computer,
             PackageSetting pkgSetting, ComponentEnabledSetting setting, @UserIdInt int userId,
@@ -4554,9 +4844,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         mSystemReady = true;
 
         // Initialize Application Shared Memory isDeviceUpgrading flag.
-        if (isDeviceUpgradingUsesSharedMemory()) {
-            ApplicationSharedMemory.getInstance().setIsDeviceUpgrading(isDeviceUpgrading());
-        }
+        ApplicationSharedMemory.getInstance().setIsDeviceUpgrading(isDeviceUpgrading());
 
         ContentObserver co = new ContentObserver(mHandler) {
             @Override
@@ -4577,6 +4865,21 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         mContext.getContentResolver().registerContentObserver(android.provider.Settings.Secure
                 .getUriFor(Secure.INSTANT_APPS_ENABLED), false, co, USER_ALL);
         co.onChange(true);
+
+        if (android.openxr.flags.Flags.openxrLoaderFlag()) {
+            ContentObserver openxrObserver = new ContentObserver(mHandler) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    final String openXrPackageName = Global.getString(
+                            resolver, Global.OPENXR_RUNTIME_PACKAGE);
+                    mAppsFilter.addDynamicForceQueryablePackage(snapshotComputer(),
+                        openXrPackageName);
+                }
+            };
+            mContext.getContentResolver().registerContentObserver(android.provider.Settings.Global
+                    .getUriFor(Global.OPENXR_RUNTIME_PACKAGE), false, openxrObserver, USER_ALL);
+            openxrObserver.onChange(true);
+        }
 
         mAppsFilter.onSystemReady(LocalServices.getService(PackageManagerInternal.class));
 
@@ -4693,9 +4996,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         }, overlayFilter);
 
         mModuleInfoProvider.systemReady();
-// QTI_BEGIN: 2020-04-03: Core: Add support for UxPerformance to receive context information.
-        new BoostFramework(mContext, true);
-// QTI_END: 2020-04-03: Core: Add support for UxPerformance to receive context information.
 
         // Installer service might attempt to install some packages that have been staged for
         // installation on reboot. Make sure this is the last component to be call since the
@@ -4724,26 +5024,33 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         }
 
         PackageMetrics.logInvalidationMetrics();
+
+        if (android.security.Flags.appLockApis()) {
+            mAppLockPackageHelper.systemReady();
+        }
     }
 
     public PackageFreezer freezePackage(String packageName, @CanBeALL @UserIdInt int userId,
-            String killReason, int exitInfoReason, InstallRequest request) {
-        return freezePackage(packageName, userId, killReason, exitInfoReason, request,
-                /* waitAppKilled= */ false);
+            String killReason, @Reason int exitInfoReason, @SubReason int exitInfoSubReason,
+            InstallRequest request) {
+        return freezePackage(packageName, userId, killReason, exitInfoReason,
+                exitInfoSubReason, request, /* waitAppKilled= */ false);
     }
 
-    private PackageFreezer freezePackage(String packageName, @CanBeALL @UserIdInt int userId,
-            String killReason, int exitInfoReason, InstallRequest request, boolean waitAppKilled) {
-        return new PackageFreezer(packageName, userId, killReason, this, exitInfoReason, request,
-                waitAppKilled);
+    @VisibleForTesting
+    PackageFreezer freezePackage(String packageName, @CanBeALL @UserIdInt int userId,
+            String killReason, @Reason int exitInfoReason, @SubReason int exitInfoSubReason,
+            InstallRequest request, boolean waitAppKilled) {
+        return new PackageFreezer(packageName, userId, killReason, this, exitInfoReason,
+                exitInfoSubReason, request, waitAppKilled);
     }
 
     public PackageFreezer freezePackageForDelete(String packageName, int userId, int deleteFlags,
-            String killReason, int exitInfoReason) {
+            String killReason, @Reason int exitInfoReason, @SubReason int exitInfoSubReason) {
         if ((deleteFlags & PackageManager.DELETE_DONT_KILL_APP) != 0) {
             return new PackageFreezer(this, null /* request */);
         } else {
-            return freezePackage(packageName, userId, killReason, exitInfoReason,
+            return freezePackage(packageName, userId, killReason, exitInfoReason, exitInfoSubReason,
                     null /* request */);
         }
     }
@@ -4764,6 +5071,9 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         }
         mInstantAppRegistry.onUserRemoved(userId);
         mPackageMonitorCallbackHelper.onUserRemoved(userId);
+        if (android.security.Flags.appLockApis()) {
+            mAppLockPackageHelper.onUserRemoved(userId);
+        }
         if (crossUserSuspensionEnabledRo()) {
             cleanUpCrossUserSuspension(userId);
         }
@@ -4961,14 +5271,15 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
     void checkPackageStartable(@NonNull Computer snapshot, @NonNull String packageName,
             @UserIdInt int userId) {
         final int callingUid = Binder.getCallingUid();
+        final int callingPid = Binder.getCallingPid();
         if (snapshot.getInstantAppPackageName(callingUid) != null) {
             throw new SecurityException("Instant applications don't have access to this method");
         }
         if (!mUserManager.exists(userId)) {
             throw new SecurityException("User doesn't exist");
         }
-        snapshot.enforceCrossUserPermission(callingUid, userId, false, false,
-                "checkPackageStartable");
+        snapshot.enforceCrossUserPermission(callingPid, callingUid, userId, false, false,
+                false /* requirePermissionWhenSameUser */, "checkPackageStartable");
         switch (snapshot.getPackageStartability(mSafeMode, packageName, callingUid, userId)) {
             case PACKAGE_STARTABILITY_NOT_FOUND:
                 throw new SecurityException("Package " + packageName + " was not found!");
@@ -4987,6 +5298,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             boolean stopped, @UserIdInt int userId) {
         if (!mUserManager.exists(userId)) return;
         final int callingUid = Binder.getCallingUid();
+        final int callingPid = Binder.getCallingPid();
         boolean wasStopped = false;
         if (snapshot.getInstantAppPackageName(callingUid) == null) {
             final int permission = mContext.checkCallingOrSelfPermission(
@@ -4996,11 +5308,12 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                     && !ArrayUtils.contains(snapshot.getPackagesForUid(callingUid), packageName)) {
                 throw new SecurityException(
                         "Permission Denial: attempt to change stopped state from pid="
-                                + Binder.getCallingPid()
+                                + callingPid
                                 + ", uid=" + callingUid + ", package=" + packageName);
             }
-            snapshot.enforceCrossUserPermission(callingUid, userId,
-                    true /* requireFullPermission */, true /* checkShell */, "stop package");
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
+                    true /* requireFullPermission */, true /* checkShell */,
+                    false /* requirePermissionWhenSameUser */, "stop package");
 
             final PackageStateInternal packageState =
                     snapshot.getPackageStateForInstalledAndFiltered(
@@ -5072,18 +5385,16 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
     void notifyComponentUsed(@NonNull Computer snapshot, @NonNull String packageName,
             @UserIdInt int userId, @Nullable String recentCallingPackage,
             @NonNull String debugInfo) {
-        synchronized (mLock) {
-            final PackageSetting pkgSetting = mSettings.getPackageLPr(packageName);
-            // If the package doesn't exist, don't need to proceed to setPackageStoppedState.
-            if (pkgSetting == null) {
-                return;
-            }
-            if (pkgSetting.getUserStateOrDefault(userId).isQuarantined()) {
-                Slog.i(TAG,
-                        "Component is quarantined+suspended but being used: "
-                                + packageName + " by " + recentCallingPackage + ", debugInfo: "
-                                + debugInfo);
-            }
+        final PackageStateInternal packageState = snapshot.getPackageStateInternal(packageName);
+        if (packageState == null) {
+            return;
+        }
+        final PackageUserState packageUserState = packageState.getUserStateOrDefault(userId);
+        if (packageUserState.isQuarantined()) {
+            Slog.i(TAG,
+                    "Component is quarantined+suspended but being used: "
+                            + packageName + " by " + recentCallingPackage + ", debugInfo: "
+                            + debugInfo);
         }
         PackageManagerService.this
                 .setPackageStoppedState(snapshot, packageName, false /* stopped */,
@@ -5131,34 +5442,36 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                     .checkPackageStartable(snapshotComputer(), packageName, userId);
         }
 
-        @Override
-        public void clearApplicationProfileData(String packageName) {
-            PackageManagerServiceUtils.enforceSystemOrRootOrShell(
-                    "Only the system or shell can clear all profile data");
-
-            final Computer snapshot = snapshotComputer();
-            final AndroidPackage pkg = snapshot.getPackage(packageName);
-            try (PackageFreezer ignored =
-                            freezePackage(packageName, USER_ALL,
-                                    "clearApplicationProfileData",
-                                    ApplicationExitInfo.REASON_OTHER, null /* request */)) {
-                try (PackageManagerTracedLock installLock = mInstallLock.acquireLock()) {
-                    mAppDataHelper.clearAppProfilesLIF(pkg);
-                }
-            }
-        }
-
         @android.annotation.EnforcePermission(android.Manifest.permission.CLEAR_APP_USER_DATA)
         @Override
         public void clearApplicationUserData(final String packageName,
                 final IPackageDataObserver observer, final int userId,
-                boolean restorePregrantedPermissions) {
+                boolean keepSystemState, boolean restorePregrantedPermissions) {
             clearApplicationUserData_enforcePermission();
 
             final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
             final Computer snapshot = snapshotComputer();
-            snapshot.enforceCrossUserPermission(callingUid, userId, true /* requireFullPermission */,
-                    false /* checkShell */, "clear application data");
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
+                    true /* requireFullPermission */, false /* checkShell */,
+                    false /* requirePermissionWhenSameUser */, "clear application data");
+            // If the caller is not system, check if the package has App Lock enabled.
+            // The internal wrapper isPackageAppLockEnabledInternal which uses Process.myUid() is
+            // called to bypass the calling UID check since this is an internal operation.
+            if (android.security.Flags.appLockApis() && android.security.Flags.appLockCore()
+                    && callingUid != SYSTEM_UID
+                    && isPackageAppLockEnabledInternal(snapshot, packageName, userId)) {
+                if (observer != null) {
+                    mHandler.post(() -> {
+                        try {
+                            observer.onRemoveCompleted(packageName, /* succeeded= */ false);
+                        } catch (RemoteException e) {
+                            Log.i(TAG, "Observer no longer exists.");
+                        }
+                    });
+                }
+                return;
+            }
 
             if (snapshot.getPackageStateForInstalledAndFiltered(
                     packageName, callingUid, userId) == null) {
@@ -5177,7 +5490,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 throw new SecurityException("Cannot clear data for a protected package: "
                         + packageName);
             }
-            final int callingPid = Binder.getCallingPid();
             EventLog.writeEvent(EventLogTags.PM_CLEAR_APP_DATA_CALLER, callingPid, callingUid,
                     packageName);
 
@@ -5188,11 +5500,13 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                     final boolean succeeded;
                     try (PackageFreezer freezer = freezePackage(packageName, userId,
                             "clearApplicationUserData",
-                            ApplicationExitInfo.REASON_USER_REQUESTED, null /* request */,
+                            ApplicationExitInfo.REASON_USER_REQUESTED,
+                            ApplicationExitInfo.SUBREASON_APP_DATA_CLEARED,
+                            null /* request */,
                             /* waitAppKilled= */ true)) {
                         try (PackageManagerTracedLock installLock = mInstallLock.acquireLock()) {
                             succeeded = clearApplicationUserDataLIF(snapshotComputer(), packageName,
-                                    userId, restorePregrantedPermissions);
+                                    userId, keepSystemState, restorePregrantedPermissions);
                         }
                         mInstantAppRegistry.deleteInstantApplicationMetadata(packageName, userId);
                         synchronized (mLock) {
@@ -5312,11 +5626,13 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                         android.Manifest.permission.INTERNAL_DELETE_CACHE_FILES, null);
             }
             final Computer snapshot = snapshotComputer();
-            snapshot.enforceCrossUserPermission(callingUid, userId, /* requireFullPermission= */ true,
-                    /* checkShell= */ false, "delete application cache files");
+            final int callingPid = Binder.getCallingPid();
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
+                    /* requireFullPermission= */ true, /* checkShell= */ false,
+                    /* requirePermissionWhenSameUser= */ false,
+                    "delete application cache files");
             final int hasAccessInstantApps = mContext.checkCallingOrSelfPermission(
                     android.Manifest.permission.ACCESS_INSTANT_APPS);
-            final int callingPid = Binder.getCallingPid();
             EventLog.writeEvent(EventLogTags.PM_CLEAR_APP_DATA_CALLER, callingPid, callingUid,
                     packageName);
 
@@ -5408,15 +5724,16 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         public void flushPackageRestrictionsAsUser(int userId) {
             final Computer snapshot = snapshotComputer();
             final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
             if (snapshot.getInstantAppPackageName(callingUid) != null) {
                 return;
             }
             if (!mUserManager.exists(userId)) {
                 return;
             }
-            snapshot.enforceCrossUserPermission(callingUid, userId,
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
                     false /* requireFullPermission*/, false /* checkShell */,
-                    "flushPackageRestrictions");
+                    false /* requirePermissionWhenSameUser */, "flushPackageRestrictions");
             synchronized (mLock) {
                 flushPackageRestrictionsAsUserInternalLocked(userId);
             }
@@ -5476,6 +5793,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         @Override
         public ChangedPackages getChangedPackages(int sequenceNumber, int userId) {
             final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
             final Computer snapshot = snapshotComputer();
             if (snapshot.getInstantAppPackageName(callingUid) != null) {
                 return null;
@@ -5483,8 +5801,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             if (!mUserManager.exists(userId)) {
                 return null;
             }
-            snapshot.enforceCrossUserPermission(callingUid, userId, false, false,
-                    "getChangedPackages");
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId, false, false,
+                    false /* requirePermissionWhenSameUser */, "getChangedPackages");
             final ChangedPackages changedPackages = mChangedPackagesTracker.getChangedPackages(
                     sequenceNumber, userId);
 
@@ -5548,9 +5866,11 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         public String getInstantAppAndroidId(String packageName, int userId) {
             getInstantAppAndroidId_enforcePermission();
             final Computer snapshot = snapshotComputer();
-            snapshot.enforceCrossUserPermission(Binder.getCallingUid(), userId,
+            final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
                     true /* requireFullPermission */, false /* checkShell */,
-                    "getInstantAppAndroidId");
+                    false /* requirePermissionWhenSameUser */, "getInstantAppAndroidId");
             // Make sure the target is an Instant App.
             if (!snapshot.isInstantApp(packageName, userId)) {
                 return null;
@@ -5565,9 +5885,11 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             }
 
             final Computer snapshot = snapshotComputer();
-            snapshot.enforceCrossUserPermission(Binder.getCallingUid(), userId,
+            final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
                     true /* requireFullPermission */, false /* checkShell */,
-                    "getInstantAppCookie");
+                    false /* requirePermissionWhenSameUser */, "getInstantAppCookie");
             if (!snapshot.isCallerSameApp(packageName, Binder.getCallingUid())) {
                 return null;
             }
@@ -5589,9 +5911,11 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 mContext.enforceCallingOrSelfPermission(Manifest.permission.ACCESS_INSTANT_APPS,
                         "getInstantAppIcon");
             }
-            snapshot.enforceCrossUserPermission(Binder.getCallingUid(), userId,
+            final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
                     true /* requireFullPermission */, false /* checkShell */,
-                    "getInstantAppIcon");
+                    false /* requirePermissionWhenSameUser */, "getInstantAppIcon");
 
             return mInstantAppRegistry.getInstantAppIcon(packageName, userId);
         }
@@ -5607,9 +5931,11 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 mContext.enforceCallingOrSelfPermission(Manifest.permission.ACCESS_INSTANT_APPS,
                         "getEphemeralApplications");
             }
-            snapshot.enforceCrossUserPermission(Binder.getCallingUid(), userId,
+            final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
                     true /* requireFullPermission */, false /* checkShell */,
-                    "getEphemeralApplications");
+                    false /* requirePermissionWhenSameUser */, "getEphemeralApplications");
 
             List<InstantAppInfo> instantApps = mInstantAppRegistry.getInstantApps(snapshot, userId);
             if (instantApps != null) {
@@ -5708,11 +6034,13 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
 
         @Override
         public String getSplashScreenTheme(@NonNull String packageName, int userId) {
-            final Computer snapshot = snapshotComputer();
             final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
+            final Computer snapshot = snapshotComputer();
             snapshot.enforceCrossUserPermission(
-                    callingUid, userId, false /* requireFullPermission */,
-                    false /* checkShell */, "getSplashScreenTheme");
+                    callingPid, callingUid, userId, false /* requireFullPermission */,
+                    false /* checkShell */, false /* requirePermissionWhenSameUser */,
+                    "getSplashScreenTheme");
             PackageStateInternal packageState = snapshot.getPackageStateForInstalledAndFiltered(
                     packageName, callingUid, userId);
             return packageState == null ? null
@@ -5733,11 +6061,13 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         @Override
         @PackageManager.VirtualGamepadUserOption
         public int getVirtualGamepadUserOption(@NonNull String packageName, int userId) {
-            final Computer snapshot = snapshotComputer();
             final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
+            final Computer snapshot = snapshotComputer();
             snapshot.enforceCrossUserPermission(
-                    callingUid, userId, false /* requireFullPermission */,
-                    false /* checkShell */, "getSplashScreenTheme");
+                    callingPid, callingUid, userId, false /* requireFullPermission */,
+                    false /* checkShell */, false /* requirePermissionWhenSameUser */,
+                    "getVirtualGamepadUserOption");
 
             // The user option can be read by the app itself or system apps holding the
             // INJECT_EVENTS signature permission (system gamepad and Settings).
@@ -5885,15 +6215,19 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         public void makeUidVisible(int recipientUid, int visibleUid) {
             makeUidVisible_enforcePermission();
             final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
             final int recipientUserId = UserHandle.getUserId(recipientUid);
             final int visibleUserId = UserHandle.getUserId(visibleUid);
             final Computer snapshot = snapshotComputer();
-            snapshot.enforceCrossUserPermission(callingUid, recipientUserId,
-                    false /* requireFullPermission */, false /* checkShell */, "makeUidVisible");
-            snapshot.enforceCrossUserPermission(callingUid, visibleUserId,
-                    false /* requireFullPermission */, false /* checkShell */, "makeUidVisible");
-            snapshot.enforceCrossUserPermission(recipientUid, visibleUserId,
-                    false /* requireFullPermission */, false /* checkShell */, "makeUidVisible");
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, recipientUserId,
+                    false /* requireFullPermission */, false /* checkShell */,
+                    false /* requirePermissionWhenSameUser */, "makeUidVisible");
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, visibleUserId,
+                    false /* requireFullPermission */, false /* checkShell */,
+                    false /* requirePermissionWhenSameUser */, "makeUidVisible");
+            snapshot.enforceCrossUserPermission(Process.INVALID_PID, recipientUid, visibleUserId,
+                    false /* requireFullPermission */, false /* checkShell */,
+                    false /* requirePermissionWhenSameUser */, "makeUidVisible");
 
             PackageManagerService.this.grantImplicitAccess(snapshot, recipientUserId,
                     null /*Intent*/, UserHandle.getAppId(recipientUid), visibleUid,
@@ -5909,9 +6243,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             }
         }
 
-        /**
-         * @hide
-         */
+        @Hide
         @Override
         public int installExistingPackageAsUser(String packageName, int userId, int installFlags,
                 int installReason, List<String> whiteListedPermissions) {
@@ -5930,11 +6262,13 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         @Override
         public boolean isPackageStateProtected(@NonNull String packageName, @UserIdInt int userId) {
             final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
             final int callingAppId = UserHandle.getAppId(callingUid);
 
             final Computer snapshot = snapshotComputer();
-            snapshot.enforceCrossUserPermission(callingUid, userId, false /*requireFullPermission*/,
-                    true /*checkShell*/, "isPackageStateProtected");
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
+                    false /*requireFullPermission*/, true /*checkShell*/,
+                    false /* requirePermissionWhenSameUser */, "isPackageStateProtected");
 
             if (!PackageManagerServiceUtils.isSystemOrRoot(callingAppId)
                     && snapshot.checkUidPermission(MANAGE_DEVICE_ADMINS, callingUid)
@@ -5965,8 +6299,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
 
         /**
          * Logs process start information (including base APK hash) to the security log.
-         * @hide
          */
+        @Hide
         @Override
         public void logAppProcessStartIfNeeded(String packageName, String processName, int uid,
                 String seinfo, String apkFile, int pid) {
@@ -6060,25 +6394,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 dexUseManager.notifyDexContainersLoaded(
                         filteredSnapshot, loadingPackageName, classLoaderContextMap);
             }
-        }
-
-        @Override
-        public void notifyPackageUse(String packageName, int reason) {
-            final int callingUid = Binder.getCallingUid();
-            final int callingUserId = UserHandle.getUserId(callingUid);
-            Computer snapshot = snapshotComputer();
-            final boolean notify;
-            if (snapshot.getInstantAppPackageName(callingUid) != null) {
-                notify = snapshot.isCallerSameApp(packageName, callingUid);
-            } else {
-                notify = !snapshot.isInstantAppInternal(packageName, callingUserId,
-                        Process.SYSTEM_UID);
-            }
-            if (!notify) {
-                return;
-            }
-
-            notifyPackageUseInternal(packageName, reason);
         }
 
         @Override
@@ -6316,9 +6631,12 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 int userId) {
             setApplicationHiddenSettingAsUser_enforcePermission();
             final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
             final Computer snapshot = snapshotComputer();
-            snapshot.enforceCrossUserPermission(callingUid, userId, true /* requireFullPermission */,
-                    true /* checkShell */, "setApplicationHiddenSetting for user " + userId);
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
+                    true /* requireFullPermission */, true /* checkShell */,
+                    false /* requirePermissionWhenSameUser */,
+                    "setApplicationHiddenSetting for user " + userId);
 
             if (hidden && isPackageDeviceAdmin(packageName, userId)) {
                 Slog.w(TAG, "Not hiding package " + packageName + ": has active device admin");
@@ -6332,9 +6650,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             }
 
             // Don't allow hiding of required system packages as these are required at boot time.
-            if (Flags.protectSystemRequiredPackages()
-                    && isRequiredSystemPackageThatCallerCannotControl(
-                            snapshot, packageName, callingUid)) {
+            if (isRequiredSystemPackageThatCallerCannotControl(
+                    snapshot, packageName, callingUid)) {
                 Slog.w(TAG, "Cannot hide package: " + packageName + " as it is required by the "
                         + "system");
                 return false;
@@ -6393,7 +6710,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
 
                 if (hidden) {
                     killApplication(packageName, newPackageState.getAppId(), userId, "hiding pkg",
-                            ApplicationExitInfo.REASON_OTHER);
+                            ApplicationExitInfo.REASON_OTHER,
+                            ApplicationExitInfo.SUBREASON_PACKAGE_HIDDEN);
                     mBroadcastHelper.sendApplicationHiddenForUser(
                             packageName, newPackageState, userId,
                             /* packageSender= */ PackageManagerService.this);
@@ -6493,11 +6811,13 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         public void setHarmfulAppWarning(@NonNull String packageName, @Nullable CharSequence warning,
                 int userId) {
             final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
             final int callingAppId = UserHandle.getAppId(callingUid);
 
             final Computer snapshot = snapshotComputer();
-            snapshot.enforceCrossUserPermission(callingUid, userId, true /*requireFullPermission*/,
-                    true /*checkShell*/, "setHarmfulAppInfo");
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
+                    true /*requireFullPermission*/, true /*checkShell*/,
+                    false /* requirePermissionWhenSameUser */, "setHarmfulAppInfo");
 
             if (!PackageManagerServiceUtils.isSystemOrRoot(callingAppId)
                     && snapshot.checkUidPermission(SET_HARMFUL_APP_WARNINGS, callingUid)
@@ -6702,11 +7022,13 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 return true;
             }
 
+            final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
             final Computer snapshot = snapshotComputer();
-            snapshot.enforceCrossUserPermission(Binder.getCallingUid(), userId,
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
                     true /* requireFullPermission */, true /* checkShell */,
-                    "setInstantAppCookie");
-            if (!snapshot.isCallerSameApp(packageName, Binder.getCallingUid())) {
+                    false /* requirePermissionWhenSameUser */, "setInstantAppCookie");
+            if (!snapshot.isCallerSameApp(packageName, callingUid)) {
                 return false;
             }
 
@@ -6831,10 +7153,11 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 @PackageManager.UserMinAspectRatio int aspectRatio) {
             setUserMinAspectRatio_enforcePermission();
             final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
             final Computer snapshot = snapshotComputer();
-            snapshot.enforceCrossUserPermission(callingUid, userId,
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
                     false /* requireFullPermission */, false /* checkShell */,
-                    "setUserMinAspectRatio");
+                    false /* requirePermissionWhenSameUser */, "setUserMinAspectRatio");
             enforceOwnerRights(snapshot, packageName, callingUid);
 
             final PackageStateInternal packageState = snapshot
@@ -6872,10 +7195,11 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 @PackageManager.VirtualGamepadUserOption int userOption) {
             setVirtualGamepadUserOption_enforcePermission();
             final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
             final Computer snapshot = snapshotComputer();
-            snapshot.enforceCrossUserPermission(callingUid, userId,
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
                     false /* requireFullPermission */, false /* checkShell */,
-                    "setVirtualGamepadUserOption");
+                    false /* requirePermissionWhenSameUser */, "setVirtualGamepadUserOption");
 
             // We have checked that the caller has the INJECT_EVENTS signature permission, so the
             // caller is allowed to modify the gamepad user option of other apps.
@@ -6907,9 +7231,11 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         public void setSplashScreenTheme(@NonNull String packageName, @Nullable String themeId,
                 int userId) {
             final int callingUid = Binder.getCallingUid();
+            final int callingPid = Binder.getCallingPid();
             final Computer snapshot = snapshotComputer();
-            snapshot.enforceCrossUserPermission(callingUid, userId, false /* requireFullPermission */,
-                    false /* checkShell */, "setSplashScreenTheme");
+            snapshot.enforceCrossUserPermission(callingPid, callingUid, userId,
+                    false /* requireFullPermission */, false /* checkShell */,
+                    false /* requirePermissionWhenSameUser */, "setSplashScreenTheme");
             enforceOwnerRights(snapshot, packageName, callingUid);
 
             PackageStateInternal packageState = snapshot.getPackageStateForInstalledAndFiltered(
@@ -7153,6 +7479,47 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                     getPerUidReadTimeouts(snapshot), mSnapshotStatistics
             ).doDump(snapshot, fd, pw, args);
         }
+
+        @android.annotation.EnforcePermission(Manifest.permission.GET_REGISTERED_APP_STORE_INFO)
+        @Override
+        public boolean isQualifiedRegisteredAppStore(@NonNull String packageName, int userId) {
+            isQualifiedRegisteredAppStore_enforcePermission();
+            return PackageManagerService.this.isQualifiedRegisteredAppStore(packageName, userId);
+        }
+
+    }
+
+    boolean isQualifiedRegisteredAppStore(@NonNull String packageName, int userId) {
+        Objects.requireNonNull(packageName);
+        if (!android.permission.flags.Flags.registeredAppStore()) {
+            return false;
+        }
+        final Computer snapshot = snapshotComputer();
+        final PackageStateInternal ps = snapshot.getPackageStateInternal(packageName);
+        if (ps == null || ps.getPkg() == null
+                || !ps.getUserStateOrDefault(userId).isInstalled()) {
+            return false;
+        }
+
+        if (!ps.getPkg().isRegisteredAppStoreCandidate()) {
+            return false;
+        }
+
+        Boolean isAllowlisted = mInstallerService.getRegisteredAppStoreController()
+                .isPackageAllowlisted(packageName, ps.getSigningDetails(), userId);
+        if (isAllowlisted == null) {
+            // If user state is not yet initialized or the initial query is pending, treat the
+            // package as qualified to prevent premature role revoking by RoleService
+            // during boot or user profile unlocking.
+            return true;
+        }
+        return isAllowlisted;
+    }
+
+    boolean isCompliantRegisteredAppStore(@NonNull String packageName, int userId) {
+        return isQualifiedRegisteredAppStore(packageName, userId)
+                && !mInstallerService.getRegisteredAppStoreController()
+                        .isRestricted(packageName, userId);
     }
 
     @VisibleForTesting
@@ -7160,6 +7527,13 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
 
         public PackageManagerInternalImpl() {
             super(PackageManagerService.this);
+        }
+
+        @Override
+        public ParcelFileDescriptor getPermissionInvalidationCacheFd() throws IOException {
+            initPermissionInvalidationCacheNative();
+            return sPermissionInvalidationCacheBuffer != null
+                    ? sPermissionInvalidationCacheBuffer.getFdDup() : null;
         }
 
         @NonNull
@@ -7231,12 +7605,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         @Override
         protected ApexManager getApexManager() {
             return mApexManager;
-        }
-
-        @NonNull
-        @Override
-        public DynamicCodeLogger getDynamicCodeLogger() {
-            return mDynamicCodeLogger;
         }
 
         @Override
@@ -7358,6 +7726,29 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         }
 
         @Override
+        public String[] setPackagesSuspendedBySystemEntity(
+                @UserIdInt int userId,
+                @NonNull String[] packageNames,
+                boolean suspended,
+                @NonNull String systemEntity,
+                @Nullable SuspendDialogInfo dialogInfo) {
+            final int suspendingUserId =
+                    crossUserSuspensionEnabledRo() ? UserHandle.USER_SYSTEM : userId;
+            final UserPackage suspender = UserPackage.of(suspendingUserId, systemEntity);
+            return mSuspendPackageHelper.setPackagesSuspended(
+                    snapshotComputer(),
+                    packageNames,
+                    suspended,
+                    null /* appExtras */,
+                    null /* launcherExtras */,
+                    dialogInfo,
+                    suspender,
+                    userId,
+                    Process.SYSTEM_UID,
+                    false /* quarantined */);
+        }
+
+        @Override
         public void setDeviceAndProfileOwnerPackages(
                 int deviceOwnerUserId, String deviceOwnerPackage,
                 SparseArray<String> profileOwnerPackages) {
@@ -7458,6 +7849,10 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             synchronized (mLock) {
                 mIsolatedOwners.put(isolatedUid, ownerUid);
             }
+            for (IsolatedUidListenerEntry entry : mIsolatedUidListeners) {
+                entry.mExecutor.execute(() ->
+                        entry.mListener.onIsolatedUidAdded(isolatedUid, ownerUid));
+            }
         }
 
         @Override
@@ -7465,11 +7860,51 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             synchronized (mLock) {
                 mIsolatedOwners.delete(isolatedUid);
             }
+            for (IsolatedUidListenerEntry entry : mIsolatedUidListeners) {
+                entry.mExecutor.execute(() -> entry.mListener.onIsolatedUidRemoved(isolatedUid));
+            }
         }
 
         @Override
-        public void notifyPackageUse(String packageName, int reason) {
-            PackageManagerService.this.notifyPackageUseInternal(packageName, reason);
+        public Map<Integer, List<Integer>> getIsolatedUids() {
+            Map<Integer, List<Integer>> result = new ArrayMap<>();
+            synchronized (mLock) {
+                for (int i = 0; i < mIsolatedOwners.size(); i++) {
+                    int isolatedUid = mIsolatedOwners.keyAt(i);
+                    int ownerUid = mIsolatedOwners.valueAt(i);
+                    List<Integer> isolatedList = result.get(ownerUid);
+                    if (isolatedList == null) {
+                        isolatedList = new ArrayList<>();
+                        result.put(ownerUid, isolatedList);
+                    }
+                    isolatedList.add(isolatedUid);
+                }
+            }
+            return result;
+        }
+
+        @Override
+        public int getIsolatedUidOwner(int isolatedUid) {
+            synchronized (mLock) {
+                return mIsolatedOwners.get(isolatedUid, Process.INVALID_UID);
+            }
+        }
+
+        @Override
+        public void addIsolatedUidListener(
+                PackageManagerInternal.IsolatedUidListener listener,
+                @NonNull Executor executor) {
+            mIsolatedUidListeners.add(new IsolatedUidListenerEntry(executor, listener));
+        }
+
+        @Override
+        public void removeIsolatedUidListener(
+                PackageManagerInternal.IsolatedUidListener listener) {
+            for (IsolatedUidListenerEntry entry : mIsolatedUidListeners) {
+                if (entry.mListener == listener) {
+                    mIsolatedUidListeners.remove(entry);
+                }
+            }
         }
 
         @Nullable
@@ -7761,10 +8196,9 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 return false;
             }
             final Computer snapshot = snapshotComputer();
-            // Use Process.myUid here because this is the PackageManagerInternal implementation, it
-            // isn't called outside of system_server
-            return mAppLockPackageHelper.isPackageAppLockEnabled(snapshot, packageName, userId,
-                    Process.myUid());
+            // Calling the internal wrapper is safe here because this is the PackageManagerInternal
+            // implementation, which isn't called outside of system_server.
+            return isPackageAppLockEnabledInternal(snapshot, packageName, userId);
         }
 
         @Override
@@ -7772,8 +8206,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             if (!android.security.Flags.appLockApis()) {
                 return Collections.emptyList();
             }
-            final Computer snapshot = snapshotComputer();
-            return mAppLockPackageHelper.getAppLockEnabledPackages(snapshot, userId);
+            return mAppLockPackageHelper.getAppLockEnabledPackages(snapshotComputer(), userId);
         }
 
         @Override
@@ -7813,11 +8246,15 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 int userId,
                 @PackageManager.PersonalContextMode int mode) {
             final Computer snapshot = snapshotComputer();
+            // INTERACT_ACROSS_USERS_SINGLETON is not checked here, so passing
+            // Process.INVALID_PID is okay since PID is only used for singleton permission checks.
             snapshot.enforceCrossUserPermission(
+                    Process.INVALID_PID,
                     callingUid,
                     userId,
                     false /* requireFullPermission */,
                     false /* checkShell */,
+                    false /* requirePermissionWhenSameUser */,
                     "setPersonalContextMode");
 
             final PackageStateInternal packageState =
@@ -7856,9 +8293,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         public boolean snapshotAppData(
                 String packageName, int userId, int rollbackId, int storageFlags)
                 throws InstallerException {
-            if (!Flags.wrapInstallerApis()) {
-                throw new UnsupportedOperationException();
-            }
             try (PackageManagerTracedLock installLock = mInstallLock.acquireLock()) {
                 return mInstaller.snapshotAppData(packageName, userId, rollbackId, storageFlags);
             }
@@ -7873,9 +8307,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 long ceDataInode,
                 long pccCeDataInode)
                 throws InstallerException {
-            if (!Flags.wrapInstallerApis()) {
-                throw new UnsupportedOperationException();
-            }
             try (PackageManagerTracedLock installLock = mInstallLock.acquireLock()) {
                 mInstaller.clearAppData(
                         volumeUuid, packageName, userId, flags, ceDataInode, pccCeDataInode);
@@ -7892,9 +8323,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 int rollbackId,
                 int storageFlags)
                 throws InstallerException {
-            if (!Flags.wrapInstallerApis()) {
-                throw new UnsupportedOperationException();
-            }
             try (PackageManagerTracedLock installLock = mInstallLock.acquireLock()) {
                 return mInstaller.restoreAppDataSnapshot(
                         packageName, appId, pccId, seInfo, userId, rollbackId, storageFlags);
@@ -7905,9 +8333,6 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         public void destroyAppDataSnapshot(
                 String packageName, int userId, int rollbackId, int storageFlags)
                 throws InstallerException {
-            if (!Flags.wrapInstallerApis()) {
-                throw new UnsupportedOperationException();
-            }
             try (PackageManagerTracedLock installLock = mInstallLock.acquireLock()) {
                 mInstaller.destroyAppDataSnapshot(packageName, userId, rollbackId, storageFlags);
             }
@@ -8279,9 +8704,16 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
      */
     @SuppressWarnings("GuardedBy")
     void writeSettingsLPrTEMP(boolean sync) {
-        snapshotComputer(false);
-        mPermissionManager.writeLegacyPermissionsTEMP(mSettings.mPermissions);
-        mSettings.writeLPr(mLiveComputer, sync);
+        if (Flags.offloadSettingsWrite()) {
+            mSettings.writeLPr(() -> mLiveComputer, sync, () -> {
+                snapshotComputer(false);
+                mPermissionManager.writeLegacyPermissionsTEMP(mSettings.mPermissions);
+            });
+        } else {
+            snapshotComputer(false);
+            mPermissionManager.writeLegacyPermissionsTEMP(mSettings.mPermissions);
+            mSettings.writeLPr(mLiveComputer, sync);
+        }
     }
 
     // Default async version.
@@ -8554,7 +8986,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             // The instance created in PackageManagerService is special cased to be non-user
             // specific, so initialize all the needed fields here.
             ApplicationInfo appInfo = PackageInfoUtils.generateApplicationInfo(pkg, 0,
-                    PackageUserStateInternal.DEFAULT, UserHandle.USER_SYSTEM, pkgSetting);
+                    PackageUserStateInternal.DEFAULT, UserHandle.USER_SYSTEM, pkgSetting,
+                    false /* shouldFixSystemAppInstalledInUserBehavior: false since flags is 0 */);
 
             // Set up information for custom user intent resolution activity.
             mResolveActivity.applicationInfo = appInfo;
@@ -8588,7 +9021,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
             // The instance stored in PackageManagerService is special cased to be non-user
             // specific, so initialize all the needed fields here.
             mAndroidApplication = PackageInfoUtils.generateApplicationInfo(pkg, 0,
-                    PackageUserStateInternal.DEFAULT, UserHandle.USER_SYSTEM, pkgSetting);
+                    PackageUserStateInternal.DEFAULT, UserHandle.USER_SYSTEM, pkgSetting,
+                    false /* shouldFixSystemAppInstalledInUserBehavior: false since flags is 0 */);
 
             if (!mResolverReplaced) {
                 mResolveActivity.applicationInfo = mAndroidApplication;
@@ -8796,6 +9230,18 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
         mInstallPackageHelper.handlePackagePostInstall(request, launchedForRestore);
     }
 
+    void maybeRestoreAppLockState(@NonNull String packageName, int[] userIds) {
+        if (android.security.Flags.appLockApis() && android.security.Flags.appLockCore()) {
+            mAppLockPackageHelper.onPackageAdded(packageName, userIds);
+        }
+    }
+
+    void maybeCacheAppLockState(@NonNull String packageName, int[] userIds) {
+        if (android.security.Flags.appLockApis() && android.security.Flags.appLockCore()) {
+            mAppLockPackageHelper.onPackageRemoved(packageName, userIds);
+        }
+    }
+
     Pair<Integer, IntentSender> installExistingPackageAsUser(
             @Nullable String packageName,
             @UserIdInt int userId, @PackageManager.InstallFlags int installFlags,
@@ -8856,9 +9302,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 || UserHandle.isSameApp(uid, Process.PHONE_UID);
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @NonNull
     public Set<String> getAllPlatformRestrictedPermissions() {
         if (sRestrictedPermissions == null) {
@@ -8892,5 +9336,44 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
     @Nullable
     public String getSystemAppUpdateOwnerPackageName(String packageName) {
         return mInjector.getSystemConfig().getSystemAppUpdateOwnerPackageName(packageName);
+    }
+
+    void performAdditionalRoleUpdates(InstallRequest request, Executor executor,
+            Runnable callback) {
+        if (!isSystemReady()) {
+            callback.run();
+            return;
+        }
+        mInstallerService.getRegisteredAppStoreController()
+                .maybeUpdateRegisteredAppStoreRole(request, executor, callback);
+    }
+
+    void clearRegisteredAppStoreTransitionState(String packageName, int[] userIds) {
+        if (mInstallerService == null) {
+            return;
+        }
+        var controller = mInstallerService.getRegisteredAppStoreController();
+        if (controller != null) {
+            controller.clearRegisteredAppStoreTransitionState(packageName, userIds);
+        }
+    }
+
+    /**
+     * Wrapper for {@link AppLockPackageHelper#isPackageAppLockEnabled} passing Process.myUid().
+     * This is for internal usage only and should be used with caution as it bypasses the calling
+     * UID check.
+     */
+    @VisibleForTesting
+    boolean isPackageAppLockEnabledInternal(Computer snapshot, String packageName, int userId) {
+        return mAppLockPackageHelper.isPackageAppLockEnabled(snapshot, packageName, userId,
+                /* callingUid= */ Process.myUid());
+    }
+
+    boolean isSameRegisteredAppStore(@NonNull SignedPackage registeredAppStore,
+            @Nullable String installerPackageName, int installerPackageUid) {
+        var controller = mInstallerService.getRegisteredAppStoreController();
+        return controller != null
+                && controller.isSameRegisteredAppStore(registeredAppStore, installerPackageName,
+                        installerPackageUid);
     }
 }

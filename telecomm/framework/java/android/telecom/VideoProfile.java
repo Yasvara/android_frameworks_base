@@ -12,15 +12,12 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License
- *
- * Changes from Qualcomm Innovation Center, Inc. are provided under the following license:
- * Copyright (c) 2025 Qualcomm Innovation Center, Inc. All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
 package android.telecom;
 
 import android.annotation.FloatRange;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.IntRange;
 import android.os.Parcel;
@@ -34,15 +31,15 @@ import java.lang.annotation.RetentionPolicy;
  */
 public class VideoProfile implements Parcelable {
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef({QUALITY_UNKNOWN, QUALITY_HIGH, QUALITY_MEDIUM, QUALITY_LOW, QUALITY_DEFAULT})
     public @interface VideoQuality {}
 
     /**
      * "Unknown" video quality.
-     * @hide
      */
+    @Hide
     public static final int QUALITY_UNKNOWN = 0;
     /**
      * "High" video quality.
@@ -64,14 +61,13 @@ public class VideoProfile implements Parcelable {
      */
     public static final int QUALITY_DEFAULT = 4;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(
             flag = true,
             prefix = { "STATE_" },
             value = {STATE_AUDIO_ONLY, STATE_TX_ENABLED, STATE_RX_ENABLED, STATE_BIDIRECTIONAL,
-                    STATE_PAUSED, STATE_ALT_TX_ENABLED, STATE_ALT_RX_ENABLED,
-                    STATE_ALT_BIDIRECTIONAL, STATE_DUAL_BIDIRECTIONAL})
+                    STATE_PAUSED})
     public @interface VideoState {}
 
     /**
@@ -123,31 +119,6 @@ public class VideoProfile implements Parcelable {
      * Video is paused.
      */
     public static final int STATE_PAUSED = 0x4;
-
-    /**
-     * Video transmission is enabled for alternate stream
-     * @hide
-     */
-    public static final int STATE_ALT_TX_ENABLED = 0x8;
-
-    /**
-     * Video reception is enabled for alternate stream
-     * @hide
-     */
-    public static final int STATE_ALT_RX_ENABLED = 0x10;
-
-    /**
-     * Video signal is bi-directional for alternate stream
-     * @hide
-     */
-    public static final int STATE_ALT_BIDIRECTIONAL = STATE_ALT_TX_ENABLED | STATE_ALT_RX_ENABLED;
-
-    /**
-     * Video signal is bi-directional for main and alternate stream
-     * @hide
-     */
-    public static final int STATE_DUAL_BIDIRECTIONAL =
-            STATE_BIDIRECTIONAL | STATE_ALT_BIDIRECTIONAL;
 
     private final int mVideoState;
 
@@ -281,10 +252,6 @@ public class VideoProfile implements Parcelable {
 
             if (isPaused(videoState)) {
                 sb.append(" Pause");
-            }
-
-            if (videoState == STATE_DUAL_BIDIRECTIONAL) {
-                sb.append(" Dual VT");
             }
         }
 

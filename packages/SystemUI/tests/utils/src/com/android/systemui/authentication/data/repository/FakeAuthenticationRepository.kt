@@ -16,6 +16,7 @@
 
 package com.android.systemui.authentication.data.repository
 
+import android.annotation.UserIdInt
 import android.os.UserHandle
 import android.util.Log
 import com.android.internal.widget.LockPatternUtils
@@ -29,6 +30,8 @@ import com.android.systemui.authentication.shared.model.AuthenticationPatternCoo
 import com.android.systemui.authentication.shared.model.AuthenticationResult
 import com.android.systemui.authentication.shared.model.AuthenticationResultModel
 import com.android.systemui.dagger.SysUISingleton
+import com.android.systemui.user.data.repository.FakeUserRepositoryModule
+import com.android.systemui.user.data.repository.UserRepository
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -45,8 +48,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.currentTime
 
-class FakeAuthenticationRepository(private val currentTimeMs: () -> Long) :
-    AuthenticationRepository {
+class FakeAuthenticationRepository(
+    private val userRepository: UserRepository,
+    private val currentTimeMs: () -> Long,
+) : AuthenticationRepository {
+    private val selectedUserId: Int
+        @UserIdInt get() = userRepository.getSelectedUserInfo().id
 
     override val hintedPinLength: Int = HINTING_PIN_LENGTH
 
@@ -87,6 +94,7 @@ class FakeAuthenticationRepository(private val currentTimeMs: () -> Long) :
     private var securityMode: SecurityMode = DEFAULT_AUTHENTICATION_METHOD.toSecurityMode()
 
     var lockoutStartedReportCount = 0
+    var checkCredentialUserIdOverride: Int? = null
 
     private val credentialCheckingMutex = Mutex(locked = false)
 
@@ -122,6 +130,7 @@ class FakeAuthenticationRepository(private val currentTimeMs: () -> Long) :
 
     override suspend fun reportAuthenticationAttempt(
         result: AuthenticationResult,
+        userId: Int,
         isDuplicate: Boolean,
     ) {
         when (result) {
@@ -153,7 +162,7 @@ class FakeAuthenticationRepository(private val currentTimeMs: () -> Long) :
 
     private var deferred: CompletableDeferred<Unit>? = null
 
-    override suspend fun reportLockoutStarted(duration: Duration) {
+    override suspend fun reportLockoutStarted(duration: Duration, userId: Int) {
         _lockoutEndTime = (currentTime + duration).takeIf { duration.isPositive() }
         hasLockoutOccurred.value = true
         lockoutStartedReportCount++
@@ -181,8 +190,9 @@ class FakeAuthenticationRepository(private val currentTimeMs: () -> Long) :
 
     override suspend fun checkCredential(
         credential: LockscreenCredential,
-        onEarlyMatched: () -> Unit,
+        onEarlyMatched: (Int) -> Unit,
     ): AuthenticationResultModel {
+        val userId = checkCredentialUserIdOverride ?: selectedUserId
         return credentialCheckingMutex.withLock {
             Log.d(
                 TAG,
@@ -193,6 +203,7 @@ class FakeAuthenticationRepository(private val currentTimeMs: () -> Long) :
                     isSuccessful = false,
                     lockoutDuration = Duration.ZERO,
                     isDuplicate = true,
+                    userId = userId,
                 )
             }
             Log.d(TAG, "checking credential")
@@ -211,7 +222,7 @@ class FakeAuthenticationRepository(private val currentTimeMs: () -> Long) :
             Log.d(TAG, "checked credential, isSuccessful: $isSuccessful")
 
             if (isSuccessful) {
-                onEarlyMatched()
+                onEarlyMatched(userId)
                 deferred?.let {
                     it.await()
                     deferred = null
@@ -223,15 +234,24 @@ class FakeAuthenticationRepository(private val currentTimeMs: () -> Long) :
                     return@checkCredential AuthenticationResultModel(
                         isSuccessful = false,
                         lockoutDuration = it,
+                        userId = userId,
                     )
                 }
             }
 
             val failedAttempts = _failedAuthenticationAttempts.value
             if (isSuccessful || failedAttempts < MAX_FAILED_AUTH_TRIES_BEFORE_LOCKOUT - 1) {
-                AuthenticationResultModel(isSuccessful, lockoutDuration = Duration.ZERO)
+                AuthenticationResultModel(
+                    isSuccessful,
+                    lockoutDuration = Duration.ZERO,
+                    userId = userId,
+                )
             } else {
-                AuthenticationResultModel(isSuccessful = false, lockoutDuration = LOCKOUT_DURATION)
+                AuthenticationResultModel(
+                    isSuccessful = false,
+                    lockoutDuration = LOCKOUT_DURATION,
+                    userId = userId,
+                )
             }
         }
     }
@@ -359,12 +379,17 @@ class FakeAuthenticationRepository(private val currentTimeMs: () -> Long) :
     }
 }
 
-@Module(includes = [FakeAuthenticationRepositoryModule.Bindings::class])
+@Module(
+    includes = [FakeAuthenticationRepositoryModule.Bindings::class, FakeUserRepositoryModule::class]
+)
 object FakeAuthenticationRepositoryModule {
     @Provides
     @SysUISingleton
-    fun provideFake(scope: TestScope) =
-        FakeAuthenticationRepository(currentTimeMs = { scope.currentTime })
+    fun provideFake(userRepository: UserRepository, scope: TestScope) =
+        FakeAuthenticationRepository(
+            userRepository = userRepository,
+            currentTimeMs = { scope.currentTime },
+        )
 
     @Module
     interface Bindings {

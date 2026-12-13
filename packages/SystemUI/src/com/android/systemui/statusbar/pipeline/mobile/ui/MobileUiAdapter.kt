@@ -14,15 +14,8 @@
  * limitations under the License.
  */
 
-/**
- * Changes from Qualcomm Innovation Center are provided under the following license:
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
- */
-
 package com.android.systemui.statusbar.pipeline.mobile.ui
 
-import android.telephony.TelephonyManager
 import com.android.app.tracing.coroutines.launchTraced as launch
 import com.android.systemui.CoreStartable
 import com.android.systemui.dagger.SysUISingleton
@@ -32,11 +25,11 @@ import com.android.systemui.statusbar.phone.ui.StatusBarIconController
 import com.android.systemui.statusbar.pipeline.mobile.StatusBarMobileIconKairos
 import com.android.systemui.statusbar.pipeline.mobile.domain.interactor.MobileIconsInteractor
 import com.android.systemui.statusbar.pipeline.mobile.ui.viewmodel.MobileIconsViewModel
+import com.android.systemui.util.kotlin.collectDirect
 import dagger.Lazy
 import java.io.PrintWriter
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 
 /**
@@ -56,11 +49,9 @@ constructor(
     val mobileIconsViewModel: Lazy<MobileIconsViewModel>,
     private val logger: MobileViewLogger,
     @Application private val scope: CoroutineScope,
-    private val telephonyManager: TelephonyManager,
 ) : CoreStartable {
     private var isCollecting: Boolean = false
     private var lastValue: List<Int>? = null
-    private var isMultiSimEnabled: Boolean = telephonyManager.isMultiSimEnabled()
 
     private var shadeCarrierGroupController: ShadeCarrierGroupController? = null
 
@@ -74,7 +65,7 @@ constructor(
                     mobileIconsViewModel.get().isStackable,
                     ::Pair,
                 )
-                .collectLatest { (subIds, isStackable) ->
+                .collectDirect { (subIds, isStackable) ->
                     logger.logUiAdapterSubIdsSentToIconController(subIds, isStackable)
                     lastValue = subIds
                     if (isStackable) {
@@ -98,9 +89,5 @@ constructor(
     override fun dump(pw: PrintWriter, args: Array<out String>) {
         pw.println("isCollecting=$isCollecting")
         pw.println("Last values sent to icon controller: $lastValue")
-    }
-
-    private fun isMultiSimConfigChanged(): Boolean {
-        return isMultiSimEnabled != telephonyManager.isMultiSimEnabled()
     }
 }

@@ -19,12 +19,6 @@ package com.android.server.wm;
 import static android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN;
 import static android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSET;
 import static android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayRotationProto.FIXED_TO_USER_ROTATION_MODE;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayRotationProto.FROZEN_TO_USER_ROTATION;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayRotationProto.IS_FIXED_TO_USER_ROTATION;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayRotationProto.LAST_ORIENTATION;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayRotationProto.ROTATION;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayRotationProto.USER_ROTATION;
 import static android.view.Display.TYPE_EXTERNAL;
 import static android.view.Display.TYPE_OVERLAY;
 import static android.view.Display.TYPE_VIRTUAL;
@@ -32,6 +26,12 @@ import static android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_SEAMLES
 
 import static com.android.internal.protolog.WmProtoLogGroups.WM_DEBUG_ORIENTATION;
 import static com.android.internal.protolog.WmProtoLogGroups.WM_DEBUG_ORIENTATION_CHANGE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayRotationProto.FIXED_TO_USER_ROTATION_MODE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayRotationProto.FROZEN_TO_USER_ROTATION;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayRotationProto.IS_FIXED_TO_USER_ROTATION;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayRotationProto.LAST_ORIENTATION;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayRotationProto.ROTATION;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayRotationProto.USER_ROTATION;
 import static com.android.server.policy.WindowManagerPolicy.WindowManagerFuncs.LID_OPEN;
 import static com.android.server.wm.DisplayRotationReversionController.REVERSION_TYPE_CAMERA_COMPAT;
 import static com.android.server.wm.DisplayRotationReversionController.REVERSION_TYPE_HALF_FOLD;
@@ -44,17 +44,14 @@ import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.ActivityManager;
-import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ActivityInfo.ScreenOrientation;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.database.ContentObserver;
-import android.hardware.display.DeviceProductInfo;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -66,6 +63,7 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.provider.Settings;
+import android.tracing.changelogging.TrackedField;
 import android.util.ArraySet;
 import android.util.RotationUtils;
 import android.util.Slog;
@@ -73,9 +71,8 @@ import android.util.TimeUtils;
 import android.util.proto.ProtoOutputStream;
 import android.view.DisplayAddress;
 import android.view.IWindowManager;
-import android.view.Display;
 import android.view.Surface;
-import android.window.DesktopExperienceFlags;
+import android.window.DisplayAreaInfo;
 import android.window.TransitionRequestInfo;
 import android.window.WindowContainerTransaction;
 
@@ -125,8 +122,6 @@ public class DisplayRotation {
     private final DisplayWindowSettings mDisplayWindowSettings;
     private final Context mContext;
     private final Object mLock;
-    private final boolean overrideMirroring;
-    private final boolean isBuiltin;
     @Nullable
     private final DisplayRotationImmersiveAppCompatPolicy mCompatPolicyForImmersiveApps;
 
@@ -159,6 +154,7 @@ public class DisplayRotation {
      * @see #updateOrientationFromApp
      */
     @ScreenOrientation
+    @TrackedField(proto = LAST_ORIENTATION)
     private int mLastOrientation = SCREEN_ORIENTATION_UNSPECIFIED;
 
     /**
@@ -167,6 +163,7 @@ public class DisplayRotation {
      * @see #updateRotationUnchecked
      */
     @Surface.Rotation
+    @TrackedField(proto = ROTATION)
     private int mRotation;
 
     @VisibleForTesting
@@ -223,6 +220,7 @@ public class DisplayRotation {
     private int mUserRotationMode = WindowManagerPolicy.USER_ROTATION_FREE;
 
     @Surface.Rotation
+    @TrackedField(proto = USER_ROTATION)
     private int mUserRotation = Surface.ROTATION_0;
 
     private static final int CAMERA_ROTATION_DISABLED = 0;
@@ -239,37 +237,13 @@ public class DisplayRotation {
      * regardless of all other states (including app requested orientation). {@code true} the
      * display rotation should be fixed to user specified rotation, {@code false} otherwise.
      */
+    @TrackedField(proto = FIXED_TO_USER_ROTATION_MODE)
     private int mFixedToUserRotation = IWindowManager.FIXED_TO_USER_ROTATION_DEFAULT;
 
     private int mDemoHdmiRotation;
     private int mDemoRotation;
     private boolean mDemoHdmiRotationLock;
     private boolean mDemoRotationLock;
-
-    /**
-     * Broadcast Action: WiFi Display video is enabled or disabled
-     *
-     * <p>The intent will have the following extra values:</p>
-     * <ul>
-     *    <li><em>state</em> - 0 for disabled, 1 for enabled. </li>
-     * </ul>
-     */
-
-    private static final String ACTION_WIFI_DISPLAY_VIDEO =
-                    "org.codeaurora.intent.action.WIFI_DISPLAY_VIDEO";
-
-    /**
-     * Broadcast Permission for Wifi Display
-     */
-
-    private static final String WIFI_DISPLAY_PERMISSION =
-                    "com.qualcomm.permission.wfd.QC_WFD";
-
-    /**
-     * Wifi Display specific variables
-     */
-    private boolean mWifiDisplayConnected = false;
-    private int mWifiDisplayRotation = -1;
 
     DisplayRotation(WindowManagerService service, DisplayContent displayContent,
             DisplayAddress displayAddress, @NonNull DeviceStateController deviceStateController,
@@ -307,13 +281,7 @@ public class DisplayRotation {
         mRotation = defaultRotation;
 
         mDisplayRotationCoordinator = displayRotationCoordinator;
-
-        overrideMirroring =
-                SystemProperties.getBoolean("vendor.display.override_mirroring_rotation", false);
-
-        isBuiltin = (displayContent.mDisplay.getType() == Display.TYPE_INTERNAL);
-
-        if ( (overrideMirroring && isBuiltin) ||  isDefaultDisplay) {
+        if (isDefaultDisplay) {
             mDisplayRotationCoordinator.setDefaultDisplayDefaultRotation(mRotation);
         }
         mDefaultDisplayRotationChangedCallback = this::updateRotationAndSendNewConfigIfChanged;
@@ -325,7 +293,7 @@ public class DisplayRotation {
                     displayContent.getDisplayId(), mDefaultDisplayRotationChangedCallback);
         }
 
-        if ( (overrideMirroring && isBuiltin) ||  isDefaultDisplay) {
+        if (useDefaultSettingsProvider()) {
             final Handler uiHandler = UiThread.getHandler();
             mOrientationListener =
                     new OrientationListener(mContext, uiHandler, defaultRotation);
@@ -337,56 +305,11 @@ public class DisplayRotation {
             } else {
                 mFoldController = null;
             }
-            if (DesktopExperienceFlags.ENABLE_AUTO_ROTATE_ON_SLATE_STATE.isTrue()
-                    && mSupportAutoRotation && mDeviceStateController.isLaptop()) {
+            if (mSupportAutoRotation && mDeviceStateController.isLaptop()) {
                 mLaptopController = new LaptopController();
             } else {
                 mLaptopController = null;
             }
-
-            /* Register for WIFI Display Intents in a separate thread
-             * to avoid possible deadlock between ActivityManager and
-             * WindowManager global locks*/
-            Thread t = new Thread(){
-                public void run() {
-                    context.registerReceiver(new BroadcastReceiver(){
-                        public void onReceive(Context context, Intent intent) {
-                            String action = intent.getAction();
-                            if (action.equals(ACTION_WIFI_DISPLAY_VIDEO)) {
-                                int state = intent.getIntExtra("state", 0);
-                                if(state == 1) {
-                                    mWifiDisplayConnected = true;
-                                } else {
-                                    mWifiDisplayConnected = false;
-                                }
-                                int rotation = intent.getIntExtra("wfd_UIBC_rot", -1);
-                                switch (rotation) {
-                                    case 0:
-                                        mWifiDisplayRotation = Surface.ROTATION_0;
-                                        break;
-                                    case 1:
-                                        mWifiDisplayRotation = Surface.ROTATION_90;
-                                        break;
-                                    case 2:
-                                        mWifiDisplayRotation = Surface.ROTATION_180;
-                                        break;
-                                    case 3:
-                                        mWifiDisplayRotation = Surface.ROTATION_270;
-                                        break;
-                                    default:
-                                        mWifiDisplayRotation = -1;
-                                }
-                                mService.updateRotation(true /* alwaysSendConfiguration */,
-                                        false/* forceRelayout */);
-                            }
-                        }
-                    }, new IntentFilter(ACTION_WIFI_DISPLAY_VIDEO),
-                        WIFI_DISPLAY_PERMISSION,
-                        UiThread.getHandler()
-                    , Context.RECEIVER_EXPORTED);
-                }
-            };
-            t.start();
         } else {
             mFoldController = null;
             mLaptopController = null;
@@ -461,7 +384,8 @@ public class DisplayRotation {
 
     @VisibleForTesting
     boolean useDefaultSettingsProvider() {
-        return isDefaultDisplay;
+        return isDefaultDisplay
+                && mDisplayContent.getDisplayInfo().type != android.view.Display.TYPE_EXTERNAL;
     }
 
     /**
@@ -707,17 +631,22 @@ public class DisplayRotation {
         mDisplayContent.setLayoutNeeded();
         mDisplayContent.mWaitingForConfig = true;
 
-        if (mDisplayContent.mTransitionController.isShellTransitionsEnabled()) {
+        if (!mDisplayContent.mTransitionController.isFlushing()) {
             final ActionChain chain = mService.mAtmService.mChainTracker.startTransit("updateRot");
             if (!chain.isCollecting()) {
                 if (mDisplayContent.getLastHasContent()) {
-                    final var endRotationInsetsState =
-                            com.android.window.flags.Flags.sendNewInsetsStateWithRotation()
-                                    ? mDisplayContent.getInsetsStateForRotation(mRotation) : null;
+                    final var endRotationInsetsState = mDisplayContent.getInsetsStateForRotation(
+                            mRotation);
                     final TransitionRequestInfo.DisplayChange change;
-                    if (com.android.window.flags.Flags.syncedDisplayModeUpdates()) {
-                        change = new TransitionRequestInfo.DisplayChange(mDisplayContent
-                                        .getDisplayAreaInfo());
+                    if (com.android.graphics.surfaceflinger.flags.Flags.modesetMultiDisplay()) {
+                        final DisplayAreaInfo displayAreaInfo =
+                                mDisplayContent.getDisplayAreaInfo();
+                        // Pre-populate target rotation config because layout deferral
+                        // during transition collection might cause getDisplayAreaInfo()
+                        // to return stale config.
+                        mDisplayContent.computeScreenConfiguration(displayAreaInfo.configuration,
+                                mRotation);
+                        change = new TransitionRequestInfo.DisplayChange(displayAreaInfo);
                         change.setStartRotation(oldRotation);
                         change.setEndInsetsState(endRotationInsetsState);
                     } else {
@@ -759,13 +688,11 @@ public class DisplayRotation {
             return;
         }
 
-        if (mDisplayContent.mTransitionController.isShellTransitionsEnabled()) {
-            if (!mDisplayContent.mTransitionController.isCollecting()) {
-                // The remote may be too slow to response before transition timeout.
-                Slog.e(TAG, "Trying to continue rotation outside a transition");
-            }
-            mDisplayContent.mTransitionController.collect(mDisplayContent);
+        if (!mDisplayContent.mTransitionController.isCollecting()) {
+            // The remote may be too slow to response before transition timeout.
+            Slog.e(TAG, "Trying to continue rotation outside a transition");
         }
+        mDisplayContent.mTransitionController.collect(mDisplayContent);
         mService.mAtmService.deferWindowLayout();
         try {
             mDisplayContent.sendNewConfiguration();
@@ -807,6 +734,9 @@ public class DisplayRotation {
             return false;
         }
 
+        if (Transition.extendedSeamlessRotation()) {
+            return true;
+        }
         // In the presence of the PINNED root task or System Alert windows we unfortunately can not
         // seamlessly rotate.
         if (mDisplayContent.getDefaultTaskDisplayArea().hasPinnedTask()
@@ -838,7 +768,8 @@ public class DisplayRotation {
         }
 
         // We will retrieve user rotation and user rotation mode from settings for default display.
-        if (isDefaultDisplay) {
+        if (useDefaultSettingsProvider()) {
+            updateSettings();
             return;
         }
         if (userRotationMode != WindowManagerPolicy.USER_ROTATION_FREE
@@ -1249,8 +1180,7 @@ public class DisplayRotation {
 
         @Surface.Rotation
         final int preferredRotation;
-
-        if ( !(overrideMirroring && isBuiltin) &&  !isDefaultDisplay) {
+        if (!isDefaultDisplay) {
             // For secondary displays we ignore things like displays sensors, docking mode and
             // rotation lock, and always prefer user rotation.
             preferredRotation = mUserRotation;
@@ -1272,13 +1202,10 @@ public class DisplayRotation {
             // Ignore sensor when in desk dock unless explicitly enabled.
             // This case can enable 180 degree rotation while docked.
             preferredRotation = deskDockEnablesAccelerometer ? sensorRotation : mDeskDockRotation;
-        } else if ((hdmiPlugged || mWifiDisplayConnected) && mDemoHdmiRotationLock) {
+        } else if (hdmiPlugged && mDemoHdmiRotationLock) {
             // Ignore sensor when plugged into HDMI when demo HDMI rotation lock enabled.
             // Note that the dock orientation overrides the HDMI orientation.
             preferredRotation = mDemoHdmiRotation;
-        } else if (mWifiDisplayConnected && (mWifiDisplayRotation > -1)) {
-            // Ignore sensor when WFD is active and UIBC rotation is enabled
-            preferredRotation = mWifiDisplayRotation;
         } else if (hdmiPlugged && dockMode == Intent.EXTRA_DOCK_STATE_UNDOCKED
                 && mUndockedHdmiRotation >= 0) {
             // Ignore sensor when plugged into HDMI and an undocked orientation has
@@ -2159,6 +2086,12 @@ public class DisplayRotation {
             if (mCurrentState == DeviceStateController.DeviceStateEnum.SLATE) {
                 setFixedToUserRotation(IWindowManager.FIXED_TO_USER_ROTATION_DISABLED);
             } else {
+                if (mService.mIsPc
+                        && mCurrentState == DeviceStateController.DeviceStateEnum.LID_OPEN
+                        && com.android.window.flags.Flags.forceLaptopModeLandscapeRotation()) {
+                    setUserRotation(WindowManagerPolicy.USER_ROTATION_LOCKED, mLandscapeRotation,
+                            "LaptopController");
+                }
                 setFixedToUserRotation(IWindowManager.FIXED_TO_USER_ROTATION_DEFAULT);
             }
             updateOrientationListenerLw();

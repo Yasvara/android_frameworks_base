@@ -29,6 +29,7 @@ import com.android.systemui.plugins.activityStarter
 import com.android.systemui.scene.domain.interactor.sceneInteractor
 import com.android.systemui.scene.shared.model.Scenes
 import com.android.systemui.testKosmosNew
+import com.android.systemui.volume.panel.shared.model.VolumePanelGlobalStateChangedSource.TEST
 import com.google.common.truth.Truth.assertThat
 import org.junit.Before
 import org.junit.Test
@@ -55,10 +56,10 @@ class VolumePanelGlobalStateInteractorTest : SysuiTestCase() {
     fun changeVisibility_changesVisibility() = kosmos.runTest {
         setDeviceEntered(true)
 
-        underTest.setVisible(false)
+        underTest.setVisible(false, TEST)
         assertThat(underTest.globalState.value.isVisible).isFalse()
 
-        underTest.setVisible(true)
+        underTest.setVisible(true, TEST)
         assertThat(underTest.globalState.value.isVisible).isTrue()
     }
 
@@ -66,7 +67,7 @@ class VolumePanelGlobalStateInteractorTest : SysuiTestCase() {
     fun setVisible_noOpWhenDeviceNotEntered() = kosmos.runTest {
         setDeviceEntered(false)
 
-        underTest.setVisible(true)
+        underTest.setVisible(true, TEST)
         assertThat(underTest.globalState.value.isVisible).isFalse()
     }
 
@@ -74,7 +75,7 @@ class VolumePanelGlobalStateInteractorTest : SysuiTestCase() {
     fun globalState_becomesInvisibleWhenDeviceNotEntered() = kosmos.runTest {
         setDeviceEntered(true)
 
-        underTest.setVisible(true)
+        underTest.setVisible(true, TEST)
         assertThat(underTest.globalState.value.isVisible).isTrue()
 
         setDeviceEntered(false)
@@ -84,7 +85,7 @@ class VolumePanelGlobalStateInteractorTest : SysuiTestCase() {
     private fun Kosmos.setDeviceEntered(isEntered: Boolean) {
         if (isEntered) {
             fakeAuthenticationRepository.setAuthenticationMethod(AuthenticationMethodModel.None)
-            fakeKeyguardRepository.setKeyguardEnabled(true)
+            fakeKeyguardRepository.setKeyguardEnabledPerKeyguardService(true)
             sceneInteractor.changeScene(Scenes.Gone, "reason")
         } else {
             sceneInteractor.changeScene(Scenes.Lockscreen, "reason")

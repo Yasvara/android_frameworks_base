@@ -13,50 +13,27 @@
 ** WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 ** See the License for the specific language governing permissions and
 ** limitations under the License.
-**
-** ​​​​​Changes from Qualcomm Technologies, Inc. are provided under the following license:
-** Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-** SPDX-License-Identifier: BSD-3-Clause-Clear
 */
 
 #define LOG_TAG "Process"
 
 // To make sure cpu_set_t is included from sched.h
 #define _GNU_SOURCE 1
-#include <utils/Log.h>
-#include <binder/IPCThreadState.h>
-#include <binder/IServiceManager.h>
-#include <cutils/properties.h>
-#include <utils/String8.h>
-#include <utils/Vector.h>
-#include <meminfo/procmeminfo.h>
-#include <meminfo/sysmeminfo.h>
-#include <processgroup/processgroup.h>
-#include <processgroup/processgroup_platform.h>
-#include <processgroup/sched_policy.h>
 #include <android-base/logging.h>
 #include <android-base/unique_fd.h>
+#include <binder/IPCThreadState.h>
+#include <binder/IServiceManager.h>
 #include <cutils/misc.h>
-
-#include <algorithm>
-#include <array>
-#include <cctype>
-#include <cstring>
-#include <limits>
-#include <memory>
-#include <string>
-#include <vector>
-
-#include "core_jni_helpers.h"
-
-#include "android_util_Binder.h"
-#include <nativehelper/JNIHelp.h>
-#include "android_os_Debug.h"
-
 #include <dirent.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <inttypes.h>
+#include <meminfo/procmeminfo.h>
+#include <meminfo/sysmeminfo.h>
+#include <nativehelper/JNIHelp.h>
+#include <processgroup/processgroup.h>
+#include <processgroup/processgroup_platform.h>
+#include <processgroup/sched_policy.h>
 #include <pwd.h>
 #include <signal.h>
 #include <sys/epoll.h>
@@ -69,9 +46,22 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
-#include <sched.h>
-#include <mutex>
-#include <malloc.h>
+#include <utils/Log.h>
+#include <utils/String8.h>
+#include <utils/Vector.h>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "android_os_Debug.h"
+#include "android_util_Binder.h"
+#include "core_jni_helpers.h"
 
 using namespace android;
 
@@ -133,6 +123,16 @@ static void signalExceptionForGroupError(JNIEnv* env, int err, int tid) {
         default:
             signalExceptionForError(env, err, tid);
             break;
+    }
+}
+
+static void boostProcessThreads(DIR* d) {
+    struct dirent* de;
+    while ((de = readdir(d))) {
+        if (isdigit(de->d_name[0])) {
+            pid_t t_pid = atoi(de->d_name);
+            setpriority(PRIO_PROCESS, t_pid, 0);
+        }
     }
 }
 
@@ -216,18 +216,10 @@ void android_os_Process_setThreadGroup(JNIEnv* env, jobject clazz, int tid, jint
         return;
     }
 
-    SchedPolicy sp = (SchedPolicy) grp;
     int res = SetTaskProfiles(tid, {get_sched_policy_profile_name((SchedPolicy)grp)}, true) ? 0 : -1;
 
     if (res != NO_ERROR) {
         signalExceptionForGroupError(env, -res, tid);
-    }
-
-    if ((grp == SP_AUDIO_APP) || (grp == SP_AUDIO_SYS)) {
-        res = set_cpuset_policy(tid, sp);
-        if (res != NO_ERROR) {
-            signalExceptionForGroupError(env, -res, tid);
-        }
     }
 }
 
@@ -270,9 +262,8 @@ static int uid_from_pid(int pid)
     return uid;
 }
 
-void android_os_Process_setProcessGroup(JNIEnv* env, jobject clazz, int pid, jint grp)
+static void setProcessGroupInternal(JNIEnv* env, int uid, int pid, jint grp)
 {
-    ALOGV("%s pid=%d grp=%" PRId32, __func__, pid, grp);
     char proc_path[255];
 
     if (!verifyGroup(env, grp)) {
@@ -288,13 +279,19 @@ void android_os_Process_setProcessGroup(JNIEnv* env, jobject clazz, int pid, jin
         grp = SP_FOREGROUND;
     }
 
+    if (uid < 0) {
+        jniThrowExceptionFmt(env, "java/lang/IllegalArgumentException",
+                             "uid is negative: %d", uid);
+        return;
+    }
+
     if (kDebugPolicy) {
         char cmdline[32];
         int fd;
 
-        strcpy(cmdline, "unknown");
+        strlcpy(cmdline, "unknown", sizeof(cmdline));
 
-        sprintf(proc_path, "/proc/%d/cmdline", pid);
+        snprintf(proc_path, sizeof(proc_path), "/proc/%d/cmdline", pid);
         fd = open(proc_path, O_RDONLY | O_CLOEXEC);
         if (fd >= 0) {
             ssize_t rc = read(fd, cmdline, sizeof(cmdline) - 1);
@@ -307,121 +304,40 @@ void android_os_Process_setProcessGroup(JNIEnv* env, jobject clazz, int pid, jin
         }
 
         if (grp == SP_BACKGROUND) {
-            ALOGD("setProcessGroup: vvv pid %d (%s)", pid, cmdline);
+            ALOGD("setProcessGroup: vvv uid %d pid %d (%s)", uid, pid, cmdline);
         } else {
-            ALOGD("setProcessGroup: ^^^ pid %d (%s)", pid, cmdline);
+            ALOGD("setProcessGroup: ^^^ uid %d pid %d (%s)", uid, pid, cmdline);
         }
     }
 
+    if (!SetProcessProfilesCached(uid, pid, {get_cpuset_policy_profile_name((SchedPolicy)grp)}))
+        signalExceptionForGroupError(env, errno ? errno : EPERM, pid);
+}
+
+void android_os_Process_nativeSetProcessGroup(JNIEnv* env, jobject clazz, int pid, jint grp) {
+    ALOGV("%s pid=%d grp=%" PRId32, __func__, pid, grp);
     const int uid = uid_from_pid(pid);
     if (uid < 0) {
         signalExceptionForGroupError(env, ESRCH, pid);
         return;
     }
-    if (!SetProcessProfilesCached(uid, pid, {get_cpuset_policy_profile_name((SchedPolicy)grp)}))
-        signalExceptionForGroupError(env, errno ? errno : EPERM, pid);
+    setProcessGroupInternal(env, uid, pid, grp);
 }
 
-// QTI_BEGIN: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-void android_os_Process_setCgroupProcsProcessGroup(JNIEnv* env, jobject clazz, int uid, int pid, jint grp, jboolean dex2oat_only)
-// QTI_END: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-{
-    int fd;
-    char pathV1[255], pathV2[255];
-    static bool isCgroupV2 = false;
-    if ((grp == SP_FOREGROUND) || (grp > SP_MAX)) {
-        signalExceptionForGroupError(env, EINVAL, pid);
-        return;
-    }
-
-    //set process group for current process
-    android_os_Process_setProcessGroup(env, clazz, pid, grp);
-
-    //find processes in the same cgroup.procs of current uid and pid
-    snprintf(pathV1, sizeof(pathV1), "/acct/uid_%d/pid_%d/cgroup.procs", uid, pid);
-    snprintf(pathV2, sizeof(pathV2), "/sys/fs/cgroup/uid_%d/pid_%d/cgroup.procs", uid, pid);
-    if (isCgroupV2) {
-        // read from V2 only
-        fd = open(pathV2, O_RDONLY);
-    } else {
-        // first try V1
-        fd = open(pathV1, O_RDONLY);
-        if (fd < 0) {
-            fd = open(pathV2, O_RDONLY);
-            if (fd >= 0) {
-                isCgroupV2 = true;
-            }
-        }
-    }
-    if (fd >= 0) {
-// QTI_BEGIN: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-        char buffer[256];
-// QTI_END: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-        char ch;
-        int numRead;
-        size_t len=0;
-        for (;;) {
-            numRead=read(fd, &ch, 1);
-// QTI_BEGIN: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-            if (numRead <= 0)
-                break;
-// QTI_END: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-            if (ch != '\n') {
-// QTI_BEGIN: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-                buffer[len++] = ch;
-// QTI_END: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-            } else {
-                int temp_pid = atoi(buffer);
-                len=0;
-// QTI_BEGIN: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-                if (temp_pid == pid)
-                    continue;
-                if (dex2oat_only) {
-                    // check if cmdline of temp_pid is dex2oat
-                    char cmdline[64];
-// QTI_END: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-                    snprintf(cmdline, sizeof(cmdline), "/proc/%d/cmdline", temp_pid);
-                    int cmdline_fd = open(cmdline, O_RDONLY);
-                    if (cmdline_fd >= 0) {
-// QTI_BEGIN: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-                        size_t read_size = read(cmdline_fd, buffer, 255);
-// QTI_END: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-                        close(cmdline_fd);
-                        buffer[read_size]='\0';
-// QTI_BEGIN: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-                        const char *dex2oat_name1 = "dex2oat"; //for plugins compiler
-                        const char *dex2oat_name2 = "/system/bin/dex2oat"; //for installer
-                        const char *dex2oat_name3 = "/apex/com.android.runtime/bin/dex2oat"; //for installer
-                        if (strncmp(buffer, dex2oat_name1, strlen(dex2oat_name1)) != 0
-                                && strncmp(buffer, dex2oat_name2, strlen(dex2oat_name2)) != 0
-                                && strncmp(buffer, dex2oat_name3, strlen(dex2oat_name3)) != 0) {
-// QTI_END: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-                            continue;
-                        }
-                    } else {
-                        //ALOGE("read %s failed", cmdline);
-                        continue;
-                    }
-                }
-                //set cgroup of temp_pid follow pid
-                android_os_Process_setProcessGroup(env, clazz, temp_pid, grp);
-            }
-        }
-        close(fd);
-    }
+void android_os_Process_nativeSetProcessGroupWithUid(JNIEnv* env, jobject clazz, int uid, int pid,
+                                                     jint grp) {
+    ALOGV("%s uid=%d pid=%d grp=%" PRId32, __func__, uid, pid, grp);
+    setProcessGroupInternal(env, uid, pid, grp);
 }
 
-// QTI_BEGIN: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
 void android_os_Process_setProcessFrozen(
         JNIEnv *env, jobject clazz, jint pid, jint uid, jboolean freeze)
 {
-// QTI_END: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
     if (uid < 0) {
         jniThrowExceptionFmt(env, "java/lang/IllegalArgumentException", "uid is negative: %d", uid);
         return;
     }
 
-// QTI_BEGIN: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
     bool success = true;
 
     if (freeze) {
@@ -435,7 +351,6 @@ void android_os_Process_setProcessFrozen(
     }
 }
 
-// QTI_END: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
 jboolean android_os_Process_isProcessFrozen(JNIEnv *env, jobject, jint pid, jint uid)
 {
     if (uid < 0) {
@@ -473,6 +388,20 @@ jint android_os_Process_createProcessGroup(JNIEnv* env, jobject clazz, jint uid,
     }
 
     return createProcessGroup(uid, pid);
+}
+
+jint android_os_Process_createProcessGroupWithActualUid(JNIEnv* env, jobject clazz, jint uid,
+                                                        jint actualUid, jint pid) {
+    if (uid < 0) {
+        return jniThrowExceptionFmt(env, "java/lang/IllegalArgumentException",
+                                    "uid is negative: %d", uid);
+    }
+    if (actualUid < 0) {
+        return jniThrowExceptionFmt(env, "java/lang/IllegalArgumentException",
+                                    "actualUid is negative: %d", actualUid);
+    }
+
+    return createProcessGroup(uid, actualUid, pid, false);
 }
 
 /** Sample CPUset list format:
@@ -524,21 +453,8 @@ static void get_cpuset_cores_for_policy(SchedPolicy policy, cpu_set_t *cpu_set)
             }
             break;
         case SP_FOREGROUND:
-            if (!CgroupGetAttributePath("HighCapacityCPUs", &filename)) {
-                return;
-            }
-            break;
         case SP_AUDIO_APP:
         case SP_AUDIO_SYS:
-            if (!CgroupGetAttributePath("AudioAppCapacityCPUs", &filename)) {
-                return;
-            }
-            if (access(filename.c_str(), F_OK) != 0) {
-                if (!CgroupGetAttributePath("HighCapacityCPUs", &filename)) {
-                    return;
-                }
-            }
-            break;
         case SP_RT_APP:
             if (!CgroupGetAttributePath("HighCapacityCPUs", &filename)) {
                 return;
@@ -1242,7 +1158,19 @@ void android_os_Process_sendSignal(JNIEnv* env, jobject clazz, jint pid, jint si
 void android_os_Process_sendSignalQuiet(JNIEnv* env, jobject clazz, jint pid, jint sig)
 {
     if (pid > 0) {
+        DIR* d = nullptr;
+        if (sig == SIGKILL) {
+            char proc_path[PATH_MAX];
+            snprintf(proc_path, sizeof(proc_path), "/proc/%d/task", pid);
+            d = opendir(proc_path);
+        }
+
         kill(pid, sig);
+
+        if (d) {
+            boostProcessThreads(d);
+            closedir(d);
+        }
     }
 }
 
@@ -1434,6 +1362,15 @@ jboolean android_os_Process_killProcessGroup(JNIEnv* env, jobject clazz, jint ui
                                     "uid is negative: %d", uid);
     }
 
+    char proc_path[PATH_MAX];
+    snprintf(proc_path, sizeof(proc_path), "/proc/%d/task", pid);
+    DIR* d = opendir(proc_path);
+
+    if (d) {
+        boostProcessThreads(d);
+        closedir(d);
+    }
+
     return libprocessgroup_platform::killProcessGroup(uid, pid);
 }
 
@@ -1444,7 +1381,21 @@ jboolean android_os_Process_sendSignalToProcessGroup(JNIEnv* env, jobject clazz,
                                     "uid is negative: %d", uid);
     }
 
-    return sendSignalToProcessGroup(uid, pid, signal);
+    DIR* d = nullptr;
+    if (signal == SIGKILL) {
+        char proc_path[PATH_MAX];
+        snprintf(proc_path, sizeof(proc_path), "/proc/%d/task", pid);
+        d = opendir(proc_path);
+    }
+
+    jboolean result = sendSignalToProcessGroup(uid, pid, signal);
+
+    if (d) {
+        boostProcessThreads(d);
+        closedir(d);
+    }
+
+    return result;
 }
 
 void android_os_Process_removeAllProcessGroups(JNIEnv* env, jobject clazz)
@@ -1480,185 +1431,6 @@ void android_os_Process_freezeCgroupUID(JNIEnv* env, jobject clazz, jint uid, jb
     }
 }
 
-static std::mutex g_cpu_topology_mutex;
-static bool kCpuTopologyInitialized = false;
-static cpu_set_t kAllCoreSet;
-static cpu_set_t kPerformanceCoreSet;
-
-jboolean android_os_Process_setPerfCoreAffinity(
-            JNIEnv* env, jobject clazz, jint tid, jboolean enable) {
-    if (tid <= 0) {
-        ALOGW("Invalid TID: %d", tid);
-        return JNI_FALSE;
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(g_cpu_topology_mutex);
-        if (!kCpuTopologyInitialized) {
-            int num_cpus = sysconf(_SC_NPROCESSORS_CONF);
-            if (num_cpus == -1) {
-                ALOGE("Failed to get number of CPUs: %s", strerror(errno));
-                return JNI_FALSE;
-            }
-            ALOGD("Number of CPUs: %d", num_cpus);
-
-            const std::string cpufreq_dir = "/sys/devices/system/cpu/cpufreq/";
-            DIR *dir = opendir(cpufreq_dir.c_str());
-            if (!dir) {
-                ALOGE("Failed to open cpufreq directory: %s", strerror(errno));
-                CPU_ZERO(&kAllCoreSet);
-                CPU_ZERO(&kPerformanceCoreSet);
-                return JNI_FALSE;
-            }
-
-            struct dirent *entry;
-            int max_policy_id = 0;
-            while ((entry = readdir(dir)) != NULL) {
-                std::string name = entry->d_name;
-                if (name.rfind("policy", 0) == 0 && name != "policy" && name.length() > 6) {
-                    int policy_id = std::stoi(name.substr(6));
-                    if (policy_id > max_policy_id) {
-                        max_policy_id = policy_id;
-                    }
-                }
-            }
-            closedir(dir);
-
-            // Initialize performance cores
-            CPU_ZERO(&kPerformanceCoreSet);
-            unsigned long performanceCoreMask = 0;
-            for (int i = max_policy_id; i < num_cpus; ++i) {
-                CPU_SET(i, &kPerformanceCoreSet);
-                performanceCoreMask |= (1UL << i);
-            }
-            if (performanceCoreMask == 0) {
-                ALOGW("No performance CPU core available.");
-                return JNI_FALSE;
-            }
-            ALOGD("Performance core mask: 0x%lx (based on max_policy_id %d)",
-                    performanceCoreMask, max_policy_id);
-
-            // Initialize all cores
-            CPU_ZERO(&kAllCoreSet);
-            unsigned long allCoreMask = 0;
-            for (int i = 0; i < num_cpus; ++i) {
-                CPU_SET(i, &kAllCoreSet);
-                allCoreMask |= (1UL << i);
-            }
-            if (allCoreMask == 0) {
-                ALOGW("No CPU core available.");
-                return JNI_FALSE;
-            }
-            ALOGD("All core mask: 0x%lx", allCoreMask);
-
-            kCpuTopologyInitialized = true;
-            ALOGD("CPU topology initialized successfully.");
-        }
-    }
-
-    // Apply affinity
-    if (enable) {
-        if (sched_setaffinity(tid, sizeof(kPerformanceCoreSet), &kPerformanceCoreSet) == -1) {
-            ALOGE("Failed to set affinity for TID %d to perf core: %s", tid, strerror(errno));
-            return JNI_FALSE;
-        }
-        ALOGE("Successfully set affinity for TID %d to perf core", tid);
-    } else {
-        if (sched_setaffinity(tid, sizeof(kAllCoreSet), &kAllCoreSet) == -1) {
-            ALOGE("Failed to set affinity for TID %d to all cores: %s", tid, strerror(errno));
-            return JNI_FALSE;
-        }
-        ALOGE("Successfully set affinity for TID %d to all core", tid);
-    }
-    return JNI_TRUE;
-}
-
-static void malloc_purge_on_sigusr2(int) {
-    mallopt(M_DECAY_TIME, 0);
-    mallopt(M_PURGE_ALL, 0);
-    mallopt(M_DECAY_TIME, 1);
-}
-
-// Bit mask for SIGUSR2 in the SigCgt field of /proc/<pid>/status.
-// SigCgt is a 64-bit hex bitmask; bit N-1 corresponds to signal N.
-static constexpr unsigned long long kSigUsr2Bit = 1ULL << (SIGUSR2 - 1);
-
-static bool hasMallocPurgeHandler(int pid) {
-    char path[PATH_MAX];
-
-    int n = snprintf(path, sizeof(path), "/proc/%d/status", pid);
-    if (n < 0 || static_cast<size_t>(n) >= sizeof(path)) {
-        ALOGW("hasMallocPurgeHandler: path truncated for pid=%d", pid);
-        return false;
-    }
-
-    FILE* f = fopen(path, "re");
-    if (!f) {
-        return false;
-    }
-
-    bool has_handler = false;
-    char line[256];
-    while (fgets(line, sizeof(line), f)) {
-        unsigned long long sigcgt = 0;
-        if (sscanf(line, "SigCgt: %llx", &sigcgt) == 1) {
-            has_handler = (sigcgt & kSigUsr2Bit) != 0;
-            break;
-        }
-    }
-    fclose(f);
-    return has_handler;
-}
-
-
-static bool sendMallocPurgeSignalToPid(int pid) {
-    if (pid <= 0) return false;
-
-    if (!hasMallocPurgeHandler(pid)) {
-        return false;
-    }
-
-    if (kill(pid, SIGUSR2) != 0) {
-        ALOGW("sendMallocPurgeSignalToPid: failed to send SIGUSR2 "
-                "to pid=%d: %s", pid, strerror(errno));
-        return false;
-    }
-    return true;
-}
-
-static jboolean android_os_Process_sendMallocPurgeSignalToPid(
-        JNIEnv* /*env*/, jobject /*clazz*/, jint pid) {
-    return sendMallocPurgeSignalToPid(static_cast<int>(pid))
-           ? JNI_TRUE : JNI_FALSE;
-}
-
-static void android_os_Process_sendMallocPurgeSignalToAll(JNIEnv* /*env*/,
-                                                           jobject /*clazz*/) {
-    std::unique_ptr<DIR, decltype(&closedir)> proc(opendir("/proc"), closedir);
-    if (!proc) {
-        ALOGE("sendMallocPurgeSignalToAll: failed to open /proc: %s",
-              strerror(errno));
-        return;
-    }
-
-    const int self_pid = getpid();
-    int count = 0;
-    struct dirent* entry;
-
-    while ((entry = readdir(proc.get())) != nullptr) {
-        int pid = atoi(entry->d_name);
-        if (pid <= 0 || pid == self_pid) {
-            continue;
-        }
-
-        if (sendMallocPurgeSignalToPid(pid)) {
-            ++count;
-        }
-    }
-
-    ALOGI("sendMallocPurgeSignalToAll: sent SIGUSR2 to %d processes", count);
-}
-
 static const JNINativeMethod methods[] = {
         {"getUidForName", "(Ljava/lang/String;)I", (void*)android_os_Process_getUidForName},
         {"getGidForName", "(Ljava/lang/String;)I", (void*)android_os_Process_getGidForName},
@@ -1670,12 +1442,11 @@ static const JNINativeMethod methods[] = {
         {"getThreadScheduler", "(I)I", (void*)android_os_Process_getThreadScheduler},
         {"setThreadGroup", "(II)V", (void*)android_os_Process_setThreadGroup},
         {"setThreadGroupAndCpuset", "(II)V", (void*)android_os_Process_setThreadGroupAndCpuset},
-        {"setProcessGroup", "(II)V", (void*)android_os_Process_setProcessGroup},
-// QTI_BEGIN: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
-        {"setCgroupProcsProcessGroup", "(IIIZ)V", (void*)android_os_Process_setCgroupProcsProcessGroup},
-// QTI_END: 2020-04-03: Core: cgroup follow for procs in the same cgroup.procs
+        {"nativeSetProcessGroup", "(II)V", (void*)android_os_Process_nativeSetProcessGroup},
+        {"nativeSetProcessGroup", "(III)V", (void*)android_os_Process_nativeSetProcessGroupWithUid},
         {"getProcessGroup", "(I)I", (void*)android_os_Process_getProcessGroup},
         {"createProcessGroup", "(II)I", (void*)android_os_Process_createProcessGroup},
+        {"createProcessGroup", "(III)I", (void*)android_os_Process_createProcessGroupWithActualUid},
         {"getExclusiveCores", "()[I", (void*)android_os_Process_getExclusiveCores},
         {"getSchedAffinity", "(I)[J", (void*)android_os_Process_getSchedAffinity},
         {"setArgV0Native", "(Ljava/lang/String;)V", (void*)android_os_Process_setArgV0},
@@ -1710,21 +1481,9 @@ static const JNINativeMethod methods[] = {
         {"removeAllProcessGroups", "()V", (void*)android_os_Process_removeAllProcessGroups},
         {"nativePidFdOpen", "(II)I", (void*)android_os_Process_nativePidFdOpen},
         {"freezeCgroupUid", "(IZ)V", (void*)android_os_Process_freezeCgroupUID},
-        {"setPerfCoreAffinity", "(IZ)Z", (void*)android_os_Process_setPerfCoreAffinity},
-        {"sendMallocPurgeSignalToAll", "()V", (void*)android_os_Process_sendMallocPurgeSignalToAll},
-        {"sendMallocPurgeSignalToPid", "(I)Z", (void*)android_os_Process_sendMallocPurgeSignalToPid},
 };
 
 int register_android_os_Process(JNIEnv* env)
 {
-    struct sigaction sa = {};
-    sa.sa_handler = malloc_purge_on_sigusr2;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESTART;
-    if (sigaction(SIGUSR2, &sa, nullptr) != 0) {
-        ALOGW("register_android_os_Process: "
-              "failed to register SIGUSR2 handler: %s", strerror(errno));
-    }
-
     return RegisterMethodsOrDie(env, "android/os/Process", methods, NELEM(methods));
 }

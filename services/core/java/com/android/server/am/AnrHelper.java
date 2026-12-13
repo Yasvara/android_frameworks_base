@@ -22,8 +22,6 @@ import static com.android.server.am.ActivityManagerDebugConfig.TAG_WITH_CLASS_NA
 import android.content.pm.ApplicationInfo;
 import android.os.ProfilingTrigger;
 import android.os.SystemClock;
-import android.os.Message;
-import android.os.Handler;
 import android.os.Trace;
 import android.util.ArraySet;
 import android.util.Slog;
@@ -31,7 +29,6 @@ import android.util.Slog;
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.os.TimeoutRecord;
-import com.android.server.FgThread;
 import com.android.server.wm.WindowProcessController;
 
 import java.io.File;
@@ -120,98 +117,67 @@ class AnrHelper {
     void appNotResponding(ProcessRecord anrProcess, TimeoutRecord timeoutRecord) {
         appNotResponding(anrProcess, null /* activityShortComponentName */, null /* aInfo */,
                 null /* parentShortComponentName */, null /* parentProcess */,
-                false /* aboveSystem */, null/*auxiliaryTaskExecutor*/, timeoutRecord, /*isContinuousAnr*/ false);
+                false /* aboveSystem */, timeoutRecord, /*isContinuousAnr*/ false);
     }
 
     void appNotResponding(ProcessRecord anrProcess, String activityShortComponentName,
-         ApplicationInfo aInfo, String parentShortComponentName,
-         WindowProcessController parentProcess, boolean aboveSystem,
-         ExecutorService auxiliaryTaskExecutor, TimeoutRecord timeoutRecord, boolean isContinuousAnr) {
-         if (auxiliaryTaskExecutor == null){
-             auxiliaryTaskExecutor = mAuxiliaryTaskExecutor;
-         }
-
-        appNotResponding(new AnrRecord(anrProcess, activityShortComponentName, aInfo,
-                   parentShortComponentName, parentProcess, aboveSystem, timeoutRecord,
-                   isContinuousAnr, null));
-    }
-
-    void deferAppNotResponding(ProcessRecord anrProcess, String activityShortComponentName,
-        ApplicationInfo aInfo, String parentShortComponentName,
-        WindowProcessController parentProcess, boolean aboveSystem,
-        ExecutorService auxiliaryTaskExecutor, TimeoutRecord timeoutRecord, long delayInMillis,
-        boolean isContinuousAnr) {
-        if (auxiliaryTaskExecutor == null){
-            auxiliaryTaskExecutor = mAuxiliaryTaskExecutor;
-        }
-
-        AnrRecord anrRecord = new AnrRecord(anrProcess, activityShortComponentName, aInfo,
-                parentShortComponentName, parentProcess, aboveSystem, timeoutRecord,
-                isContinuousAnr, null);
-        Message msg = Message.obtain();
-        msg.what = APP_NOT_RESPONDING_DEFER_MSG;
-        msg.obj = anrRecord;
-        mFgHandler.sendMessageDelayed(msg, delayInMillis);
-    }
-
-    private void appNotResponding(AnrRecord anrRecord) {
+            ApplicationInfo aInfo, String parentShortComponentName,
+            WindowProcessController parentProcess, boolean aboveSystem,
+            TimeoutRecord timeoutRecord, boolean isContinuousAnr) {
         try {
-            anrRecord.mTimeoutRecord.mLatencyTracker.appNotRespondingStarted();
-            final int incomingPid = anrRecord.mPid;
-            anrRecord.mTimeoutRecord.mLatencyTracker.waitingOnAnrRecordLockStarted();
+            timeoutRecord.mLatencyTracker.appNotRespondingStarted();
+            final int incomingPid = anrProcess.mPid;
+            timeoutRecord.mLatencyTracker.waitingOnAnrRecordLockStarted();
             synchronized (mAnrRecords) {
+                timeoutRecord.mLatencyTracker.waitingOnAnrRecordLockEnded();
                 if (incomingPid == 0) {
-                    // Extreme corner case such as zygote is no response to return pid for the process.
-                    ProcessRecord anrProcess = anrRecord.mApp;
+                    // Extreme corner case such as zygote is no response
+                    // to return pid for the process.
                     Slog.i(TAG, "Skip zero pid ANR, process=" + anrProcess.processName);
                     return;
                 }
                 if (mProcessingPid == incomingPid) {
                     Slog.i(TAG,
-                            "Skip duplicated ANR, pid=" + incomingPid);
+                            "Skip duplicated ANR, pid=" + incomingPid + " "
+                            + timeoutRecord.mReason);
                     return;
                 }
                 if (!mTempDumpedPids.add(incomingPid)) {
                     Slog.i(TAG,
                             "Skip ANR being predumped, pid=" + incomingPid + " "
-                            + anrRecord.mTimeoutRecord.mReason);
+                            + timeoutRecord.mReason);
                     return;
                 }
                 for (int i = mAnrRecords.size() - 1; i >= 0; i--) {
                     if (mAnrRecords.get(i).mPid == incomingPid) {
                         Slog.i(TAG,
-                                "Skip queued ANR, pid=" + incomingPid);
+                                "Skip queued ANR, pid=" + incomingPid + " "
+                                + timeoutRecord.mReason);
                         return;
                     }
-                    if (mProcessingPid == incomingPid) {
-                        Slog.i(TAG,
-                                "Skip duplicated ANR, pid=" + incomingPid + " "
-                                + anrRecord.mTimeoutRecord.mReason);
-                        return;
-                    }
-                    anrRecord.mTimeoutRecord.mLatencyTracker.
-                      anrRecordPlacingOnQueueWithSize(mAnrRecords.size());
                 }
-
                 // We dump the main process as soon as we can on a different thread,
                 // this is done as the main process's dump can go stale in a few hundred
                 // milliseconds and the average full ANR dump takes a few seconds.
-                anrRecord.mTimeoutRecord.mLatencyTracker.earlyDumpRequestSubmittedWithSize(
+                timeoutRecord.mLatencyTracker.earlyDumpRequestSubmittedWithSize(
                         mTempDumpedPids.size());
                 Future<File> firstPidDumpPromise = mEarlyDumpExecutor.submit(() -> {
                     // the class AnrLatencyTracker is not generally thread safe but the values
                     // recorded/touched by the Temporary dump thread(s) are all volatile/atomic.
                     File tracesFile = StackTracesDumpHelper.dumpStackTracesTempFile(incomingPid,
-                            anrRecord.mTimeoutRecord.mLatencyTracker);
+                            timeoutRecord.mLatencyTracker);
                     mTempDumpedPids.remove(incomingPid);
                     return tracesFile;
                 });
-                anrRecord.setFirstPidFilePromise(firstPidDumpPromise);
-                mAnrRecords.add(anrRecord);
+
+                timeoutRecord.mLatencyTracker.anrRecordPlacingOnQueueWithSize(mAnrRecords.size());
+                mAnrRecords.add(new AnrRecord(anrProcess, activityShortComponentName, aInfo,
+                        parentShortComponentName, parentProcess, aboveSystem, timeoutRecord,
+                        isContinuousAnr, firstPidDumpPromise));
             }
             startAnrConsumerIfNeeded();
         } finally {
-            anrRecord.mTimeoutRecord.mLatencyTracker.appNotRespondingEnded();
+            timeoutRecord.mLatencyTracker.appNotRespondingEnded();
         }
 
     }
@@ -336,7 +302,7 @@ class AnrHelper {
         final boolean mAboveSystem;
         final long mTimestamp = SystemClock.uptimeMillis();
         final boolean mIsContinuousAnr;
-        Future<File> mFirstPidFilePromise;
+        final Future<File> mFirstPidFilePromise;
         AnrRecord(ProcessRecord anrProcess, String activityShortComponentName,
                 ApplicationInfo aInfo, String parentShortComponentName,
                 WindowProcessController parentProcess, boolean aboveSystem,
@@ -355,11 +321,6 @@ class AnrHelper {
             mFirstPidFilePromise = firstPidFilePromise;
         }
 
-	void setFirstPidFilePromise(Future<File> firstPidFilePromise){
-	    mFirstPidFilePromise = firstPidFilePromise;
-	}
-// QTI_END 2025-07-17: Android_UI: Temp anr was requested twice while ANR
-
         void appNotResponding(boolean onlyDumpSelf) {
             try {
                 mTimeoutRecord.mLatencyTracker.anrProcessingStarted();
@@ -372,18 +333,4 @@ class AnrHelper {
             }
         }
     }
-
-    static final int APP_NOT_RESPONDING_DEFER_MSG = 4;
-    static final int APP_NOT_RESPONDING_DEFER_TIMEOUT_MILLIS = 10 * 1000;
-    private Handler mFgHandler = new Handler(FgThread.getHandler().getLooper()) {
-        @Override
-        public void handleMessage(Message msg) {
-           switch (msg.what) {
-              case APP_NOT_RESPONDING_DEFER_MSG:
-                   AnrRecord record = (AnrRecord)msg.obj;
-                   appNotResponding((AnrRecord)msg.obj);
-                   break;
-            }
-        }
-    };
 }

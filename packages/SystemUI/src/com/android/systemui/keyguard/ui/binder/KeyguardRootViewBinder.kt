@@ -33,7 +33,6 @@ import android.view.ViewGroup
 import android.view.ViewGroup.OnHierarchyChangeListener
 import android.view.WindowInsets
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import com.android.app.tracing.coroutines.launchTraced as launch
 import com.android.keyguard.AuthInteractionProperties
 import com.android.systemui.Flags
@@ -71,6 +70,7 @@ import com.android.systemui.util.ui.AnimatedValue
 import com.android.systemui.util.ui.isAnimating
 import com.android.systemui.util.ui.stopAnimating
 import com.android.systemui.util.ui.value
+import com.android.systemui.utils.lifecycle.repeatOnLifecycle
 import com.android.systemui.yasvara.ClockTransform
 import com.android.systemui.yasvara.LockLayout
 import com.google.android.msdl.data.model.MSDLToken

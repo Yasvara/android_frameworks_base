@@ -16,6 +16,7 @@
 
 package android.service.carrier;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.os.Parcel;
@@ -55,13 +56,12 @@ public class CarrierIdentifier implements Parcelable {
     private @Nullable String mImsi;
     private @Nullable String mGid1;
     private @Nullable String mGid2;
-    private @Nullable String mIccid;
     private int mCarrierId = TelephonyManager.UNKNOWN_CARRIER_ID;
     private int mSpecificCarrierId = TelephonyManager.UNKNOWN_CARRIER_ID;
 
     public CarrierIdentifier(String mcc, String mnc, @Nullable String spn, @Nullable String imsi,
             @Nullable String gid1, @Nullable String gid2) {
-        this(mcc, mnc, spn, imsi, gid1, gid2, null, TelephonyManager.UNKNOWN_CARRIER_ID,
+        this(mcc, mnc, spn, imsi, gid1, gid2, TelephonyManager.UNKNOWN_CARRIER_ID,
                 TelephonyManager.UNKNOWN_CARRIER_ID);
     }
 
@@ -80,29 +80,14 @@ public class CarrierIdentifier implements Parcelable {
     public CarrierIdentifier(@NonNull String mcc, @NonNull String mnc, @Nullable String spn,
                              @Nullable String imsi, @Nullable String gid1, @Nullable String gid2,
                              int carrierid, int specificCarrierId) {
-        this(mcc, mnc, spn, imsi, gid1, gid2, null, carrierid, specificCarrierId);
-    }
-
-    /** @hide */
-    public CarrierIdentifier(String mcc, String mnc, @Nullable String spn,
-                             @Nullable String imsi, @Nullable String gid1, @Nullable String gid2,
-                             @Nullable String iccid, int carrierid, int specificCarrierId) {
         mMcc = mcc;
         mMnc = mnc;
         mSpn = spn;
         mImsi = imsi;
         mGid1 = gid1;
         mGid2 = gid2;
-        mIccid = iccid;
         mCarrierId = carrierid;
         mSpecificCarrierId = specificCarrierId;
-    }
-
-    /** @hide */
-    public CarrierIdentifier(String mcc, String mnc, @Nullable String spn, @Nullable String imsi,
-            @Nullable String gid1, @Nullable String gid2I, @Nullable String iccid) {
-        this(mcc, mnc, spn, imsi, gid1, gid2I);
-        mIccid = iccid;
     }
 
     /**
@@ -129,10 +114,9 @@ public class CarrierIdentifier implements Parcelable {
         mGid2 = gid2;
         mSpn = null;
         mImsi = null;
-        mIccid = null;
     }
 
-    /** @hide */
+    @Hide
     public CarrierIdentifier(Parcel parcel) {
         readFromParcel(parcel);
     }
@@ -169,13 +153,6 @@ public class CarrierIdentifier implements Parcelable {
     @Nullable
     public String getGid2() {
         return mGid2;
-    }
-
-    /** Get the ICCID.
-      * @hide */
-    @Nullable
-    public String getIccid() {
-        return mIccid;
     }
 
     /**
@@ -215,14 +192,13 @@ public class CarrierIdentifier implements Parcelable {
                 && Objects.equals(mImsi, that.mImsi)
                 && Objects.equals(mGid1, that.mGid1)
                 && Objects.equals(mGid2, that.mGid2)
-                && Objects.equals(mIccid, that.mIccid)
                 && Objects.equals(mCarrierId, that.mCarrierId)
                 && Objects.equals(mSpecificCarrierId, that.mSpecificCarrierId);
     }
 
     @Override
     public int hashCode(){
-        return Objects.hash(mMcc, mMnc, mSpn, mImsi, mGid1, mGid2, mIccid, mCarrierId, mSpecificCarrierId);
+        return Objects.hash(mMcc, mMnc, mSpn, mImsi, mGid1, mGid2, mCarrierId, mSpecificCarrierId);
     }
 
     @Override
@@ -238,7 +214,6 @@ public class CarrierIdentifier implements Parcelable {
         out.writeString(mImsi);
         out.writeString(mGid1);
         out.writeString(mGid2);
-        out.writeString(mIccid);
         out.writeInt(mCarrierId);
         out.writeInt(mSpecificCarrierId);
     }
@@ -252,13 +227,12 @@ public class CarrierIdentifier implements Parcelable {
               + ",imsi=" + Rlog.pii(false, mImsi)
               + ",gid1=" + mGid1
               + ",gid2=" + mGid2
-              + ",iccid=" + mIccid
               + ",carrierid=" + mCarrierId
               + ",specificCarrierId=" + mSpecificCarrierId
               + "}";
     }
 
-    /** @hide */
+    @Hide
     public void readFromParcel(Parcel in) {
         mMcc = in.readString();
         mMnc = in.readString();
@@ -266,18 +240,16 @@ public class CarrierIdentifier implements Parcelable {
         mImsi = in.readString();
         mGid1 = in.readString();
         mGid2 = in.readString();
-        mIccid = in.readString();
         mCarrierId = in.readInt();
         mSpecificCarrierId = in.readInt();
     }
 
-    /** @hide */
+    @Hide
     public interface MatchType {
         int ALL = 0;
         int SPN = 1;
         int IMSI_PREFIX = 2;
         int GID1 = 3;
         int GID2 = 4;
-        int ICCID = 5;
     }
 }

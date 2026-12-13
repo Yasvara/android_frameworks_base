@@ -33,7 +33,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Objects;
 
-final class BundlePolicySerializer extends PolicySerializer<Bundle> {
+final class BundlePolicySerializer implements PolicySerializer<Bundle> {
 
     private static final String TAG = "BundlePolicySerializer";
 
@@ -51,13 +51,13 @@ final class BundlePolicySerializer extends PolicySerializer<Bundle> {
     private static final String ATTR_TYPE_BUNDLE_ARRAY = "BA";
 
     @Override
-    void saveToXml(TypedXmlSerializer serializer, @NonNull Bundle value) throws IOException {
+    public void saveToXml(TypedXmlSerializer serializer, @NonNull Bundle value) throws IOException {
         Objects.requireNonNull(value);
         writeBundle(value, serializer);
     }
 
     @Override
-    BundlePolicyValue readFromXml(TypedXmlPullParser parser) {
+    public BundlePolicyValue readFromXml(TypedXmlPullParser parser) {
         Bundle bundle = new Bundle();
         ArrayList<String> values = new ArrayList<>();
         try {
@@ -72,8 +72,14 @@ final class BundlePolicySerializer extends PolicySerializer<Bundle> {
         return new BundlePolicyValue(bundle);
     }
 
-    private static void readBundle(Bundle restrictions, ArrayList<String> values,
-            TypedXmlPullParser parser) throws XmlPullParserException, IOException {
+    @Override
+    public BundlePolicyValue makePolicyValue(Bundle value) {
+        return new BundlePolicyValue(value);
+    }
+
+    private static void readBundle(
+            Bundle restrictions, ArrayList<String> values, TypedXmlPullParser parser)
+            throws XmlPullParserException, IOException {
         int type = parser.getEventType();
         if (type == XmlPullParser.START_TAG && parser.getName().equals(TAG_ENTRY)) {
             String key = parser.getAttributeValue(null, ATTR_KEY);
@@ -82,13 +88,12 @@ final class BundlePolicySerializer extends PolicySerializer<Bundle> {
             if (count != -1) {
                 values.clear();
                 while (count > 0 && (type = parser.next()) != XmlPullParser.END_DOCUMENT) {
-                    if (type == XmlPullParser.START_TAG
-                            && parser.getName().equals(TAG_VALUE)) {
+                    if (type == XmlPullParser.START_TAG && parser.getName().equals(TAG_VALUE)) {
                         values.add(parser.nextText());
                         count--;
                     }
                 }
-                String [] valueStrings = new String[values.size()];
+                String[] valueStrings = new String[values.size()];
                 values.toArray(valueStrings);
                 restrictions.putStringArray(key, valueStrings);
             } else if (ATTR_TYPE_BUNDLE.equals(valType)) {
@@ -100,8 +105,8 @@ final class BundlePolicySerializer extends PolicySerializer<Bundle> {
                     Bundle childBundle = readBundleEntry(parser, values);
                     bundleList.add(childBundle);
                 }
-                restrictions.putParcelableArray(key,
-                        bundleList.toArray(new Bundle[bundleList.size()]));
+                restrictions.putParcelableArray(
+                        key, bundleList.toArray(new Bundle[bundleList.size()]));
             } else {
                 String value = parser.nextText();
                 if (ATTR_TYPE_BOOLEAN.equals(valType)) {
@@ -167,8 +172,11 @@ final class BundlePolicySerializer extends PolicySerializer<Bundle> {
                     serializer.endTag(null, TAG_VALUE);
                 }
             } else {
-                throw new IllegalArgumentException("Unsupported type in Bundle for key '"
-                        + key + "': " + value.getClass().getName());
+                throw new IllegalArgumentException(
+                        "Unsupported type in Bundle for key '"
+                                + key
+                                + "': "
+                                + value.getClass().getName());
             }
 
             serializer.endTag(null, TAG_ENTRY);

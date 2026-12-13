@@ -19,6 +19,7 @@ package com.android.server.display;
 import static com.android.internal.policy.TransitionAnimation.hasProtectedContent;
 
 import android.content.Context;
+import android.content.res.Resources;
 import android.graphics.BLASTBufferQueue;
 import android.graphics.PixelFormat;
 import android.graphics.SurfaceTexture;
@@ -42,6 +43,7 @@ import android.window.ScreenCaptureInternal;
 
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.server.LocalServices;
+import com.android.server.display.feature.flags.Flags;
 import com.android.server.display.utils.DebugUtils;
 import com.android.server.policy.WindowManagerPolicy;
 
@@ -75,10 +77,8 @@ final class ColorFade {
     // This is currently hardcoded to be one layer above the boot animation.
     private static final int COLOR_FADE_LAYER = WindowManagerPolicy.COLOR_FADE_LAYER;
 
-    // The number of frames to draw when preparing the animation so that it will
-    // be ready to run smoothly.  We use 3 frames because we are triple-buffered.
-    // See code for details.
-    private static final int DEJANK_FRAMES = 3;
+    // Default number of frames to pre-draw if resource loading fails or is missing.
+    private static final int DEFAULT_DEJANK_FRAMES = 3;
 
     private static final int EGL_GL_COLORSPACE_KHR = 0x309D;
     private static final int EGL_GL_COLORSPACE_DISPLAY_P3_PASSTHROUGH_EXT = 0x3490;
@@ -288,14 +288,17 @@ final class ColorFade {
             + "    gl_FragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);\n"
             + "}\n";
 
-    public ColorFade(int displayId) {
-        this(displayId, LocalServices.getService(DisplayManagerInternal.class));
+    private final int mDejankFrames;
+
+    ColorFade(int displayId, Context context) {
+        this(displayId, context, LocalServices.getService(DisplayManagerInternal.class));
     }
 
     @VisibleForTesting
-    ColorFade(int displayId, DisplayManagerInternal displayManagerInternal) {
+    ColorFade(int displayId, Context context, DisplayManagerInternal displayManagerInternal) {
         mDisplayId = displayId;
         mDisplayManagerInternal = displayManagerInternal;
+        mDejankFrames = loadDejankFrames(context);
     }
 
     /**
@@ -306,10 +309,21 @@ final class ColorFade {
      * @return True if the color fade is ready, false if it is uncontrollable.
      */
     public boolean prepare(Context context, int mode) {
+        if (Flags.colorFadeLeakFix()) {
+            try (ScreenCaptureInternal.ScreenshotHardwareBuffer hardwareBuffer = captureScreen()) {
+                return prepareInternal(context, mode, hardwareBuffer);
+            }
+        } else {
+            return prepareInternal(context, mode, captureScreen());
+        }
+    }
+
+    // this method can be inlined with color_fade_leak_fix flag removal
+    private boolean prepareInternal(Context context, int mode,
+            ScreenCaptureInternal.ScreenshotHardwareBuffer hardwareBuffer) {
         if (DEBUG) {
             Slog.d(TAG, "prepare: mode=" + mode);
         }
-
         mMode = mode;
 
         DisplayInfo displayInfo = mDisplayManagerInternal.getDisplayInfo(mDisplayId);
@@ -328,16 +342,14 @@ final class ColorFade {
                 / (float) Math.max(1, displayInfo.logicalHeight);
         mUseCinemaShader = isCinemaMode(mode);
 
-        final boolean isWideColor = displayInfo.colorMode == Display.COLOR_MODE_DISPLAY_P3;
         // Set mPrepared here so if initialization fails, resources can be cleaned up.
         mPrepared = true;
 
-        final ScreenCaptureInternal.ScreenshotHardwareBuffer hardwareBuffer = captureScreen();
         if (hardwareBuffer == null) {
             dismiss();
             return false;
         }
-
+        final boolean isWideColor = displayInfo.colorMode == Display.COLOR_MODE_DISPLAY_P3;
         final boolean isProtected = hasProtectedContent(hardwareBuffer.getHardwareBuffer());
         if (!createSurfaceControl(hardwareBuffer.containsSecureLayers())) {
             dismiss();
@@ -382,9 +394,7 @@ final class ColorFade {
         // The frames we draw here aren't visible because we are essentially just
         // painting the screenshot as-is.
         if (mode == MODE_COOL_DOWN || isCinemaMode(mode)) {
-            for (int i = 0; i < DEJANK_FRAMES; i++) {
-                draw(1.0f);
-            }
+            drawDejankFrames();
         }
         return true;
     }
@@ -402,6 +412,24 @@ final class ColorFade {
             return 0;
         }
         return shader;
+    }
+
+    @VisibleForTesting
+    void drawDejankFrames() {
+        for (int i = 0; i < mDejankFrames; i++) {
+            draw(1.0f);
+        }
+    }
+
+    private static int loadDejankFrames(Context context) {
+        try {
+            return context.getResources().getInteger(
+                    com.android.internal.R.integer.config_colorFadeDejankFrames);
+        } catch (Resources.NotFoundException e) {
+            Slog.e(TAG, "config_colorFadeDejankFrames not found, using default ("
+                    + DEFAULT_DEJANK_FRAMES + ")", e);
+            return DEFAULT_DEJANK_FRAMES;
+        }
     }
 
     private String readFile(Context context, int resourceId) {
@@ -590,6 +618,7 @@ final class ColorFade {
 
         if (mPrepared) {
             dismissResources();
+            destroyEglSurface();
             destroySurface();
             mPrepared = false;
         }
@@ -605,18 +634,22 @@ final class ColorFade {
         if (DEBUG) {
             Slog.d(TAG, "destroy");
         }
-        if (mPrepared) {
+        if (Flags.colorFadeLeakFix() || mPrepared) {
             if (mCreatedResources) {
-                attachEglContext();
-                try {
-                    destroyScreenshotTexture();
-                    destroyGLShaders();
-                    destroyGLBuffers();
-                    destroyEglSurface();
-                } finally {
-                    detachEglContext();
+                if (attachEglContext()) {
+                    try {
+                        destroyScreenshotTexture();
+                        destroyGLShaders();
+                        destroyGLBuffers();
+                    } finally {
+                        detachEglContext();
+                    }
                 }
             }
+            // destroyEglContext() destroys the context (and associated GL resources).
+            // To prevent EGL surface leaks, we must also explicitly destroy the EGL surface
+            // regardless of the mCreatedResources flag.
+            destroyEglSurface();
             destroyEglContext();
             destroySurface();
         }
@@ -975,7 +1008,7 @@ final class ColorFade {
     }
 
     private void destroyEglSurface() {
-        if (mEglSurface != null) {
+        if (mEglDisplay != null && mEglSurface != null) {
             if (!EGL14.eglDestroySurface(mEglDisplay, mEglSurface)) {
                 logEglError("eglDestroySurface");
             }
@@ -1038,7 +1071,12 @@ final class ColorFade {
 
     private void destroyEglContext() {
         if (mEglDisplay != null && mEglContext != null) {
-            EGL14.eglDestroyContext(mEglDisplay, mEglContext);
+            EGL14.eglMakeCurrent(mEglDisplay,
+                    EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+            if (!EGL14.eglDestroyContext(mEglDisplay, mEglContext)) {
+                logEglError("eglDestroyContext");
+            }
+            mEglContext = null;
         }
     }
 

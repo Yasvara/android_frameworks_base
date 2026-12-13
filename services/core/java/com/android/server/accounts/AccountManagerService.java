@@ -36,6 +36,7 @@ import android.accounts.IAccountAuthenticator;
 import android.accounts.IAccountAuthenticatorResponse;
 import android.accounts.IAccountManager;
 import android.accounts.IAccountManagerResponse;
+import android.annotation.Hide;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -156,8 +157,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@link IAccountAuthenticator} services. This service is not accessed by users directly,
  * instead one uses an instance of {@link AccountManager}, which can be accessed as follows:
  *    AccountManager accountManager = AccountManager.get(context);
- * @hide
  */
+@Hide
 public class AccountManagerService
         extends IAccountManager.Stub
         implements RegisteredServicesCacheListener<AuthenticatorDescription> {
@@ -310,8 +311,8 @@ public class AccountManagerService
      * This should only be called by system code. One should only call this after the service
      * has started.
      * @return a reference to the AccountManagerService instance
-     * @hide
      */
+    @Hide
     public static AccountManagerService getSingleton() {
         return sThis.get();
     }
@@ -741,7 +742,7 @@ public class AccountManagerService
                 Manifest.permission.GET_ACCOUNTS_PRIVILEGED);
 
         // Device/Profile owner gets visibility by default.
-        if (isProfileOwner(uid)) {
+        if (isManagingApp(uid)) {
             return AccountManager.VISIBILITY_VISIBLE;
         }
 
@@ -1637,9 +1638,6 @@ public class AccountManagerService
 
     @Override
     public String getPassword(Account account) {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-        android.util.SeempLog.record(14);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
         int callingUid = Binder.getCallingUid();
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
             Log.v(TAG, "getPassword: " + account
@@ -1720,9 +1718,6 @@ public class AccountManagerService
 
     @Override
     public String getUserData(Account account, String key) {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-        android.util.SeempLog.record(15);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
         final int callingUid = Binder.getCallingUid();
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
             String msg = String.format("getUserData( account: %s, key: %s, callerUid: %s, pid: %s",
@@ -1764,11 +1759,13 @@ public class AccountManagerService
                     + " caller's uid " + callingUid
                     + ", pid " + Binder.getCallingPid());
         }
-        // Only allow the system process to read accounts of other users
-        if (isCrossUser(callingUid, userId)) {
+        // Only allow the system process and singleUser components holding IAU_SINGLETON permission
+        // to read accounts of other users
+        if (isUnauthorizedCrossUserCall(callingUid, userId, true /* allowSingletonFallback */)) {
             throw new SecurityException(
                     String.format(
-                            "User %s tying to get authenticator types for %s" ,
+                            "User %s is trying to get authenticator types for user %s"
+                                    + " without required cross-user permission",
                             UserHandle.getCallingUserId(),
                             userId));
         }
@@ -1800,12 +1797,47 @@ public class AccountManagerService
         return types.toArray(new AuthenticatorDescription[types.size()]);
     }
 
-    private boolean isCrossUser(int callingUid, int userId) {
-        return (userId != UserHandle.getCallingUserId()
-                && callingUid != Process.SYSTEM_UID
-                && mContext.checkCallingOrSelfPermission(
+    /**
+     * Checks whether a call to operate on {@code userId} by {@code callingUid} is unauthorized
+     * due to missing cross-user permissions.
+     *
+     * <p>Same-user calls, system process calls ({@link Process#SYSTEM_UID}), and callers holding
+     * {@link android.Manifest.permission#INTERACT_ACROSS_USERS_FULL} are authorized.
+     * Callers holding {@link android.Manifest.permission#INTERACT_ACROSS_USERS_SINGLETON}
+     * may be authorized if {@code allowSingletonFallback} is {@code true}.
+     *
+     * @param callingUid the UID of the calling application
+     * @param userId the target user ID being operated on
+     * @param allowSingletonFallback whether callers holding INTERACT_ACROSS_USERS_SINGLETON
+     *                               permission should be permitted if feature flag is enabled
+     * @return {@code true} if the cross-user call is unauthorized, {@code false} otherwise
+     */
+    private boolean isUnauthorizedCrossUserCall(
+            int callingUid, int userId, boolean allowSingletonFallback) {
+        // Same-user calls do not require cross-user permission.
+        if (userId == UserHandle.getUserId(callingUid)) {
+            return false;
+        }
+        // System UID is always allowed to perform cross-user operations.
+        if (callingUid == Process.SYSTEM_UID) {
+            return false;
+        }
+        // Callers with INTERACT_ACROSS_USERS_FULL are authorized.
+        if (mContext.checkCallingOrSelfPermission(
                         android.Manifest.permission.INTERACT_ACROSS_USERS_FULL)
-                                != PackageManager.PERMISSION_GRANTED);
+                == PackageManager.PERMISSION_GRANTED) {
+            return false;
+        }
+        // Callers with INTERACT_ACROSS_USERS_SINGLETON are authorized if the fallback is allowed.
+        if (android.multiuser.Flags.singletonProcessPermissionFeature()) {
+            if (allowSingletonFallback
+                    && mContext.checkCallingOrSelfPermission(
+                                    android.Manifest.permission.INTERACT_ACROSS_USERS_SINGLETON)
+                            == PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
@@ -1819,7 +1851,13 @@ public class AccountManagerService
     public void copyAccountToUser(final IAccountManagerResponse response, final Account account,
             final int userFrom, int userTo) {
         int callingUid = Binder.getCallingUid();
-        if (isCrossUser(callingUid, UserHandle.USER_ALL)
+
+        // Copy accounts is a system level operation only allowed for DPM so allowSingletonFallback
+        // is false here to restrict privilege apps from calling this API.
+        // Passing USER_NULL ensures the target userId does not match callingUserId, thereby
+        // forcing cross-user permission validation.
+        if (isUnauthorizedCrossUserCall(
+                        callingUid, UserHandle.USER_NULL, false /* allowSingletonFallback */)
                 && !hasCopyAccountsPermission()) {
             throw new SecurityException("Calling copyAccountToUser requires "
                     + android.Manifest.permission.INTERACT_ACROSS_USERS_FULL
@@ -1909,14 +1947,13 @@ public class AccountManagerService
         final long identityToken = clearCallingIdentity();
         try {
             UserAccounts accounts = getUserAccounts(userId);
-            return updateLastAuthenticatedTime(account);
+            return updateLastAuthenticatedTime(accounts, account);
         } finally {
             restoreCallingIdentity(identityToken);
         }
     }
 
-    private boolean updateLastAuthenticatedTime(Account account) {
-        final UserAccounts accounts = getUserAccountsForCaller();
+    private boolean updateLastAuthenticatedTime(UserAccounts accounts, Account account) {
         synchronized (accounts.dbLock) {
             synchronized (accounts.cacheLock) {
                 return accounts.accountsDb.updateAccountLastAuthenticatedTime(account);
@@ -2172,11 +2209,9 @@ public class AccountManagerService
         Preconditions.checkArgument(response != null, "response cannot be null");
         Preconditions.checkArgument(features != null, "features cannot be null");
 
-        if (userId != UserHandle.getCallingUserId()
-                && callingUid != Process.SYSTEM_UID
-                && mContext.checkCallingOrSelfPermission(
-                android.Manifest.permission.INTERACT_ACROSS_USERS_FULL)
-                != PackageManager.PERMISSION_GRANTED) {
+        // Only allow the system process and singleUser components holding IAU_SINGLETON permission
+        // to check account features for other users.
+        if (isUnauthorizedCrossUserCall(callingUid, userId, true /* allowSingletonFallback */)) {
             throw new SecurityException("User " + UserHandle.getCallingUserId()
                     + " trying to check account features for " + userId);
         }
@@ -2217,6 +2252,9 @@ public class AccountManagerService
 
         @Override
         public void onResult(Bundle result) {
+            if (!callerIsAuthenticatorOrSystem()) {
+                return;
+            }
             Bundle.setDefusable(result, true);
             IAccountManagerResponse response = getResponseAndClose();
             if (response != null) {
@@ -2428,11 +2466,13 @@ public class AccountManagerService
         Preconditions.checkArgument(account != null, "account cannot be null");
         Preconditions.checkArgument(response != null, "response cannot be null");
 
-        // Only allow the system process to modify accounts of other users
-        if (isCrossUser(callingUid, userId)) {
+        // Only allow the system process and singleUser components holding IAU_SINGLETON
+        // permission to modify accounts of other users
+        if (isUnauthorizedCrossUserCall(callingUid, userId, true /* allowSingletonFallback */)) {
             throw new SecurityException(
                     String.format(
-                            "User %s tying remove account for %s" ,
+                            "User %s is trying to remove account for user %s"
+                                    + " without required cross-user permission",
                             UserHandle.getCallingUserId(),
                             userId));
         }
@@ -2444,7 +2484,7 @@ public class AccountManagerService
         UserHandle user = UserHandle.of(userId);
         if (!isAccountManagedByCaller(account.type, callingUid, user.getIdentifier())
                 && !isSystemUid(callingUid)
-                && !isProfileOwner(callingUid)
+                && !isManagingApp(callingUid)
                 && !hasRemoveAccountsPermission()) {
             String msg = String.format(
                     "uid %s cannot remove accounts of type: %s",
@@ -2493,15 +2533,9 @@ public class AccountManagerService
                 }
             }
         }
-        final long accountId = accounts.accountsDb.findDeAccountId(account);
-        logRecord(
-                AccountsDb.DEBUG_ACTION_CALLED_ACCOUNT_REMOVE,
-                AccountsDb.TABLE_ACCOUNTS,
-                accountId,
-                accounts,
-                callingUid);
         try {
-            new RemoveAccountSession(accounts, response, account, expectActivityLaunch).bind();
+            new RemoveAccountSession(accounts, response, account, expectActivityLaunch,
+                    callingUid).bind();
         } finally {
             restoreCallingIdentity(identityToken);
         }
@@ -2558,12 +2592,15 @@ public class AccountManagerService
 
     private class RemoveAccountSession extends Session {
         final Account mAccount;
+        final int mCallingUid;
+
         public RemoveAccountSession(UserAccounts accounts, IAccountManagerResponse response,
-                Account account, boolean expectActivityLaunch) {
+                Account account, boolean expectActivityLaunch, int callingUid) {
             super(accounts, response, account.type, expectActivityLaunch,
                     true /* stripAuthTokenFromResult */, account.name,
                     false /* authDetailsRequired */);
             mAccount = account;
+            mCallingUid = callingUid;
         }
 
         @Override
@@ -2574,17 +2611,27 @@ public class AccountManagerService
 
         @Override
         public void run() throws RemoteException {
+            final long accountId = mAccounts.accountsDb.findDeAccountId(mAccount);
+            logRecord(
+                    AccountsDb.DEBUG_ACTION_CALLED_ACCOUNT_REMOVE,
+                    AccountsDb.TABLE_ACCOUNTS,
+                    accountId,
+                    mAccounts,
+                    mCallingUid);
             mAuthenticator.getAccountRemovalAllowed(this, mAccount);
         }
 
         @Override
         public void onResult(Bundle result) {
+            if (!callerIsAuthenticatorOrSystem()) {
+                return;
+            }
             Bundle.setDefusable(result, true);
             if (result != null && result.containsKey(AccountManager.KEY_BOOLEAN_RESULT)
                     && !result.containsKey(AccountManager.KEY_INTENT)) {
                 final boolean removalAllowed = result.getBoolean(AccountManager.KEY_BOOLEAN_RESULT);
                 if (removalAllowed) {
-                    removeAccountInternal(mAccounts, mAccount, getCallingUid());
+                    removeAccountInternal(mAccounts, mAccount, mCallingUid);
                 }
                 IAccountManagerResponse response = getResponseAndClose();
                 if (response != null) {
@@ -2859,9 +2906,6 @@ public class AccountManagerService
 
     @Override
     public void setPassword(Account account, String password) {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-        android.util.SeempLog.record(18);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
         final int callingUid = Binder.getCallingUid();
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
             Log.v(TAG, "setAuthToken: " + account
@@ -2938,9 +2982,6 @@ public class AccountManagerService
 
     @Override
     public void clearPassword(Account account) {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-        android.util.SeempLog.record(19);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
         final int callingUid = Binder.getCallingUid();
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
             Log.v(TAG, "clearPassword: " + account
@@ -2967,9 +3008,6 @@ public class AccountManagerService
 
     @Override
     public void setUserData(Account account, String key, String value) {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-        android.util.SeempLog.record(20);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
         final int callingUid = Binder.getCallingUid();
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
             Log.v(TAG, "setUserData: " + account
@@ -3076,7 +3114,6 @@ public class AccountManagerService
         Preconditions.checkArgument(authTokenType != null, "authTokenType cannot be null");
 
         final int callingUid = getCallingUid();
-        clearCallingIdentity();
         if (UserHandle.getAppId(callingUid) != Process.SYSTEM_UID) {
             throw new SecurityException("can only call from system");
         }
@@ -3508,9 +3545,6 @@ public class AccountManagerService
     public void addAccount(final IAccountManagerResponse response, final String accountType,
             final String authTokenType, final String[] requiredFeatures,
             final boolean expectActivityLaunch, final Bundle optionsIn) {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-        android.util.SeempLog.record(16);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
         Bundle.setDefusable(optionsIn, true);
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
             Log.v(TAG, "addAccount: accountType " + accountType
@@ -3568,8 +3602,9 @@ public class AccountManagerService
         }
         Preconditions.checkArgument(response != null, "response cannot be null");
         Preconditions.checkArgument(accountType != null, "accountType cannot be null");
-        // Only allow the system process to add accounts of other users
-        if (isCrossUser(callingUid, userId)) {
+        // Only allow the system process and singleUser components holding IAU_SINGLETON
+        // permission to add accounts of other users
+        if (isUnauthorizedCrossUserCall(callingUid, userId, true /* allowSingletonFallback */)) {
             throw new SecurityException(
                     String.format(
                             "User %s trying to add account for %s" ,
@@ -3770,6 +3805,9 @@ public class AccountManagerService
 
         @Override
         public void onResult(Bundle result) {
+            if (!callerIsAuthenticatorOrSystem()) {
+                return;
+            }
             Bundle.setDefusable(result, true);
             mNumResults++;
             Intent intent = null;
@@ -3886,8 +3924,9 @@ public class AccountManagerService
             throw new IllegalArgumentException("sessionBundle is empty");
         }
 
-        // Only allow the system process to finish session for other users.
-        if (isCrossUser(callingUid, userId)) {
+        // Only allow the system process and singleUser components holding IAU_SINGLETON permission
+        // to finish session for other users.
+        if (isUnauthorizedCrossUserCall(callingUid, userId, true /* allowSingletonFallback */)) {
             throw new SecurityException(
                     String.format(
                             "User %s trying to finish session for %s without cross user permission",
@@ -4043,8 +4082,9 @@ public class AccountManagerService
                     + ", caller's uid " + callingUid
                     + ", pid " + Binder.getCallingPid());
         }
-        // Only allow the system process to read accounts of other users
-        if (isCrossUser(callingUid, userId)) {
+        // Only allow the system process and singleUser components holding IAU_SINGLETON permission
+        // to confirm credentials of other users
+        if (isUnauthorizedCrossUserCall(callingUid, userId, true /* allowSingletonFallback */)) {
             throw new SecurityException(
                     String.format(
                             "User %s trying to confirm account credentials for %s" ,
@@ -4266,9 +4306,6 @@ public class AccountManagerService
     @Override
     public void editProperties(IAccountManagerResponse response, final String accountType,
             final boolean expectActivityLaunch) {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-        android.util.SeempLog.record(21);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
         final int callingUid = Binder.getCallingUid();
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
             Log.v(TAG, "editProperties: accountType " + accountType
@@ -4426,6 +4463,10 @@ public class AccountManagerService
                 new AccountAuthenticatorResponse(new IAccountAuthenticatorResponse.Stub() {
             @Override
             public void onResult(Bundle value) throws RemoteException {
+                if (!UserHandle.isSameApp(Binder.getCallingUid(), Process.SYSTEM_UID)) {
+                    Slog.w(TAG, "onResult: the caller is not system");
+                    return;
+                }
                 handleAuthenticatorResponse(true);
             }
 
@@ -4436,6 +4477,10 @@ public class AccountManagerService
 
             @Override
             public void onError(int errorCode, String errorMessage) throws RemoteException {
+                if (!UserHandle.isSameApp(Binder.getCallingUid(), Process.SYSTEM_UID)) {
+                    Slog.w(TAG, "onError: the caller is not system");
+                    return;
+                }
                 handleAuthenticatorResponse(false);
             }
 
@@ -4535,6 +4580,9 @@ public class AccountManagerService
 
         @Override
         public void onResult(Bundle result) {
+            if (!callerIsAuthenticatorOrSystem()) {
+                return;
+            }
             Bundle.setDefusable(result, true);
             mNumResults++;
             if (result == null) {
@@ -4581,8 +4629,8 @@ public class AccountManagerService
 
     /**
      * Returns the accounts visible to the client within the context of a specific user
-     * @hide
      */
+    @Hide
     @NonNull
     public Account[] getAccounts(int userId, String opPackageName) {
         int callingUid = Binder.getCallingUid();
@@ -4613,8 +4661,8 @@ public class AccountManagerService
      * Returns accounts for all running users, ignores visibility values.
      *
      * Should only be called by System process.
-     * @hide
      */
+    @Hide
     @NonNull
     public AccountAndUser[] getRunningAccountsForSystem() {
         final int[] runningUserIds;
@@ -4631,9 +4679,8 @@ public class AccountManagerService
      * Returns accounts for all users, ignores visibility values.
      *
      * Should only be called by system process
-     *
-     * @hide
      */
+    @Hide
     @NonNull
     public AccountAndUser[] getAllAccountsForSystemProcess() {
         final List<UserInfo> users = getUserManager().getAliveUsers();
@@ -4647,9 +4694,8 @@ public class AccountManagerService
     /**
      * Returns all accounts for the given user, ignores all visibility checks.
      * This should only be called by system process.
-     *
-     * @hide
      */
+    @Hide
     @NonNull
     private AccountAndUser[] getAccountsForSystem(int[] userIds) {
         final ArrayList<AccountAndUser> runningAccounts = Lists.newArrayList();
@@ -4709,11 +4755,7 @@ public class AccountManagerService
             boolean includeUserManagedNotVisible) {
         int callingUid = Binder.getCallingUid();
         // Only allow the system process to read accounts of other users
-        if (userId != UserHandle.getCallingUserId()
-                && callingUid != Process.SYSTEM_UID
-                && mContext.checkCallingOrSelfPermission(
-                    android.Manifest.permission.INTERACT_ACROSS_USERS_FULL)
-                    != PackageManager.PERMISSION_GRANTED) {
+        if (isUnauthorizedCrossUserCall(callingUid, userId, true /* allowSingletonFallback */)) {
             throw new SecurityException("User " + UserHandle.getCallingUserId()
                     + " trying to get account for " + userId);
         }
@@ -5119,7 +5161,7 @@ public class AccountManagerService
         protected boolean mCanStartAccountManagerActivity = false;
         protected final UserAccounts mAccounts;
 
-        private int mAuthenticatorUid;
+        private volatile int mAuthenticatorUid;
         private long mBindingStartTime;
 
         public Session(UserAccounts accounts, IAccountManagerResponse response, String accountType,
@@ -5157,6 +5199,21 @@ public class AccountManagerService
                 }
             }
         }
+
+        boolean callerIsAuthenticatorOrSystem() {
+            final int callingUid = Binder.getCallingUid();
+            if (UserHandle.isSameApp(callingUid, Process.SYSTEM_UID)) {
+                return true;
+            }
+            if (UserHandle.isSameApp(callingUid, mAuthenticatorUid)) {
+                return true;
+            }
+
+            Slog.w(TAG, "the caller is neither system nor authenticator: callingUid="
+                    + callingUid + ", mAuthenticatorUid=" + mAuthenticatorUid);
+            return false;
+        }
+
 
         IAccountManagerResponse getResponseAndClose() {
             if (mAuthenticatorUid != 0 && mBindingStartTime > 0) {
@@ -5405,6 +5462,9 @@ public class AccountManagerService
 
         @Override
         public void onResult(Bundle result) {
+            if (!callerIsAuthenticatorOrSystem()) {
+                return;
+            }
             Bundle.setDefusable(result, true);
             mNumResults++;
             Intent intent = null;
@@ -5420,9 +5480,11 @@ public class AccountManagerService
                 boolean needUpdate = mUpdateLastAuthenticatedTime
                         && (isSuccessfulConfirmCreds || isSuccessfulUpdateCredsOrAddAccount);
                 if (needUpdate || mAuthDetailsRequired) {
-                    boolean accountPresent = isAccountPresentForCaller(mAccountName, mAccountType);
+                    boolean accountPresent = isAccountPresent(mAccounts, mAccountName,
+                            mAccountType);
                     if (needUpdate && accountPresent) {
-                        updateLastAuthenticatedTime(new Account(mAccountName, mAccountType));
+                        updateLastAuthenticatedTime(mAccounts,
+                                new Account(mAccountName, mAccountType));
                     }
                     if (mAuthDetailsRequired) {
                         long lastAuthenticatedTime = -1;
@@ -5504,6 +5566,9 @@ public class AccountManagerService
 
         @Override
         public void onRequestContinued() {
+            if (!callerIsAuthenticatorOrSystem()) {
+                return;
+            }
             mNumRequestContinued++;
         }
 
@@ -5551,6 +5616,7 @@ public class AccountManagerService
                         + " which isn't encryption aware");
                 return false;
             }
+            mAuthenticatorUid = authenticatorInfo.uid;
 
             Intent intent = new Intent();
             intent.setAction(AccountManager.ACTION_AUTHENTICATOR_INTENT);
@@ -5565,11 +5631,11 @@ public class AccountManagerService
             if (!mContext.bindServiceAsUser(intent, this, Context.BindServiceFlags.of(flags),
                     UserHandle.of(mAccounts.userId))) {
                 Log.w(TAG, "bindService to " + authenticatorInfo.componentName + " failed");
+                mBindingStartTime = 0;
                 // Perform unbind as per documentation at Context.bindServiceAsUser
                 mContext.unbindService(this);
                 return false;
             }
-            mAuthenticatorUid = authenticatorInfo.uid;
             mBindingStartTime = SystemClock.uptimeMillis();
             return true;
         }
@@ -6087,9 +6153,10 @@ public class AccountManagerService
         return managedAccountTypes;
     }
 
-    private boolean isAccountPresentForCaller(String accountName, String accountType) {
-        if (getUserAccountsForCaller().accountCache.containsKey(accountType)) {
-            for (Account account : getUserAccountsForCaller().accountCache.get(accountType)) {
+    private boolean isAccountPresent(UserAccounts accounts, String accountName,
+            String accountType) {
+        if (accounts.accountCache.containsKey(accountType)) {
+            for (Account account : accounts.accountCache.get(accountType)) {
                 if (account.name.equals(accountName)) {
                     return true;
                 }
@@ -6197,7 +6264,7 @@ public class AccountManagerService
 
     private boolean canUserModifyAccounts(int userId, int callingUid) {
         // the managing app can always modify accounts
-        if (isProfileOwner(callingUid)) {
+        if (isManagingApp(callingUid)) {
             return true;
         }
         if (getUserManager().getUserRestrictions(new UserHandle(userId))
@@ -6210,7 +6277,7 @@ public class AccountManagerService
     private boolean canUserModifyAccountsForType(int userId, String accountType, int callingUid) {
         return Binder.withCleanCallingIdentity(() -> {
             // the managing app can always modify accounts
-            if (isProfileOwner(callingUid)) {
+            if (isManagingApp(callingUid)) {
                 return true;
             }
             DevicePolicyManager dpm = (DevicePolicyManager) mContext
@@ -6228,11 +6295,11 @@ public class AccountManagerService
         });
     }
 
-    private boolean isProfileOwner(int uid) {
+    private boolean isManagingApp(int uid) {
         final DevicePolicyManagerInternal dpmi =
                 LocalServices.getService(DevicePolicyManagerInternal.class);
-        //TODO(b/169395065) Figure out if this flow makes sense in Device Owner mode.
-        return (dpmi != null) && (dpmi.isActiveProfileOwner(uid) || dpmi.isActiveDeviceOwner(uid));
+        return (dpmi != null)
+                && (dpmi.isActiveProfileOwner(uid) || dpmi.isActiveDeviceManagementApp(uid));
     }
 
     /**
@@ -6282,8 +6349,8 @@ public class AccountManagerService
      * <p>
      * Although this is public it can only be accessed via the AccountManagerService object
      * which is in the system. This means we don't need to protect it with permissions.
-     * @hide
      */
+    @Hide
     void grantAppPermission(Account account, String authTokenType, int uid) {
         if (account == null || authTokenType == null) {
             Log.e(TAG, "grantAppPermission: called with invalid arguments", new Exception());
@@ -6317,8 +6384,8 @@ public class AccountManagerService
      * <p>
      * Although this is public it can only be accessed via the AccountManagerService object
      * which is in the system. This means we don't need to protect it with permissions.
-     * @hide
      */
+    @Hide
     private void revokeAppPermission(Account account, String authTokenType, int uid) {
         if (account == null || authTokenType == null) {
             Log.e(TAG, "revokeAppPermission: called with invalid arguments", new Exception());

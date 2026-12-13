@@ -20,6 +20,7 @@ import android.telephony.SubscriptionInfo;
 import android.os.ParcelUuid;
 import android.os.UserHandle;
 import android.telephony.SubscriptionPlan;
+import com.android.internal.telephony.ICarrierPresetSimPinCallback;
 import com.android.internal.telephony.ISetOpportunisticDataCallback;
 
 interface ISub {
@@ -406,20 +407,20 @@ interface ISub {
     List<SubscriptionInfo> getSubscriptionInfoListAssociatedWithUser(in UserHandle userHandle);
 
     /**
-      * Called during setup wizard restore flow to attempt to restore the backed up sim-specific
-      * configs to device for all existing SIMs in the subscription database
-      * {@link Telephony.SimInfo}. Internally, it will store the backup data in an internal file.
-      * This file will persist on device for device's lifetime and will be used later on when a SIM
-      * is inserted to restore that specific SIM's settings. End result is subscription database is
-      * modified to match any backed up configs for the appropriate inserted SIMs.
-      *
-      * <p>
-      * The {@link Uri} {@link #SIM_INFO_BACKUP_AND_RESTORE_CONTENT_URI} is notified if any
-      * {@link Telephony.SimInfo} entry is updated as the result of this method call.
-      *
-      * @param data with the sim specific configs to be backed up.
-      */
-      void restoreAllSimSpecificSettingsFromBackup(in byte[] data);
+     * Called during setup wizard restore flow to attempt to restore the backed up sim-specific
+     * configs to device for all existing SIMs in the subscription database
+     * {@link Telephony.SimInfo}. Internally, it will store the backup data in an internal file.
+     * This file will persist on device for device's lifetime and will be used later on when a SIM
+     * is inserted to restore that specific SIM's settings. End result is subscription database is
+     * modified to match any backed up configs for the appropriate inserted SIMs.
+     *
+     * <p>
+     * The {@link Uri} {@link #SIM_INFO_BACKUP_AND_RESTORE_CONTENT_URI} is notified if any
+     * {@link Telephony.SimInfo} entry is updated as the result of this method call.
+     *
+     * @param data with the sim specific configs to be backed up.
+     */
+    void restoreAllSimSpecificSettingsFromBackup(in byte[] data);
 
     /**
      * Set the transfer status of the subscriptionInfo that corresponds to subId.
@@ -473,4 +474,29 @@ interface ISub {
      */
     @EnforcePermission("CONTROL_SIM_AUTO_PIN_MANAGEMENT")
     void restorePlatformManagedSimPins(in byte[] data);
+
+    /**
+     * Returns the initial SIM PIN value set by a carrier for the SIM card denoted by the given
+     * subscription, if available.
+     * Note that the value returned is what the carrier advertises as the SIM PIN value initially
+     * set for its SIM cards, when SIM cards are supplied to end-users. It may not be the current
+     * SIM card's PIN if the user has changed it.
+     *
+     * @param subId The Subscription ID.
+     * @param callback A callback to receive the carrier-preset SIM PIN, or null if not found.
+     *
+     * @throws SecurityException if the caller doesn't have READ_PRIVILEGED_PHONE_STATE permission.
+     */
+    @EnforcePermission("READ_PRIVILEGED_PHONE_STATE")
+    void getCarrierPresetSimPin(in int subId, ICarrierPresetSimPinCallback callback);
+
+    /**
+     * Check if the subscription is part of a group that contains at least one
+     * opportunistic subscription.
+     *
+     * @param subId The subscription id.
+     * @return {@code true} if the subscription is grouped and has at least one
+     *         opportunistic sub in the group.
+     */
+    boolean hasGroupedOpportunisticSubscriptions(int subId);
 }

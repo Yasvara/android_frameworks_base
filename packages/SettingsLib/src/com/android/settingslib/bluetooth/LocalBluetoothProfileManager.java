@@ -50,10 +50,6 @@ import com.android.internal.util.CollectionUtils;
 import com.android.settingslib.bluetooth.hearingdevices.metrics.HearingDeviceStatsLogUtils;
 import com.android.settingslib.flags.Flags;
 
-// QTI_BEGIN: 2021-01-29: Bluetooth: Broadcast UI: Changes to existing files
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
-// QTI_END: 2021-01-29: Bluetooth: Broadcast UI: Changes to existing files
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -61,43 +57,31 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
-// QTI_BEGIN: 2018-03-21: Bluetooth: DUN: Add framework changes to support DUN
-import android.os.SystemProperties;
-// QTI_END: 2018-03-21: Bluetooth: DUN: Add framework changes to support DUN
-// QTI_BEGIN: 2021-02-01: Bluetooth: Add BC profile entry
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
-// QTI_END: 2021-02-01: Bluetooth: Add BC profile entry
-import java.lang.reflect.Method;
-
 
 /**
- * LocalBluetoothProfileManager provides access to the LocalBluetoothProfile
- * objects for the available Bluetooth profiles.
+ * LocalBluetoothProfileManager provides access to the LocalBluetoothProfile objects for the
+ * available Bluetooth profiles.
  */
 public class LocalBluetoothProfileManager {
     private static final String TAG = "LocalBluetoothProfileManager";
     private static final boolean DEBUG = BluetoothUtils.D;
 
     /**
-     * An interface for notifying BluetoothHeadset IPC clients when they have
-     * been connected to the BluetoothHeadset service.
-     * Only used by com.android.settings.bluetooth.DockService.
+     * An interface for notifying BluetoothHeadset IPC clients when they have been connected to the
+     * BluetoothHeadset service. Only used by com.android.settings.bluetooth.DockService.
      */
     public interface ServiceListener {
         /**
-         * Called to notify the client when this proxy object has been
-         * connected to the BluetoothHeadset service. Clients must wait for
-         * this callback before making IPC calls on the BluetoothHeadset
-         * service.
+         * Called to notify the client when this proxy object has been connected to the
+         * BluetoothHeadset service. Clients must wait for this callback before making IPC calls on
+         * the BluetoothHeadset service.
          */
         void onServiceConnected();
 
         /**
-         * Called to notify the client that this proxy object has been
-         * disconnected from the BluetoothHeadset service. Clients must not
-         * make IPC calls on the BluetoothHeadset service after this callback.
-         * This callback will currently only occur if the application hosting
+         * Called to notify the client that this proxy object has been disconnected from the
+         * BluetoothHeadset service. Clients must not make IPC calls on the BluetoothHeadset service
+         * after this callback. This callback will currently only occur if the application hosting
          * the BluetoothHeadset service, but may be called more often in future.
          */
         void onServiceDisconnected();
@@ -105,9 +89,8 @@ public class LocalBluetoothProfileManager {
 
     private final Context mContext;
     private final CachedBluetoothDeviceManager mDeviceManager;
-// QTI_BEGIN: 2020-11-26: Bluetooth: DeviceGroup: Framework changes for Group Device operations.
-    protected final BluetoothEventManager mEventManager;
-// QTI_END: 2020-11-26: Bluetooth: DeviceGroup: Framework changes for Group Device operations.
+    private final BluetoothEventManager mEventManager;
+    private BroadcastSinkController mBroadcastSinkController;
 
     private A2dpProfile mA2dpProfile;
     private A2dpSinkProfile mA2dpSinkProfile;
@@ -127,20 +110,16 @@ public class LocalBluetoothProfileManager {
     private LeAudioProfile mLeAudioProfile;
     private LocalBluetoothLeBroadcast mLeAudioBroadcast;
     private LocalBluetoothLeBroadcastAssistant mLeAudioBroadcastAssistant;
+    private LocalBluetoothLeBroadcastSink mLeAudioBroadcastSink;
     private SapProfile mSapProfile;
     private VolumeControlProfile mVolumeControlProfile;
 
-// QTI_BEGIN: 2021-02-01: Bluetooth: Add BC profile entry
-    private static final String BC_CONNECTION_STATE_CHANGED =
-            "android.bluetooth.bc.profile.action.CONNECTION_STATE_CHANGED";
-// QTI_END: 2021-02-01: Bluetooth: Add BC profile entry
-    /**
-     * Mapping from profile name, e.g. "HEADSET" to profile object.
-     */
-    private final Map<String, LocalBluetoothProfile>
-            mProfileNameMap = new HashMap<String, LocalBluetoothProfile>();
+    /** Mapping from profile name, e.g. "HEADSET" to profile object. */
+    private final Map<String, LocalBluetoothProfile> mProfileNameMap =
+            new HashMap<String, LocalBluetoothProfile>();
 
-    LocalBluetoothProfileManager(Context context,
+    LocalBluetoothProfileManager(
+            Context context,
             LocalBluetoothAdapter adapter,
             CachedBluetoothDeviceManager deviceManager,
             BluetoothEventManager eventManager) {
@@ -154,9 +133,7 @@ public class LocalBluetoothProfileManager {
         if (DEBUG) Log.d(TAG, "LocalBluetoothProfileManager construction complete");
     }
 
-    /**
-     * create profile instance according to bluetooth supported profile list
-     */
+    /** create profile instance according to bluetooth supported profile list */
     synchronized void updateLocalProfiles() {
         List<Integer> supportedList = BluetoothAdapter.getDefaultAdapter().getSupportedProfiles();
         if (CollectionUtils.isEmpty(supportedList)) {
@@ -166,19 +143,23 @@ public class LocalBluetoothProfileManager {
         if (mA2dpProfile == null && supportedList.contains(BluetoothProfile.A2DP)) {
             if (DEBUG) Log.d(TAG, "Adding local A2DP profile");
             mA2dpProfile = new A2dpProfile(mContext, mDeviceManager, this);
-            addProfile(mA2dpProfile, A2dpProfile.NAME,
-                    BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
+            addProfile(
+                    mA2dpProfile, A2dpProfile.NAME, BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
         }
         if (mA2dpSinkProfile == null && supportedList.contains(BluetoothProfile.A2DP_SINK)) {
             if (DEBUG) Log.d(TAG, "Adding local A2DP SINK profile");
             mA2dpSinkProfile = new A2dpSinkProfile(mContext, mDeviceManager, this);
-            addProfile(mA2dpSinkProfile, A2dpSinkProfile.NAME,
+            addProfile(
+                    mA2dpSinkProfile,
+                    A2dpSinkProfile.NAME,
                     BluetoothA2dpSink.ACTION_CONNECTION_STATE_CHANGED);
         }
         if (mHeadsetProfile == null && supportedList.contains(BluetoothProfile.HEADSET)) {
             if (DEBUG) Log.d(TAG, "Adding local HEADSET profile");
             mHeadsetProfile = new HeadsetProfile(mContext, mDeviceManager, this);
-            addHeadsetProfile(mHeadsetProfile, HeadsetProfile.NAME,
+            addHeadsetProfile(
+                    mHeadsetProfile,
+                    HeadsetProfile.NAME,
                     BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED,
                     BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED,
                     BluetoothHeadset.STATE_AUDIO_DISCONNECTED);
@@ -186,13 +167,17 @@ public class LocalBluetoothProfileManager {
         if (mHfpClientProfile == null && supportedList.contains(BluetoothProfile.HEADSET_CLIENT)) {
             if (DEBUG) Log.d(TAG, "Adding local HfpClient profile");
             mHfpClientProfile = new HfpClientProfile(mContext, mDeviceManager, this);
-            addProfile(mHfpClientProfile, HfpClientProfile.NAME,
+            addProfile(
+                    mHfpClientProfile,
+                    HfpClientProfile.NAME,
                     BluetoothHeadsetClient.ACTION_CONNECTION_STATE_CHANGED);
         }
         if (mMapClientProfile == null && supportedList.contains(BluetoothProfile.MAP_CLIENT)) {
             if (DEBUG) Log.d(TAG, "Adding local MAP CLIENT profile");
-            mMapClientProfile = new MapClientProfile(mContext, mDeviceManager,this);
-            addProfile(mMapClientProfile, MapClientProfile.NAME,
+            mMapClientProfile = new MapClientProfile(mContext, mDeviceManager, this);
+            addProfile(
+                    mMapClientProfile,
+                    MapClientProfile.NAME,
                     BluetoothMapClient.ACTION_CONNECTION_STATE_CHANGED);
         }
         if (mMapProfile == null && supportedList.contains(BluetoothProfile.MAP)) {
@@ -208,45 +193,54 @@ public class LocalBluetoothProfileManager {
         }
         if (mHearingAidProfile == null && supportedList.contains(BluetoothProfile.HEARING_AID)) {
             if (DEBUG) Log.d(TAG, "Adding local Hearing Aid profile");
-            mHearingAidProfile = new HearingAidProfile(mContext, mDeviceManager,
-                    this);
-            addProfile(mHearingAidProfile, HearingAidProfile.NAME,
+            mHearingAidProfile = new HearingAidProfile(mContext, mDeviceManager, this);
+            addProfile(
+                    mHearingAidProfile,
+                    HearingAidProfile.NAME,
                     BluetoothHearingAid.ACTION_CONNECTION_STATE_CHANGED);
         }
         if (mHapClientProfile == null && supportedList.contains(BluetoothProfile.HAP_CLIENT)) {
             if (DEBUG) Log.d(TAG, "Adding local HAP_CLIENT profile");
             mHapClientProfile = new HapClientProfile(mContext, mDeviceManager, this);
-            addProfile(mHapClientProfile, HapClientProfile.NAME,
+            addProfile(
+                    mHapClientProfile,
+                    HapClientProfile.NAME,
                     BluetoothHapClient.ACTION_HAP_CONNECTION_STATE_CHANGED);
         }
         if (mHidProfile == null && supportedList.contains(BluetoothProfile.HID_HOST)) {
             if (DEBUG) Log.d(TAG, "Adding local HID_HOST profile");
             mHidProfile = new HidProfile(mContext, mDeviceManager, this);
-            addProfile(mHidProfile, HidProfile.NAME,
-                    BluetoothHidHost.ACTION_CONNECTION_STATE_CHANGED);
+            addProfile(
+                    mHidProfile, HidProfile.NAME, BluetoothHidHost.ACTION_CONNECTION_STATE_CHANGED);
         }
         if (mHidDeviceProfile == null && supportedList.contains(BluetoothProfile.HID_DEVICE)) {
             if (DEBUG) Log.d(TAG, "Adding local HID_DEVICE profile");
             mHidDeviceProfile = new HidDeviceProfile(mContext, mDeviceManager, this);
-            addProfile(mHidDeviceProfile, HidDeviceProfile.NAME,
+            addProfile(
+                    mHidDeviceProfile,
+                    HidDeviceProfile.NAME,
                     BluetoothHidDevice.ACTION_CONNECTION_STATE_CHANGED);
         }
         if (mPanProfile == null && supportedList.contains(BluetoothProfile.PAN)) {
             if (DEBUG) Log.d(TAG, "Adding local PAN profile");
             mPanProfile = new PanProfile(mContext);
-            addPanProfile(mPanProfile, PanProfile.NAME,
-                    BluetoothPan.ACTION_CONNECTION_STATE_CHANGED);
+            addPanProfile(
+                    mPanProfile, PanProfile.NAME, BluetoothPan.ACTION_CONNECTION_STATE_CHANGED);
         }
         if (mPbapProfile == null && supportedList.contains(BluetoothProfile.PBAP)) {
             if (DEBUG) Log.d(TAG, "Adding local PBAP profile");
             mPbapProfile = new PbapServerProfile(mContext);
-            addProfile(mPbapProfile, PbapServerProfile.NAME,
+            addProfile(
+                    mPbapProfile,
+                    PbapServerProfile.NAME,
                     BluetoothPbap.ACTION_CONNECTION_STATE_CHANGED);
         }
         if (mPbapClientProfile == null && supportedList.contains(BluetoothProfile.PBAP_CLIENT)) {
             if (DEBUG) Log.d(TAG, "Adding local PBAP Client profile");
-            mPbapClientProfile = new PbapClientProfile(mContext, mDeviceManager,this);
-            addProfile(mPbapClientProfile, PbapClientProfile.NAME,
+            mPbapClientProfile = new PbapClientProfile(mContext, mDeviceManager, this);
+            addProfile(
+                    mPbapClientProfile,
+                    PbapClientProfile.NAME,
                     BluetoothPbapClient.ACTION_CONNECTION_STATE_CHANGED);
         }
         if (mSapProfile == null && supportedList.contains(BluetoothProfile.SAP)) {
@@ -262,7 +256,9 @@ public class LocalBluetoothProfileManager {
                 Log.d(TAG, "Adding local Volume Control profile");
             }
             mVolumeControlProfile = new VolumeControlProfile(mContext, mDeviceManager, this);
-            addProfile(mVolumeControlProfile, VolumeControlProfile.NAME,
+            addProfile(
+                    mVolumeControlProfile,
+                    VolumeControlProfile.NAME,
                     BluetoothVolumeControl.ACTION_CONNECTION_STATE_CHANGED);
         }
         if (mLeAudioProfile == null && supportedList.contains(BluetoothProfile.LE_AUDIO)) {
@@ -270,7 +266,9 @@ public class LocalBluetoothProfileManager {
                 Log.d(TAG, "Adding local LE_AUDIO profile");
             }
             mLeAudioProfile = new LeAudioProfile(mContext, mDeviceManager, this);
-            addProfile(mLeAudioProfile, LeAudioProfile.NAME,
+            addProfile(
+                    mLeAudioProfile,
+                    LeAudioProfile.NAME,
                     BluetoothLeAudio.ACTION_LE_AUDIO_CONNECTION_STATE_CHANGED);
         }
         if (mLeAudioBroadcast == null
@@ -287,10 +285,21 @@ public class LocalBluetoothProfileManager {
             if (DEBUG) {
                 Log.d(TAG, "Adding local LE_AUDIO_BROADCAST_ASSISTANT profile");
             }
-            mLeAudioBroadcastAssistant = new LocalBluetoothLeBroadcastAssistant(mContext,
-                    mDeviceManager, this);
-            addProfile(mLeAudioBroadcastAssistant, LocalBluetoothLeBroadcast.NAME,
+            mLeAudioBroadcastAssistant =
+                    new LocalBluetoothLeBroadcastAssistant(mContext, mDeviceManager, this);
+            addProfile(
+                    mLeAudioBroadcastAssistant,
+                    LocalBluetoothLeBroadcast.NAME,
                     BluetoothLeBroadcastAssistant.ACTION_CONNECTION_STATE_CHANGED);
+        }
+        if (mLeAudioBroadcastSink == null
+                && supportedList.contains(BluetoothProfile.LE_AUDIO_BROADCAST_SINK)) {
+            Log.d(TAG, "Adding local LE_AUDIO_BROADCAST_SINK profile");
+            mLeAudioBroadcastSink = new LocalBluetoothLeBroadcastSink(mContext, this);
+            mProfileNameMap.put(LocalBluetoothLeBroadcastSink.NAME, mLeAudioBroadcastSink);
+            if (mLeAudioBroadcastAssistant != null) {
+                getBroadcastSinkController();
+            }
         }
         if (mCsipSetCoordinatorProfile == null
                 && supportedList.contains(BluetoothProfile.CSIP_SET_COORDINATOR)) {
@@ -299,16 +308,23 @@ public class LocalBluetoothProfileManager {
             }
             mCsipSetCoordinatorProfile =
                     new CsipSetCoordinatorProfile(mContext, mDeviceManager, this);
-            addProfile(mCsipSetCoordinatorProfile, mCsipSetCoordinatorProfile.NAME,
+            addProfile(
+                    mCsipSetCoordinatorProfile,
+                    mCsipSetCoordinatorProfile.NAME,
                     BluetoothCsipSetCoordinator.ACTION_CSIS_CONNECTION_STATE_CHANGED);
         }
         mEventManager.registerProfileIntentReceiver();
     }
 
-    private void addHeadsetProfile(LocalBluetoothProfile profile, String profileName,
-            String stateChangedAction, String audioStateChangedAction, int audioDisconnectedState) {
-        BluetoothEventManager.Handler handler = new HeadsetStateChangeHandler(
-                profile, audioStateChangedAction, audioDisconnectedState);
+    private void addHeadsetProfile(
+            LocalBluetoothProfile profile,
+            String profileName,
+            String stateChangedAction,
+            String audioStateChangedAction,
+            int audioDisconnectedState) {
+        BluetoothEventManager.Handler handler =
+                new HeadsetStateChangeHandler(
+                        profile, audioStateChangedAction, audioDisconnectedState);
         mEventManager.addProfileHandler(stateChangedAction, handler);
         mEventManager.addProfileHandler(audioStateChangedAction, handler);
         mProfileNameMap.put(profileName, profile);
@@ -317,16 +333,15 @@ public class LocalBluetoothProfileManager {
     private final Collection<ServiceListener> mServiceListeners =
             new CopyOnWriteArrayList<ServiceListener>();
 
-    private void addProfile(LocalBluetoothProfile profile,
-            String profileName, String stateChangedAction) {
+    private void addProfile(
+            LocalBluetoothProfile profile, String profileName, String stateChangedAction) {
         mEventManager.addProfileHandler(stateChangedAction, new StateChangedHandler(profile));
         mProfileNameMap.put(profileName, profile);
     }
 
-    private void addPanProfile(LocalBluetoothProfile profile,
-            String profileName, String stateChangedAction) {
-        mEventManager.addProfileHandler(stateChangedAction,
-                new PanStateChangedHandler(profile));
+    private void addPanProfile(
+            LocalBluetoothProfile profile, String profileName, String stateChangedAction) {
+        mEventManager.addProfileHandler(stateChangedAction, new PanStateChangedHandler(profile));
         mProfileNameMap.put(profileName, profile);
     }
 
@@ -340,9 +355,7 @@ public class LocalBluetoothProfileManager {
         mEventManager.readPairedDevices();
     }
 
-    /**
-     * Generic handler for connection state change events for the specified profile.
-     */
+    /** Generic handler for connection state change events for the specified profile. */
     private class StateChangedHandler implements BluetoothEventManager.Handler {
         final LocalBluetoothProfile mProfile;
 
@@ -351,11 +364,6 @@ public class LocalBluetoothProfileManager {
         }
 
         public void onReceive(Context context, Intent intent, BluetoothDevice device) {
-            if (device == null) {
-                Log.w(TAG, "StateChangedHandler receives state-change for invalid device");
-                return;
-            }
-
             CachedBluetoothDevice cachedDevice = mDeviceManager.findDevice(device);
             if (cachedDevice == null) {
                 Log.w(TAG, "StateChangedHandler found new device: " + device);
@@ -367,19 +375,20 @@ public class LocalBluetoothProfileManager {
         protected void onReceiveInternal(Intent intent, CachedBluetoothDevice cachedDevice) {
             int newState = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, 0);
             int oldState = intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, 0);
-            if (newState == BluetoothProfile.STATE_DISCONNECTED &&
-                    oldState == BluetoothProfile.STATE_CONNECTING) {
+            if (newState == BluetoothProfile.STATE_DISCONNECTED
+                    && oldState == BluetoothProfile.STATE_CONNECTING) {
                 Log.i(TAG, "Failed to connect " + mProfile + " device");
             }
-            final boolean isAshaProfile = getHearingAidProfile() != null
-                    && mProfile instanceof HearingAidProfile;
-            final boolean isHapClientProfile = getHapClientProfile() != null
-                    && mProfile instanceof HapClientProfile;
-            final boolean isLeAudioProfile = getLeAudioProfile() != null
-                    && mProfile instanceof LeAudioProfile;
+            final boolean isAshaProfile =
+                    getHearingAidProfile() != null && mProfile instanceof HearingAidProfile;
+            final boolean isHapClientProfile =
+                    getHapClientProfile() != null && mProfile instanceof HapClientProfile;
+            final boolean isLeAudioProfile =
+                    getLeAudioProfile() != null && mProfile instanceof LeAudioProfile;
             final boolean isHapClientOrLeAudioProfile = isHapClientProfile || isLeAudioProfile;
-            final boolean isCsipProfile = getCsipSetCoordinatorProfile() != null
-                    && mProfile instanceof CsipSetCoordinatorProfile;
+            final boolean isCsipProfile =
+                    getCsipSetCoordinatorProfile() != null
+                            && mProfile instanceof CsipSetCoordinatorProfile;
 
             if (isAshaProfile && (newState == BluetoothProfile.STATE_CONNECTED)) {
                 if (DEBUG) {
@@ -390,10 +399,13 @@ public class LocalBluetoothProfileManager {
                     long newHiSyncId = getHearingAidProfile().getHiSyncId(cachedDevice.getDevice());
                     if (newHiSyncId != BluetoothHearingAid.HI_SYNC_ID_INVALID) {
                         final BluetoothDevice device = cachedDevice.getDevice();
-                        final HearingAidInfo.Builder infoBuilder = new HearingAidInfo.Builder()
-                                .setAshaDeviceSide(getHearingAidProfile().getDeviceSide(device))
-                                .setAshaDeviceMode(getHearingAidProfile().getDeviceMode(device))
-                                .setHiSyncId(newHiSyncId);
+                        final HearingAidInfo.Builder infoBuilder =
+                                new HearingAidInfo.Builder()
+                                        .setAshaDeviceSide(
+                                                getHearingAidProfile().getDeviceSide(device))
+                                        .setAshaDeviceMode(
+                                                getHearingAidProfile().getDeviceMode(device))
+                                        .setHiSyncId(newHiSyncId);
                         cachedDevice.setHearingAidInfo(infoBuilder.build());
                     }
                 }
@@ -409,9 +421,12 @@ public class LocalBluetoothProfileManager {
                 // to be retrieved from these profiles separately.
                 if (cachedDevice.isConnectedLeAudioHearingAidDevice()) {
                     final BluetoothDevice device = cachedDevice.getDevice();
-                    final HearingAidInfo.Builder infoBuilder = new HearingAidInfo.Builder()
-                            .setLeAudioLocation(getLeAudioProfile().getAudioLocation(device))
-                            .setHapDeviceType(getHapClientProfile().getHearingAidType(device));
+                    final HearingAidInfo.Builder infoBuilder =
+                            new HearingAidInfo.Builder()
+                                    .setLeAudioLocation(
+                                            getLeAudioProfile().getAudioLocation(device))
+                                    .setHapDeviceType(
+                                            getHapClientProfile().getHearingAidType(device));
                     cachedDevice.setHearingAidInfo(infoBuilder.build());
                     HearingDeviceStatsLogUtils.logHearingAidInfo(cachedDevice);
                 }
@@ -423,22 +438,18 @@ public class LocalBluetoothProfileManager {
                 }
                 // Check if the GroupID has being initialized
                 if (cachedDevice.getGroupId() == BluetoothCsipSetCoordinator.GROUP_ID_INVALID) {
-                    final Map<Integer, ParcelUuid> groupIdMap = getCsipSetCoordinatorProfile()
-                            .getGroupUuidMapByDevice(cachedDevice.getDevice());
+                    final Map<Integer, ParcelUuid> groupIdMap =
+                            getCsipSetCoordinatorProfile()
+                                    .getGroupUuidMapByDevice(cachedDevice.getDevice());
                     if (DEBUG) {
                         Log.d(TAG, "csip group uuid map = " + groupIdMap);
                     }
                     if (groupIdMap != null) {
-                        for (Map.Entry<Integer, ParcelUuid> entry: groupIdMap.entrySet()) {
-// QTI_BEGIN: 2022-04-23: Bluetooth: Csip: Add below enhancements
-                            //Based on spec CAP UUID is not mandatory,also we see failures with PTS
-                            //if (entry.getValue().equals(BluetoothUuid.CAP)) {
-// QTI_END: 2022-04-23: Bluetooth: Csip: Add below enhancements
+                        for (Map.Entry<Integer, ParcelUuid> entry : groupIdMap.entrySet()) {
+                            if (entry.getValue().equals(BluetoothUuid.CAP)) {
                                 cachedDevice.setGroupId(entry.getKey());
                                 break;
-// QTI_BEGIN: 2022-04-23: Bluetooth: Csip: Add below enhancements
-                            //}
-// QTI_END: 2022-04-23: Bluetooth: Csip: Add below enhancements
+                            }
                         }
                     }
                 }
@@ -446,12 +457,12 @@ public class LocalBluetoothProfileManager {
 
             // LE_AUDIO, CSIP_SET_COORDINATOR profiles will also impact the connection status
             // change, e.g. device need to active on LE_AUDIO to become active connection status.
-            final Set<Integer> hearingDeviceConnectionStatusProfileId = Set.of(
-                    BluetoothProfile.HEARING_AID,
-                    BluetoothProfile.HAP_CLIENT,
-                    BluetoothProfile.LE_AUDIO,
-                    BluetoothProfile.CSIP_SET_COORDINATOR
-            );
+            final Set<Integer> hearingDeviceConnectionStatusProfileId =
+                    Set.of(
+                            BluetoothProfile.HEARING_AID,
+                            BluetoothProfile.HAP_CLIENT,
+                            BluetoothProfile.LE_AUDIO,
+                            BluetoothProfile.CSIP_SET_COORDINATOR);
             if (Flags.hearingDeviceSetConnectionStatusReport()) {
                 if (hearingDeviceConnectionStatusProfileId.contains(mProfile.getProfileId())) {
                     mDeviceManager.notifyHearingDevicesConnectionStatusChangedIfNeeded(
@@ -464,19 +475,19 @@ public class LocalBluetoothProfileManager {
             boolean needDispatchProfileConnectionState = true;
             if (cachedDevice.getHiSyncId() != BluetoothHearingAid.HI_SYNC_ID_INVALID
                     || cachedDevice.getGroupId() != BluetoothCsipSetCoordinator.GROUP_ID_INVALID) {
-                mDeviceManager.syncDeviceWithinHearingAidSetIfNeeded(cachedDevice, newState,
-                        mProfile.getProfileId());
-                needDispatchProfileConnectionState = !mDeviceManager
-                        .onProfileConnectionStateChangedIfProcessed(cachedDevice, newState,
-                        mProfile.getProfileId());
+                mDeviceManager.syncDeviceWithinHearingAidSetIfNeeded(
+                        cachedDevice, newState, mProfile.getProfileId());
+                needDispatchProfileConnectionState =
+                        !mDeviceManager.onProfileConnectionStateChangedIfProcessed(
+                                cachedDevice, newState, mProfile.getProfileId());
             }
             if (needDispatchProfileConnectionState) {
                 if (DEBUG) {
                     Log.d(TAG, "needDispatchProfileConnectionState");
                 }
                 cachedDevice.refresh();
-                mEventManager.dispatchProfileConnectionStateChanged(cachedDevice, newState,
-                        mProfile.getProfileId());
+                mEventManager.dispatchProfileConnectionStateChanged(
+                        cachedDevice, newState, mProfile.getProfileId());
             }
         }
     }
@@ -486,7 +497,9 @@ public class LocalBluetoothProfileManager {
         private final String mAudioChangeAction;
         private final int mAudioDisconnectedState;
 
-        HeadsetStateChangeHandler(LocalBluetoothProfile profile, String audioChangeAction,
+        HeadsetStateChangeHandler(
+                LocalBluetoothProfile profile,
+                String audioChangeAction,
                 int audioDisconnectedState) {
             super(profile);
             mAudioChangeAction = audioChangeAction;
@@ -531,6 +544,18 @@ public class LocalBluetoothProfileManager {
     // called from DockService
     public void removeServiceListener(ServiceListener l) {
         mServiceListeners.remove(l);
+    }
+
+    /**
+     * Gets the {@link BroadcastSinkController} instance, creating it if it doesn't exist yet.
+     *
+     * @return the {@link BroadcastSinkController} instance
+     */
+    public synchronized BroadcastSinkController getBroadcastSinkController() {
+        if (mBroadcastSinkController == null) {
+            mBroadcastSinkController = new BroadcastSinkController(mContext, this);
+        }
+        return mBroadcastSinkController;
     }
 
     // not synchronized: use only from UI thread! (TODO: verify)
@@ -590,7 +615,7 @@ public class LocalBluetoothProfileManager {
         if ((mHfpClientProfile != null) && (mHfpClientProfile.isProfileReady())) {
             return mHfpClientProfile;
         } else {
-          return null;
+            return null;
         }
     }
 
@@ -598,11 +623,11 @@ public class LocalBluetoothProfileManager {
         return mPbapClientProfile;
     }
 
-    public PbapServerProfile getPbapProfile(){
+    public PbapServerProfile getPbapProfile() {
         return mPbapProfile;
     }
 
-    public MapProfile getMapProfile(){
+    public MapProfile getMapProfile() {
         return mMapProfile;
     }
 
@@ -625,8 +650,13 @@ public class LocalBluetoothProfileManager {
     public LocalBluetoothLeBroadcast getLeAudioBroadcastProfile() {
         return mLeAudioBroadcast;
     }
+
     public LocalBluetoothLeBroadcastAssistant getLeAudioBroadcastAssistantProfile() {
         return mLeAudioBroadcastAssistant;
+    }
+
+    public LocalBluetoothLeBroadcastSink getLeAudioBroadcastSinkProfile() {
+        return mLeAudioBroadcastSink;
     }
 
     SapProfile getSapProfile() {
@@ -651,23 +681,26 @@ public class LocalBluetoothProfileManager {
     }
 
     /**
-     * Fill in a list of LocalBluetoothProfile objects that are supported by
-     * the local device and the remote device.
+     * Fill in a list of LocalBluetoothProfile objects that are supported by the local device and
+     * the remote device.
      *
      * @param uuids of the remote device
      * @param localUuids UUIDs of the local device
      * @param profiles The list of profiles to fill
      * @param removedProfiles list of profiles that were removed
      */
-    synchronized void updateProfiles(ParcelUuid[] uuids, ParcelUuid[] localUuids,
+    synchronized void updateProfiles(
+            ParcelUuid[] uuids,
+            ParcelUuid[] localUuids,
             Collection<LocalBluetoothProfile> profiles,
             Collection<LocalBluetoothProfile> removedProfiles,
-            boolean isPanNapConnected, BluetoothDevice device) {
+            boolean isPanNapConnected,
+            BluetoothDevice device) {
         // Copy previous profile list into removedProfiles
         removedProfiles.clear();
         removedProfiles.addAll(profiles);
         if (DEBUG) {
-            Log.d(TAG,"Current Profiles" + profiles.toString());
+            Log.d(TAG, "Current Profiles" + profiles.toString());
         }
         profiles.clear();
 
@@ -686,66 +719,30 @@ public class LocalBluetoothProfileManager {
 
         if (mHeadsetProfile != null) {
             if ((ArrayUtils.contains(localUuids, BluetoothUuid.HSP_AG)
-                    && ArrayUtils.contains(uuids, BluetoothUuid.HSP))
+                            && ArrayUtils.contains(uuids, BluetoothUuid.HSP))
                     || (ArrayUtils.contains(localUuids, BluetoothUuid.HFP_AG)
-                    && ArrayUtils.contains(uuids, BluetoothUuid.HFP))
-                    || (mHeadsetProfile.getConnectionStatus(device) == BluetoothProfile.STATE_CONNECTED)) {
+                            && ArrayUtils.contains(uuids, BluetoothUuid.HFP))) {
                 profiles.add(mHeadsetProfile);
                 removedProfiles.remove(mHeadsetProfile);
             }
         }
 
-        if ((mHfpClientProfile != null) &&
-                ArrayUtils.contains(uuids, BluetoothUuid.HFP_AG)
+        if ((mHfpClientProfile != null)
+                && ArrayUtils.contains(uuids, BluetoothUuid.HFP_AG)
                 && ArrayUtils.contains(localUuids, BluetoothUuid.HFP)) {
             profiles.add(mHfpClientProfile);
             removedProfiles.remove(mHfpClientProfile);
         }
 
-        if ((mA2dpProfile != null)
-                && (BluetoothUuid.containsAnyUuid(uuids, A2dpProfile.SINK_UUIDS)
-                || (mA2dpProfile.getConnectionStatus(device) == BluetoothProfile.STATE_CONNECTED))) {
+        if (BluetoothUuid.containsAnyUuid(uuids, A2dpProfile.SINK_UUIDS) && mA2dpProfile != null) {
             profiles.add(mA2dpProfile);
             removedProfiles.remove(mA2dpProfile);
         }
-/*
-        if (mHeadsetProfile != null) {
-            if (ArrayUtils.contains(uuids, BluetoothUuid.ADVANCE_VOICE_P_UUID)
-                   || ArrayUtils.contains(uuids, BluetoothUuid.ADVANCE_VOICE_T_UUID)
-                   || ArrayUtils.contains(uuids, BluetoothUuid.ADVANCE_HEARINGAID_UUID)
-                   || (mHeadsetProfile.getConnectionStatus(device)
-                      == BluetoothProfile.STATE_CONNECTED)) {
-                if (!profiles.contains(mHeadsetProfile)) {
-                    profiles.add(mHeadsetProfile);
-                    removedProfiles.remove(mHeadsetProfile);
-                    if (DEBUG) Log.d(TAG, "Advance Audio Voice supported");
-                } else {
-                    if (DEBUG) Log.d(TAG, "HeadsetProfile already added");
-                }
-            }
-        }
 
-        if ((mA2dpProfile != null)
-            && (ArrayUtils.contains(uuids, BluetoothUuid.ADVANCE_MEDIA_T_UUID)
-                || ArrayUtils.contains(uuids, BluetoothUuid.ADVANCE_HEARINGAID_UUID)
-                || ArrayUtils.contains(uuids, BluetoothUuid.ADVANCE_MEDIA_P_UUID)
-                || ArrayUtils.contains(uuids, BluetoothUuid.ADVANCE_MEDIA_G_UUID)
-                || ArrayUtils.contains(uuids, BluetoothUuid.ADVANCE_MEDIA_W_UUID)
-                || (mA2dpProfile.getConnectionStatus(device)
-                    == BluetoothProfile.STATE_CONNECTED))) {
-            if (!profiles.contains(mA2dpProfile)) {
-                profiles.add(mA2dpProfile);
-                removedProfiles.remove(mA2dpProfile);
-                if (DEBUG) Log.d(TAG, "Advance Audio Media supported");
-            } else {
-                if (DEBUG) Log.d(TAG, "A2dpProfile already added");
-            }
-        }
-*/
         if (BluetoothUuid.containsAnyUuid(uuids, A2dpSinkProfile.SRC_UUIDS)
                 && mA2dpSinkProfile != null) {
-                profiles.add(mA2dpSinkProfile);
-                removedProfiles.remove(mA2dpSinkProfile);
+            profiles.add(mA2dpSinkProfile);
+            removedProfiles.remove(mA2dpSinkProfile);
         }
 
         if (ArrayUtils.contains(uuids, BluetoothUuid.OBEX_OBJECT_PUSH) && mOppProfile != null) {
@@ -754,19 +751,22 @@ public class LocalBluetoothProfileManager {
         }
 
         if ((ArrayUtils.contains(uuids, BluetoothUuid.HID)
-                || ArrayUtils.contains(uuids, BluetoothUuid.HOGP)) && mHidProfile != null) {
+                        || ArrayUtils.contains(uuids, BluetoothUuid.HOGP))
+                && mHidProfile != null) {
             profiles.add(mHidProfile);
             removedProfiles.remove(mHidProfile);
         }
 
-        if (mHidDeviceProfile != null && mHidDeviceProfile.getConnectionStatus(device)
-                != BluetoothProfile.STATE_DISCONNECTED) {
+        if (mHidDeviceProfile != null
+                && mHidDeviceProfile.getConnectionStatus(device)
+                        != BluetoothProfile.STATE_DISCONNECTED) {
             profiles.add(mHidDeviceProfile);
             removedProfiles.remove(mHidDeviceProfile);
         }
 
-        if(isPanNapConnected)
-            if(DEBUG) Log.d(TAG, "Valid PAN-NAP connection exists.");
+        if (isPanNapConnected && DEBUG) {
+            Log.d(TAG, "Valid PAN-NAP connection exists.");
+        }
         if ((ArrayUtils.contains(uuids, BluetoothUuid.NAP) && mPanProfile != null)
                 || isPanNapConnected) {
             profiles.add(mPanProfile);
@@ -782,9 +782,10 @@ public class LocalBluetoothProfileManager {
             mMapProfile.setEnabled(device, true);
         }
 
-        if (mPbapProfile != null &&
-               BluetoothUuid.containsAnyUuid(uuids, PbapServerProfile.PBAB_CLIENT_UUIDS) ||
-               removedProfiles.contains(mPbapProfile)) {
+        if ((mPbapProfile != null
+                        && mPbapProfile.getConnectionStatus(device)
+                                == BluetoothProfile.STATE_CONNECTED)
+                || removedProfiles.contains(mPbapProfile)) {
             profiles.add(mPbapProfile);
             removedProfiles.remove(mPbapProfile);
             mPbapProfile.setEnabled(device, true);
@@ -807,6 +808,11 @@ public class LocalBluetoothProfileManager {
             removedProfiles.remove(mHearingAidProfile);
         }
 
+        if (mHapClientProfile != null && ArrayUtils.contains(uuids, BluetoothUuid.HAS)) {
+            profiles.add(mHapClientProfile);
+            removedProfiles.remove(mHapClientProfile);
+        }
+
         if (mSapProfile != null && ArrayUtils.contains(uuids, BluetoothUuid.SAP)) {
             profiles.add(mSapProfile);
             removedProfiles.remove(mSapProfile);
@@ -824,14 +830,8 @@ public class LocalBluetoothProfileManager {
             removedProfiles.remove(mCsipSetCoordinatorProfile);
         }
 
-        if (mHapClientProfile != null
-                && ArrayUtils.contains(uuids, BluetoothUuid.HAS)) {
-           profiles.add(mHapClientProfile);
-           removedProfiles.remove(mHapClientProfile);
-        }
-
         if (DEBUG) {
-            Log.d(TAG,"New Profiles" + profiles.toString());
+            Log.d(TAG, "New Profiles" + profiles.toString());
         }
     }
 }

@@ -107,9 +107,6 @@
         <item>Disabled</item>
         <item>Enabled Filtered</item>
         <item>Enabled</item>
-        <item>Enabled Headers Filtered</item>
-        <item>Enabled Media Pkts Filtered</item>
-        <item>Enabled Profiles Filtered</item>
     </string-array>
 
     <!-- Values for Bluetooth HCI Snoop Logging -->
@@ -117,9 +114,6 @@
         <item>disabled</item>
         <item>filtered</item>
         <item>full</item>
-        <item>snoopheadersfiltered</item>
-        <item>mediapktsfiltered</item>
-        <item>profilesfiltered</item>
     </string-array>
 
     <!-- Titles for Bluetooth HCI Snoop Filtered Logging -->
@@ -129,14 +123,14 @@
         <item>Filter RFCOMM channel</item>
     </string-array>
 
-    <!-- Values for Bluetooth HCI Snoop Filtered Logging -->
+        <!-- Values for Bluetooth HCI Snoop Filtered Logging -->
     <string-array name="bt_hci_snoop_log_filters_values" translatable="false">
         <item>headers</item>
         <item>profiles.a2dp</item>
         <item>profiles.rfcomm</item>
     </string-array>
 
-    <!-- Titles for Bluetooth HCI Snoop Filtered Logging -->
+        <!-- Titles for Bluetooth HCI Snoop Filtered Logging -->
     <string-array name="bt_hci_snoop_log_profile_filter_entries">
         <item>Disable</item>
         <item>Fill with string of characters</item>
@@ -144,7 +138,7 @@
         <item>Fully remove</item>
     </string-array>
 
-    <!-- Values for Bluetooth HCI Snoop Filtered Logging -->
+        <!-- Values for Bluetooth HCI Snoop Filtered Logging -->
     <string-array name="bt_hci_snoop_log_profile_filter_values" translatable="false">
         <item>disabled</item>
         <item>magic</item>
@@ -152,19 +146,12 @@
         <item>fullfilter</item>
     </string-array>
 
-    <!-- Values for Bluetooth HCI Snoop Logging Enhanced-->
-    <string-array name="bt_hci_snoop_log_values_enhanced" translatable="false">
-        <item>snoopheadersfiltered</item>
-        <item>mediapktsfiltered</item>
-        <item>profilesfiltered</item>
-      </string-array>
-
     <!-- Titles for Bluetooth AVRCP Versions -->
     <string-array name="bluetooth_avrcp_versions">
-        <item>AVRCP 1.5</item>
+        <item>AVRCP 1.5 (Default)</item>
         <item>AVRCP 1.3</item>
         <item>AVRCP 1.4</item>
-        <item>AVRCP 1.6 (Default)</item>
+        <item>AVRCP 1.6</item>
     </string-array>
 
     <!-- Values for Bluetooth AVRCP Versions -->
@@ -198,8 +185,6 @@
         <item><xliff:g id="qualcomm">Qualcomm®</xliff:g> <xliff:g id="aptx_hd">aptX™ HD</xliff:g> audio</item>
         <item>LDAC</item>
         <item>Opus</item>
-        <item><xliff:g id="qualcomm">Qualcomm®</xliff:g> <xliff:g id="aptx_adaptive">aptX™ Adaptive</xliff:g> audio</item>
-        <item><xliff:g id="qualcomm">Qualcomm®</xliff:g> <xliff:g id="aptx_twsp">aptX™ TWS+</xliff:g> audio</item>
     </string-array>
 
     <!-- Titles for Bluetooth Audio Codec Sample Rate selection preference. [CHAR LIMIT=50] -->
@@ -209,6 +194,8 @@
         <item>48.0 kHz</item>
         <item>88.2 kHz</item>
         <item>96.0 kHz</item>
+        <item>176.4 kHz</item>
+        <item>192.0 kHz</item>
     </string-array>
 
     <!-- Summaries for Bluetooth Audio Codec Sample Rate selection preference. [CHAR LIMIT=50]-->
@@ -218,6 +205,8 @@
         <item>48.0 kHz</item>
         <item>88.2 kHz</item>
         <item>96.0 kHz</item>
+        <item>176.4 kHz</item>
+        <item>192.0 kHz</item>
     </string-array>
 
     <!-- Titles for Bluetooth Audio Codec Bits Per Sample selection preference. [CHAR LIMIT=50] -->

@@ -1,9 +1,3 @@
-/*
- * Changes from Qualcomm Innovation Center are provided under the following license:
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
- */
-
 package com.android.settingslib;
 
 import static android.app.admin.DevicePolicyResources.Strings.Settings.WORK_PROFILE_USER_LABEL;
@@ -46,7 +40,6 @@ import android.net.vcn.VcnUtils;
 import android.net.wifi.WifiInfo;
 import android.os.BatteryManager;
 import android.os.Build;
-import android.os.RemoteException;
 import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.os.UserManager;
@@ -57,11 +50,6 @@ import android.telephony.NetworkRegistrationInfo;
 import android.telephony.ServiceState;
 import android.telephony.TelephonyManager;
 import android.util.Log;
-// QTI_BEGIN: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-import android.net.wifi.ScanResult;
-// QTI_END: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-import android.webkit.IWebViewUpdateService;
-import android.webkit.WebViewFactory;
 import android.webkit.WebViewProviderInfo;
 import android.webkit.WebViewUpdateManager;
 
@@ -87,8 +75,6 @@ public class Utils {
 
     private static final String TAG = "Utils";
 
-    public static final String INCOMPATIBLE_CHARGER_WARNING_DISABLED =
-            "incompatible_charger_warning_disabled";
     public static final String KEY_WIRELESS_INCOMPATIBLE_CHARGING_STATE =
             "wireless_incompatible_charging_state";
 
@@ -120,40 +106,6 @@ public class Utils {
         R.drawable.ic_show_x_wifi_signal_4
     };
 
-    static final int[] WIFI_4_PIE = {
-            com.android.internal.R.drawable.ic_wifi_4_signal_0,
-            com.android.internal.R.drawable.ic_wifi_4_signal_1,
-            com.android.internal.R.drawable.ic_wifi_4_signal_2,
-            com.android.internal.R.drawable.ic_wifi_4_signal_3,
-            com.android.internal.R.drawable.ic_wifi_4_signal_4
-    };
-
-    static final int[] WIFI_5_PIE = {
-            com.android.internal.R.drawable.ic_wifi_5_signal_0,
-            com.android.internal.R.drawable.ic_wifi_5_signal_1,
-            com.android.internal.R.drawable.ic_wifi_5_signal_2,
-            com.android.internal.R.drawable.ic_wifi_5_signal_3,
-            com.android.internal.R.drawable.ic_wifi_5_signal_4
-    };
-
-    static final int[] WIFI_6_PIE = {
-            com.android.internal.R.drawable.ic_wifi_6_signal_0,
-            com.android.internal.R.drawable.ic_wifi_6_signal_1,
-            com.android.internal.R.drawable.ic_wifi_6_signal_2,
-            com.android.internal.R.drawable.ic_wifi_6_signal_3,
-            com.android.internal.R.drawable.ic_wifi_6_signal_4
-    };
-
-// QTI_BEGIN: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-    static final int[] WIFI_7_PIE = {
-            com.android.internal.R.drawable.ic_wifi_7_signal_0,
-            com.android.internal.R.drawable.ic_wifi_7_signal_1,
-            com.android.internal.R.drawable.ic_wifi_7_signal_2,
-            com.android.internal.R.drawable.ic_wifi_7_signal_3,
-            com.android.internal.R.drawable.ic_wifi_7_signal_4
-    };
-
-// QTI_END: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
     /** Update the location enable state. */
     public static void updateLocationEnabled(
             @NonNull Context context, boolean enabled, int userId, int source) {
@@ -609,19 +561,8 @@ public class Utils {
 
         WebViewProviderInfo provider = null;
 
-        if (android.webkit.Flags.updateServiceIpcWrapper()) {
-            if (pm.hasSystemFeature(PackageManager.FEATURE_WEBVIEW)) {
-                provider = WebViewUpdateManager.getInstance().getDefaultWebViewPackage();
-            }
-        } else {
-            try {
-                IWebViewUpdateService service = WebViewFactory.getUpdateService();
-                if (service != null) {
-                    provider = service.getDefaultWebViewPackage();
-                }
-            } catch (RemoteException e) {
-                Log.e(TAG, "RemoteException when trying to fetch default WebView package Name", e);
-            }
+        if (pm.hasSystemFeature(PackageManager.FEATURE_WEBVIEW)) {
+            provider = WebViewUpdateManager.getInstance().getDefaultWebViewPackage();
         }
 
         if (provider != null) {
@@ -637,7 +578,7 @@ public class Utils {
      * @throws IllegalArgumentException if an invalid RSSI level is given.
      */
     public static int getWifiIconResource(int level) {
-        return getWifiIconResource(false /* showX */, level, 0 /* standard */);
+        return getWifiIconResource(false /* showX */, level);
     }
 
     /**
@@ -649,56 +590,10 @@ public class Utils {
      * @throws IllegalArgumentException if an invalid RSSI level is given.
      */
     public static int getWifiIconResource(boolean showX, int level) {
-        return getWifiIconResource(showX, level, 0 /* standard */);
-    }
-
-    /**
-     * Returns the Wifi icon resource for a given RSSI level.
-     *
-     * @param level The number of bars to show (0-4)
-     * @throws IllegalArgumentException if an invalid RSSI level is given.
-     */
-    public static int getWifiIconResource(int level, int standard) {
-        return getWifiIconResource(false /* showX */, level,  standard);
-    }
-
-    /**
-     * Returns the Wifi icon resource for a given RSSI level.
-     *
-     * @param showX True if a connected Wi-Fi network has the problem which should show Pie+x
-     *              signal icon to users.
-     * @param level The number of bars to show (0-4)
-     * @throws IllegalArgumentException if an invalid RSSI level is given.
-     */
-    public static int getWifiIconResource(boolean showX, int level, int standard) {
         if (level < 0 || level >= WIFI_PIE.length) {
             throw new IllegalArgumentException("No Wifi icon found for level: " + level);
         }
-
-        if (showX) return SHOW_X_WIFI_PIE[level];
-
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-        switch (standard) {
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-// QTI_BEGIN: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-            case ScanResult.WIFI_STANDARD_11N:
-// QTI_END: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-                return WIFI_4_PIE[level];
-// QTI_BEGIN: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-            case ScanResult.WIFI_STANDARD_11AC:
-// QTI_END: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-                return WIFI_5_PIE[level];
-// QTI_BEGIN: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-            case ScanResult.WIFI_STANDARD_11AX:
-// QTI_END: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-                return WIFI_6_PIE[level];
-// QTI_BEGIN: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-            case ScanResult.WIFI_STANDARD_11BE:
-                return WIFI_7_PIE[level];
-// QTI_END: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-            default:
-                return WIFI_PIE[level];
-       }
+        return showX ? SHOW_X_WIFI_PIE[level] : WIFI_PIE[level];
     }
 
     public static int getDefaultStorageManagerDaysToRetain(Resources resources) {
@@ -898,7 +793,9 @@ public class Utils {
         try {
             // Whether the incompatible charger warning is disabled or not
             if (Settings.Secure.getInt(
-                            context.getContentResolver(), INCOMPATIBLE_CHARGER_WARNING_DISABLED, 0)
+                            context.getContentResolver(),
+                            Settings.Secure.INCOMPATIBLE_CHARGER_WARNING_DISABLED,
+                            0)
                     == 1) {
                 Log.d(tag, "containsIncompatibleChargers: disabled");
                 return false;

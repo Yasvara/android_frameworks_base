@@ -420,7 +420,7 @@ public class PackageUtil {
             return false;
         }
 
-        // Only enable PIA V2 on the version that is newer than BAKLAVA
+        // Only enable PIA V2 on the version that is newer than ANDROID_V
         if (Build.VERSION.SDK_INT_FULL <= Build.VERSION_CODES_FULL.BAKLAVA) {
             Log.d(LOG_TAG, "The OS version doesn't support PIA version 2");
             return false;
@@ -428,6 +428,43 @@ public class PackageUtil {
 
         Log.d(LOG_TAG, "Use PIA V2");
         return true;
+    }
+
+    /**
+     * Check if the registered app store UI is enabled.
+     */
+    public static boolean isRegisteredAppStoreUIEnabled(@NonNull Context context) {
+        if (!isVersionTwoEnabled(context)) {
+            return false;
+        }
+        // Only enable registered app store UI on the version that is at least 17.2
+        if (Build.VERSION.SDK_INT_FULL <= Build.VERSION_CODES_FULL.CINNAMON_BUN_1) {
+            Log.d(LOG_TAG, "The OS version doesn't support registered app store UI");
+            return false;
+        }
+        final boolean registeredAppStoreFlagEnabled =
+                android.permission.flags.Flags.registeredAppStore();
+        Log.d(LOG_TAG, "Registered app store UI is supported? " + registeredAppStoreFlagEnabled);
+        return registeredAppStoreFlagEnabled;
+    }
+
+    /**
+     * Check if the three button install screen is enabled
+     */
+    public static boolean isThreeButtonScreenEnabled(@NonNull Context context) {
+        if (!isVersionTwoEnabled(context)) {
+            return false;
+        }
+        // Only enable three button install screen on the version that is at least 17.2
+        if (Build.VERSION.SDK_INT_FULL <= Build.VERSION_CODES_FULL.CINNAMON_BUN_1) {
+            Log.d(LOG_TAG, "The OS version doesn't support three button install screen");
+            return false;
+        }
+        final boolean threeButtonSideloadingAppScreenFlagEnabled =
+                android.content.pm.Flags.useThreeButtonSideloadingAppScreen();
+        Log.d(LOG_TAG, "Three button sideloading app screen is enabled? "
+                + threeButtonSideloadingAppScreenFlagEnabled);
+        return threeButtonSideloadingAppScreenFlagEnabled;
     }
 
     private static boolean hasSystemFeature(@NonNull Context context, @NonNull String featureName) {

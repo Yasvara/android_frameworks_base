@@ -95,6 +95,13 @@
 
     <!-- Accessibility description of the PIN password view. [CHAR_LIMIT=none] -->
     <string name="keyguard_accessibility_pin_area">PIN area</string>
+    <!-- Accessibility state description for the number of digits entered in the PIN view. [CHAR_LIMIT=none] -->
+    <string name="keyguard_accessibility_pin_entered_digits">
+        {count, plural,
+            =1 {1 digit}
+            other {# digits}
+        }
+    </string>
     <!-- Accessibility description of the normal password view. [CHAR_LIMIT=none] -->
     <string name="keyguard_accessibility_password">Device password</string>
 
@@ -102,8 +109,11 @@
     <string name="keyguard_accessibility_sim_pin_area">SIM PIN area</string>
     <!-- Accessibility description of the SIM PUK password view. [CHAR_LIMIT=none] -->
     <string name="keyguard_accessibility_sim_puk_area">SIM PUK area</string>
+
+    <!-- Accessibility label for the click action on the PIN pad delete button. This action deletes the last entered digit. [CHAR_LIMIT=NONE] -->
+    <string name="keyguard_accessibility_pin_delete_click">Delete last digit</string>
     <!-- Accessibility description for long-click action on the delete button of the PIN security bouncer, without the initiating action mentioned [CHAR_LIMIT=none] -->
-    <string name="keyguard_accessibility_pin_delete_long_click">long press to delete all</string>
+    <string name="keyguard_accessibility_pin_delete_long_click">Long press to delete all</string>
 
     <!-- KeyguardPinView - accessibility support --><skip />
     <!-- Description of the Delete button in a KeyboardView. [CHAR LIMIT=NONE] -->
@@ -326,10 +336,6 @@
         =1 {Incorrect SIM PIN code, you have # remaining attempt before you must contact your carrier to unlock your device.}
         other {Incorrect SIM PIN code, you have # remaining attempts. }
     }</string>
-    <plurals name="kg_password_wrong_pin_code_multi_sim">
-        <item quantity="one">Incorrect SIM<xliff:g id="slotid">%d</xliff:g> PIN code, you have <xliff:g id="number">%d</xliff:g> remaining attempt before you must contact your carrier to unlock your device.</item>
-        <item quantity="other">Incorrect SIM<xliff:g id="slotid">%d</xliff:g> PIN code, you have <xliff:g id="number">%d</xliff:g> remaining attempts.</item>
-    </plurals>
 
     <!-- Instructions telling the user that they have exhausted SIM PUK retries and the SIM is now unusable.
          Displayed in a dialog box.  -->
@@ -348,6 +354,10 @@
     <string name="kg_password_puk_failed">SIM PUK operation failed!</string>
     <!-- Content description of the switch input method button for accessibility (not shown on the screen). [CHAR LIMIT=NONE] -->
     <string name="accessibility_ime_switch_button" msgid="5032926134740456424">Switch input method</string>
+    <!-- Content description of the button to show the password for accessibility (not shown on the screen). [CHAR LIMIT=NONE] -->
+    <string name="accessibility_show_password">Show password</string>
+    <!-- Content description of the button to hide the password for accessibility (not shown on the screen). [CHAR LIMIT=NONE] -->
+    <string name="accessibility_hide_password">Hide password</string>
 
     <!-- Description of airplane mode -->
     <string name="airplane_mode">Airplane mode</string>
@@ -407,10 +417,6 @@
         =1 {Enter SIM PIN. You have # remaining attempt before you must contact your carrier to unlock your device.}
         other {Enter SIM PIN. You have # remaining attempts.}
     }</string>
-    <plurals name="kg_password_default_pin_message_multi_sim">
-        <item quantity="one">Enter SIM<xliff:g id="slotid">%d</xliff:g> PIN, you have <xliff:g id="number">%d</xliff:g> remaining attempt before you must contact your carrier to unlock your device.</item>
-        <item quantity="other">Enter SIM<xliff:g id="slotid">%d</xliff:g> PIN, you have <xliff:g id="number">%d</xliff:g> remaining attempts.</item>
-    </plurals>
 
     <!-- Instructions telling the user remaining times when enter SIM PUK view. [CHAR LIMIT=NONE] -->
     <string name="kg_password_default_puk_message">{count, plural,

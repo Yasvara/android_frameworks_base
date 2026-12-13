@@ -67,7 +67,6 @@ public abstract class KeyguardAbsKeyInputView extends KeyguardInputView {
                 : R.string.kg_wrong_password;
     }
 
-
     protected abstract void resetPasswordText(boolean animate, boolean announce);
     protected abstract LockscreenCredential getEnteredCredential();
     protected abstract void setPasswordEntryEnabled(boolean enabled);

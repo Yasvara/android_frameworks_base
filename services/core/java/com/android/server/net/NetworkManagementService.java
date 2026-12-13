@@ -42,6 +42,7 @@ import static android.net.NetworkPolicyManager.FIREWALL_CHAIN_NAME_RESTRICTED;
 import static android.net.NetworkPolicyManager.FIREWALL_CHAIN_NAME_STANDBY;
 import static android.net.NetworkPolicyManager.FIREWALL_RULE_DEFAULT;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.app.ActivityManager;
 import android.content.Context;
@@ -94,9 +95,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 
-/**
- * @hide
- */
+@Hide
 public class NetworkManagementService extends INetworkManagementService.Stub {
 
     /**
@@ -319,7 +318,6 @@ public class NetworkManagementService extends INetworkManagementService.Stub {
     }
 
     private void invokeForAllObservers(NetworkManagementEventCallback eventCallback) {
-        synchronized(this){
         final int length = mObservers.beginBroadcast();
         try {
             for (int i = 0; i < length; i++) {
@@ -331,8 +329,8 @@ public class NetworkManagementService extends INetworkManagementService.Stub {
         } finally {
             mObservers.finishBroadcast();
         }
-        }
     }
+
     /**
      * Notify our observers of an interface status change
      */

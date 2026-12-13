@@ -38,8 +38,12 @@ import kotlin.math.abs
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.integerResource
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -50,21 +54,31 @@ import com.android.systemui.compose.modifiers.sysuiResTag
 import com.android.systemui.development.ui.compose.BuildNumber
 import com.android.systemui.development.ui.viewmodel.BuildNumberViewModel
 import com.android.systemui.lifecycle.rememberViewModel
+import com.android.systemui.log.LogBuffer
+import com.android.systemui.log.core.LogLevel
+import com.android.systemui.log.table.TableLogBuffer
 import com.android.systemui.qs.panels.dagger.PaginatedBaseLayoutType
+import com.android.systemui.qs.panels.shared.model.LogPagerState
+import com.android.systemui.qs.panels.shared.model.QSPagerLog
+import com.android.systemui.qs.panels.shared.model.QSPagerTableLog
 import com.android.systemui.qs.panels.ui.compose.Dimensions.FooterHeight
 import com.android.systemui.qs.panels.ui.compose.Dimensions.InterPageSpacing
 import com.android.systemui.qs.panels.ui.compose.toolbar.EditModeButton
 import com.android.systemui.qs.panels.ui.viewmodel.PaginatedGridViewModel
 import com.android.systemui.qs.panels.ui.viewmodel.TileViewModel
 import com.android.systemui.qs.panels.ui.viewmodel.toolbar.EditModeButtonViewModel
+import com.android.systemui.qs.ui.composable.TileRevealFlag
 import com.android.systemui.res.R
 import javax.inject.Inject
+import kotlinx.coroutines.flow.collect
 
 class PaginatedGridLayout
 @Inject
 constructor(
     private val viewModelFactory: PaginatedGridViewModel.Factory,
     @PaginatedBaseLayoutType private val delegateGridLayout: PaginatableGridLayout,
+    @QSPagerLog private val logBuffer: LogBuffer,
+    @QSPagerTableLog private val tableLogBuffer: TableLogBuffer,
 ) : GridLayout by delegateGridLayout {
     @Composable
     override fun ContentScope.TileGrid(
@@ -89,6 +103,7 @@ constructor(
             }
 
         val pagerState = rememberPagerState(0) { pages.size }
+        LogPagerState(pagerState, tableLogBuffer)
 
         LaunchedEffect(listening, pagerState) {
             snapshotFlow { listening() }
@@ -108,7 +123,7 @@ constructor(
             snapshotFlow { pagerState.currentPage == 0 }.collect { viewModel.inFirstPage = it }
         }
 
-        Column(modifier) {
+        Column(modifier.logNestedScroll(logBuffer)) {
             val contentPaddingValue =
                 if (pages.size > 1) {
                     InterPageSpacing
@@ -135,34 +150,44 @@ constructor(
                 modifier =
                     Modifier.sysuiResTag("qs_pager")
                         .padding(horizontal = { -contentPaddingValue.roundToPx() })
+                        .logPointerInput(logBuffer)
                         .nestedScroll(nestedScrollConnection),
                 contentPadding = contentPadding,
+                // Disable user scroll when the content is not visible to release any active
+                // MutatorMutex locks (e.g. if a gesture is interrupted by lock/transition).
+                // This prevents the pager from getting stuck in a scrolling state (b/506608442).
+                userScrollEnabled = isAlwaysComposedContentVisible(),
                 pageSpacing = if (pages.size > 1) InterPageSpacing else 0.dp,
                 beyondViewportPageCount = 1,
                 verticalAlignment = Alignment.Top,
-            ) {
-                val page = pages[it]
+            ) { pageIndex ->
+                val page = pages[pageIndex]
                 val parentSceneVisible = LocalYasGlassSceneVisible.current
                 val pageGlassVisible =
-                    remember(pagerState, it, parentSceneVisible) {
+                    remember(pagerState, pageIndex, parentSceneVisible) {
                         {
                             parentSceneVisible() &&
-                                (pagerState.currentPage == it ||
+                                (pagerState.currentPage == pageIndex ||
                                     (pagerState.isScrollInProgress &&
-                                        abs(pagerState.currentPage - it) <= 1))
+                                        abs(pagerState.currentPage - pageIndex) <= 1))
                         }
                     }
 
                 CompositionLocalProvider(
                     LocalYasGlassSceneVisible provides pageGlassVisible,
-                    LocalYasGlassIsFirstPage provides (it == 0),
+                    LocalYasGlassIsFirstPage provides (pageIndex == 0),
                 ) {
                     with(delegateGridLayout) {
                         TileGrid(
                             tiles = page,
                             modifier = Modifier,
                             listening = listening,
-                            enableRevealEffect = false,
+                            enableRevealEffect =
+                                if (TileRevealFlag.isEnabledInSingleShade && pageIndex == 0) {
+                                    enableRevealEffect
+                                } else {
+                                    false
+                                },
                         )
                     }
                 }
@@ -184,7 +209,7 @@ private object Dimensions {
 }
 
 @Composable
-private fun FooterBar(
+private fun ContentScope.FooterBar(
     buildNumberViewModelFactory: BuildNumberViewModel.Factory,
     pagerState: PagerState,
     showArrowsInPager: Boolean,
@@ -227,3 +252,90 @@ private fun FooterBar(
         }
     }
 }
+
+@Composable
+private fun Modifier.logNestedScroll(logBuffer: LogBuffer): Modifier {
+    val connection =
+        remember(logBuffer) {
+            object : NestedScrollConnection {
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource,
+                ): Offset {
+                    logBuffer.log(
+                        PAGER_SCROLL_LOG_TAG,
+                        LogLevel.VERBOSE,
+                        {
+                            int1 = consumed.x.toInt()
+                            int2 = consumed.y.toInt()
+                            int3 = available.x.toInt()
+                            long1 = available.y.toLong()
+                            str1 =
+                                if (source == NestedScrollSource.UserInput) "UserInput"
+                                else "SideEffect"
+                        },
+                        {
+                            "onPostScroll: consumed=(x=$int1, y=$int2), " +
+                                "available=(x=$int3, y=$long1), source=$str1"
+                        },
+                    )
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    logBuffer.log(
+                        PAGER_SCROLL_LOG_TAG,
+                        LogLevel.DEBUG,
+                        {
+                            int1 = available.x.toInt()
+                            int2 = available.y.toInt()
+                        },
+                        { "onPreFling: available=(x=$int1, y=$int2)" },
+                    )
+                    return Velocity.Zero
+                }
+            }
+        }
+    return this.nestedScroll(connection)
+}
+
+private fun Modifier.logPointerInput(logBuffer: LogBuffer): Modifier =
+    this.pointerInput(logBuffer) {
+        awaitPointerEventScope {
+            while (true) {
+                val initialEvent = awaitPointerEvent(PointerEventPass.Initial)
+                val initialConsumed = initialEvent.changes.any { it.isConsumed }
+                val initialDown = initialEvent.changes.any { it.pressed }
+
+                logBuffer.log(
+                    PAGER_POINTER_INPUT_LOG_TAG,
+                    LogLevel.VERBOSE,
+                    {
+                        int1 = initialEvent.changes.size
+                        bool1 = initialConsumed
+                        bool2 = initialDown
+                    },
+                    { "Pointer Initial: changes=$int1, consumed=$bool1, down=$bool2" },
+                )
+
+                val finalEvent = awaitPointerEvent(PointerEventPass.Final)
+                val finalConsumed = finalEvent.changes.any { it.isConsumed }
+                val finalDown = finalEvent.changes.any { it.pressed }
+
+                logBuffer.log(
+                    PAGER_POINTER_INPUT_LOG_TAG,
+                    LogLevel.VERBOSE,
+                    {
+                        int1 = finalEvent.changes.size
+                        bool1 = finalConsumed
+                        bool2 = finalDown
+                    },
+                    { "Pointer Final: changes=$int1, consumed=$bool1, down=$bool2" },
+                )
+            }
+        }
+    }
+
+const val PAGER_SCROLL_LOG_TAG = "QSComposePagerScroll"
+const val PAGER_POINTER_INPUT_LOG_TAG = "QSComposePagerPointerInput"

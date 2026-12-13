@@ -21,6 +21,7 @@ import android.annotation.Nullable;
 import android.content.pm.PackagePartitions;
 import android.content.res.AssetManager;
 import android.os.Build;
+import android.os.Process;
 import android.os.Trace;
 import android.util.ArrayMap;
 import android.util.IndentingPrintWriter;
@@ -535,6 +536,12 @@ public class OverlayConfig {
      */
     @NonNull
     public String[] createImmutableFrameworkIdmapsInZygote() {
+        // TODO(b/552771524): Non-zygote processes should not invoke idmap2 to create framework
+        // idmaps. Revisit how standalone processes should handle framework overlays.
+        if (Process.myUid() != Process.ROOT_UID) {
+            Log.w(TAG, "Skipping idmap2 execution for non-zygote process.");
+            return new String[0];
+        }
         final ArrayList<String> idmapPaths = new ArrayList<>();
 
         for (Map.Entry<String, String> target : new HashMap<String, String>() {{

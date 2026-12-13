@@ -53,7 +53,6 @@
     <uses-permission android:name="android.permission.NETWORK_SETTINGS" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.REGISTER_WINDOW_MANAGER_LISTENERS" />
-    <uses-permission android:name="android.permission.MODIFY_PHONE_STATE" />
 
     <application
         android:debuggable="true"
@@ -134,6 +133,11 @@
                   android:finishOnCloseSystemDialogs="true"
                   android:excludeFromRecents="true" />
 
+        <activity android:name="com.android.systemui.usb.UsbAuthorizationActivityTest$UsbAuthorizationActivityTestable"
+                  android:exported="false"
+                  android:theme="@style/Theme.Usb.DialogActivity"
+                  android:excludeFromRecents="true" />
+
         <activity android:name="com.android.systemui.user.CreateUserActivityTest$CreateUserActivityTestable"
             android:exported="false"
             android:theme="@style/Theme.SystemUI.Dialog.Alert"
@@ -205,6 +209,16 @@
             android:permission="com.android.systemui.permission.SELF"
             android:excludeFromRecents="true"
             tools:replace="android:exported" />
+
+        <activity
+            android:name="com.android.systemui.personalcontext.RequestFeedbackConfirmationActivity"
+            android:exported="false"
+            android:excludeFromRecents="true" />
+
+        <activity
+            android:name="com.android.systemui.personalcontext.RequestEnablePersonalContextUnderstanderActivity"
+            android:exported="false"
+            android:excludeFromRecents="true" />
 
         <activity
             android:name="com.android.systemui.logcat.LogAccessDialogActivityTest$DialogTestable"

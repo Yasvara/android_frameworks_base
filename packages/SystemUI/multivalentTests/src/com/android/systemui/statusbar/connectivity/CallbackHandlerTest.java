@@ -123,7 +123,6 @@ public class CallbackHandlerTest extends SysuiTestCase {
                         qsType,
                         in,
                         out,
-                        0,
                         typeDescription,
                         typeDescriptionHtml,
                         description,

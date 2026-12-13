@@ -62,6 +62,7 @@ import android.util.Slog;
 import android.view.InputChannel;
 import android.view.InputWindowHandle;
 import android.view.SurfaceControl;
+import android.view.View;
 import android.view.WindowManager;
 
 import com.android.internal.annotations.VisibleForTesting;
@@ -69,6 +70,7 @@ import com.android.internal.inputmethod.SoftInputShowHideReason;
 import com.android.internal.protolog.ProtoLog;
 import com.android.server.LocalServices;
 import com.android.server.inputmethod.InputMethodManagerInternal;
+import com.android.window.flags.Flags;
 
 import java.io.PrintWriter;
 import java.lang.ref.WeakReference;
@@ -424,6 +426,17 @@ final class InputMonitor {
      * Called when the current input focus changes.
      */
     private void updateInputFocusRequest(InputConsumerImpl recentsAnimationInputConsumer) {
+        if (Flags.delegateEmbeddedWindowFocusToHost()
+                && mDisplayContent.mTransitionController.hasTransientLaunch(mDisplayContent)) {
+            final EmbeddedWindowController.EmbeddedWindow topFocusedEw =
+                    mService.mEmbeddedWindowController.getTopFocusedStandaloneEmbeddedWindow(
+                            mDisplayId);
+            if (topFocusedEw != null && topFocusedEw.getInputChannelToken() != null) {
+                requestFocus(topFocusedEw.getInputChannelToken(), topFocusedEw.toString());
+                return;
+            }
+        }
+
         final WindowState focus = mDisplayContent.mCurrentFocus;
         // Request focus for the recents animation input consumer if an input consumer should
         // be applied for the window.
@@ -508,24 +521,35 @@ final class InputMonitor {
             return;
         }
 
-        if (!focus.mWinAnimator.hasSurface() || !focus.mInputWindowHandle.isFocusable()) {
+        if (focus.mWinAnimator.mSurfaceControl == null || !focus.mInputWindowHandle.isFocusable()) {
             ProtoLog.v(WM_DEBUG_FOCUS_LIGHT, "Focus not requested for window=%s"
                     + " because it has no surface or is not focusable.", focus);
             mInputFocus = null;
             return;
         }
 
-        requestFocus(focusToken, focus.getName());
+        final ActivityRecord activity = focus.getActivityRecord();
+        final @View.FocusDirection int direction =
+                activity != null ? activity.mFocusDirection : View.FOCUS_UNDEFINED;
+        requestFocus(focusToken, focus.getName(), direction);
+        if (activity != null) {
+            activity.mFocusDirection = View.FOCUS_UNDEFINED;
+        }
     }
 
     private void requestFocus(IBinder focusToken, String windowName) {
+        requestFocus(focusToken, windowName, View.FOCUS_UNDEFINED);
+    }
+
+    private void requestFocus(IBinder focusToken, String windowName,
+            @View.FocusDirection int direction) {
         if (focusToken == mInputFocus) {
             return;
         }
 
         mInputFocus = focusToken;
         mInputFocusRequestTimeMillis = SystemClock.uptimeMillis();
-        mInputTransaction.setFocusedWindow(mInputFocus, windowName, mDisplayId);
+        mInputTransaction.setFocusedWindow(mInputFocus, windowName, mDisplayId, direction);
         EventLog.writeEvent(LOGTAG_INPUT_FOCUS, "Focus request " + windowName,
                 "reason=UpdateInputWindows");
         ProtoLog.v(WM_DEBUG_FOCUS_LIGHT, "Focus requested for window=%s", windowName);
@@ -639,13 +663,13 @@ final class InputMonitor {
         @Override
         public void accept(WindowState w) {
             final InputWindowHandleWrapper inputWindowHandle = w.mInputWindowHandle;
+            final SurfaceControl sc = w.mWinAnimator.mSurfaceControl;
             if (w.mInputChannelToken == null || w.mRemoved || !w.canReceiveTouchInput()) {
-                if (w.mWinAnimator.hasSurface()) {
+                if (sc != null) {
                     // Make sure the input info can't receive input event. It may be omitted from
                     // occlusion detection depending on the type or if it's a trusted overlay.
                     populateOverlayInputInfo(inputWindowHandle, w);
-                    setInputWindowInfoIfNeeded(mInputTransaction,
-                            w.mWinAnimator.mSurfaceControl, inputWindowHandle);
+                    setInputWindowInfoIfNeeded(mInputTransaction, sc, inputWindowHandle);
                     return;
                 }
                 // Skip this window because it cannot possibly receive input.
@@ -665,17 +689,16 @@ final class InputMonitor {
             // If there's a drag in progress and 'child' is a potential drop target,
             // make sure it's been told about the drag
             if (mInDrag && w.isVisible() && w.getDisplayContent().isDefaultDisplay) {
-                mService.mDragDropController.sendDragStartedIfNeededLocked(w);
+                mService.mDragDropController.sendDragStartedIfNeededLocked(w.mClient.asBinder());
             }
 
             // register key interception info
             mService.mKeyInterceptionInfoForToken.put(w.mInputChannelToken,
                     w.getKeyInterceptionInfo());
 
-            if (w.mWinAnimator.hasSurface()) {
+            if (sc != null) {
                 populateInputWindowHandle(inputWindowHandle, w);
-                setInputWindowInfoIfNeeded(mInputTransaction,
-                        w.mWinAnimator.mSurfaceControl, inputWindowHandle);
+                setInputWindowInfoIfNeeded(mInputTransaction, sc, inputWindowHandle);
             }
         }
     }

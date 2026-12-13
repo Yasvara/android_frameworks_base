@@ -56,8 +56,6 @@ import com.android.systemui.settings.UserTracker;
 import com.android.systemui.util.settings.GlobalSettings;
 import com.android.systemui.util.settings.SettingObserver;
 
-import com.qti.extphone.ExtTelephonyManager;
-
 import dagger.Lazy;
 
 import kotlinx.coroutines.Job;
@@ -120,10 +118,6 @@ public class AirplaneModeTile extends QSTileImpl<BooleanState> {
         if (!airplaneModeEnabled && TelephonyProperties.in_ecm_mode().orElse(false)) {
             mActivityStarter.postStartActivityDismissingKeyguard(
                     new Intent(TelephonyManager.ACTION_SHOW_NOTICE_ECM_BLOCK_OTHERS), 0);
-            return;
-        } else if(!airplaneModeEnabled && TelephonyProperties.in_scbm().orElse(false)) {
-            mActivityStarter.postStartActivityDismissingKeyguard(
-                    new Intent(ExtTelephonyManager.ACTION_SHOW_NOTICE_SCM_BLOCK_OTHERS), 0);
             return;
         }
 

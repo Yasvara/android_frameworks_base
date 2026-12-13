@@ -16,9 +16,9 @@
 
 package android.widget;
 
-import static android.view.accessibility.Flags.triStateChecked;
 
 import android.annotation.DrawableRes;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.compat.annotation.UnsupportedAppUsage;
@@ -168,7 +168,7 @@ public abstract class CompoundButton extends Button implements Checkable {
         return mChecked;
     }
 
-    /** @hide */
+    @Hide
     @NonNull
     protected CharSequence getButtonStateDescription() {
         if (isChecked()) {
@@ -199,7 +199,7 @@ public abstract class CompoundButton extends Button implements Checkable {
         }
     }
 
-    /** @hide **/
+    @Hide
     protected void setDefaultStateDescription() {
         if (mCustomStateDescription == null) {
             super.setStateDescription(getButtonStateDescription());
@@ -217,10 +217,8 @@ public abstract class CompoundButton extends Button implements Checkable {
             mCheckedFromResource = false;
             mChecked = checked;
             refreshDrawableState();
-            if (triStateChecked()) {
-                notifyViewAccessibilityStateChangedIfNeeded(
-                        AccessibilityEvent.CONTENT_CHANGE_TYPE_CHECKED);
-            }
+            notifyViewAccessibilityStateChangedIfNeeded(
+                    AccessibilityEvent.CONTENT_CHANGE_TYPE_CHECKED);
 
             // Avoid infinite recursions if setChecked() is called from a listener
             if (mBroadcasting) {
@@ -262,8 +260,8 @@ public abstract class CompoundButton extends Button implements Checkable {
      * changes. This callback is used for internal purpose only.
      *
      * @param listener the callback to call on checked state change
-     * @hide
      */
+    @Hide
     void setOnCheckedChangeWidgetListener(OnCheckedChangeListener listener) {
         mOnCheckedChangeWidgetListener = listener;
     }
@@ -300,8 +298,8 @@ public abstract class CompoundButton extends Button implements Checkable {
         setButtonDrawable(d);
     }
 
-    /** @hide **/
-    public Runnable setButtonDrawableAsync(@DrawableRes int resId) {
+    @Hide
+    public final Runnable setButtonDrawableAsync(@DrawableRes int resId) {
         Drawable drawable = resId == 0 ? null : getContext().getDrawable(resId);
         return () -> setButtonDrawable(drawable);
     }
@@ -334,9 +332,7 @@ public abstract class CompoundButton extends Button implements Checkable {
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
     public void onResolveDrawables(@ResolvedLayoutDir int layoutDirection) {
         super.onResolveDrawables(layoutDirection);
@@ -367,8 +363,8 @@ public abstract class CompoundButton extends Button implements Checkable {
         setButtonDrawable(icon == null ? null : icon.loadDrawable(getContext()));
     }
 
-    /** @hide **/
-    public Runnable setButtonIconAsync(@Nullable Icon icon) {
+    @Hide
+    public final Runnable setButtonIconAsync(@Nullable Icon icon) {
         Drawable button = icon == null ? null : icon.loadDrawable(getContext());
         return () -> setButtonDrawable(button);
     }
@@ -490,24 +486,20 @@ public abstract class CompoundButton extends Button implements Checkable {
         return CompoundButton.class.getName();
     }
 
-    /** @hide */
+    @Hide
     @Override
     public void onInitializeAccessibilityEventInternal(AccessibilityEvent event) {
         super.onInitializeAccessibilityEventInternal(event);
         event.setChecked(mChecked);
     }
 
-    /** @hide */
+    @Hide
     @Override
     public void onInitializeAccessibilityNodeInfoInternal(AccessibilityNodeInfo info) {
         super.onInitializeAccessibilityNodeInfoInternal(info);
         info.setCheckable(true);
-        if (triStateChecked()) {
-            info.setChecked(mChecked ? AccessibilityNodeInfo.CHECKED_STATE_TRUE :
-                    AccessibilityNodeInfo.CHECKED_STATE_FALSE);
-        } else {
-            info.setChecked(mChecked);
-        }
+        info.setChecked(mChecked ? AccessibilityNodeInfo.CHECKED_STATE_TRUE :
+                AccessibilityNodeInfo.CHECKED_STATE_FALSE);
     }
 
     @Override
@@ -534,9 +526,7 @@ public abstract class CompoundButton extends Button implements Checkable {
         return padding;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
     public int getHorizontalOffsetForDrawables() {
         final Drawable buttonDrawable = mButtonDrawable;
@@ -694,7 +684,7 @@ public abstract class CompoundButton extends Button implements Checkable {
         requestLayout();
     }
 
-    /** @hide */
+    @Hide
     @Override
     protected void encodeProperties(@NonNull ViewHierarchyEncoder stream) {
         super.encodeProperties(stream);
@@ -702,7 +692,7 @@ public abstract class CompoundButton extends Button implements Checkable {
     }
 
 
-    /** @hide */
+    @Hide
     @Override
     protected void onProvideStructure(@NonNull ViewStructure structure,
             @ViewStructureType int viewFor, int flags) {

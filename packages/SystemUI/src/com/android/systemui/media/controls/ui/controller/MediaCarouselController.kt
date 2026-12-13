@@ -40,7 +40,6 @@ import com.android.app.tracing.traceSection
 import com.android.keyguard.KeyguardUpdateMonitor
 import com.android.keyguard.KeyguardUpdateMonitorCallback
 import com.android.systemui.Dumpable
-import com.android.systemui.Flags
 import com.android.systemui.Flags.enableSuggestedDeviceUi
 import com.android.systemui.dagger.SysUISingleton
 import com.android.systemui.dagger.qualifiers.Application
@@ -77,6 +76,7 @@ import com.android.systemui.util.animation.UniqueObjectHostView
 import com.android.systemui.util.animation.requiresRemeasuring
 import com.android.systemui.util.boundsOnScreen
 import com.android.systemui.util.concurrency.DelayableExecutor
+import com.android.systemui.util.kotlin.collectDirect
 import com.android.systemui.util.settings.GlobalSettings
 import com.android.systemui.util.settings.SecureSettings
 import com.android.systemui.util.settings.SettingsProxyExt.observerFlow
@@ -92,7 +92,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
@@ -539,7 +538,7 @@ constructor(
                 .map { getMediaLockScreenSetting() }
                 .distinctUntilChanged()
                 .flowOn(backgroundDispatcher)
-                .collectLatest {
+                .collectDirect {
                     allowMediaPlayerOnLockScreen = it
                     updateHostVisibility()
                 }
@@ -576,29 +575,24 @@ constructor(
 
     private fun reorderAllPlayers() {
         mediaContent.removeAllViews()
-        if (Flags.mediaControlsReorderFix()) {
-            var left = 0
-            val width = mediaCarouselScrollHandler.playerWidthPlusPadding
-            if (isRtl) {
-                left = (MediaPlayerData.players().size - 1) * width
-            }
-            for (mediaPlayer in MediaPlayerData.players()) {
-                mediaPlayer.mediaViewHolder?.let {
-                    val player = it.player
-                    player.layout(left, 0, left + player.width, player.height)
-                    mediaContent.addView(player)
-                    if (isRtl) {
-                        left -= width
-                    } else {
-                        left += width
-                    }
+        var left = 0
+        val width = mediaCarouselScrollHandler.playerWidthPlusPadding
+        if (isRtl) {
+            left = (MediaPlayerData.players().size - 1) * width
+        }
+        for (mediaPlayer in MediaPlayerData.players()) {
+            mediaPlayer.mediaViewHolder?.let {
+                val player = it.player
+                player.layout(left, 0, left + player.width, player.height)
+                mediaContent.addView(player)
+                if (isRtl) {
+                    left -= width
+                } else {
+                    left += width
                 }
             }
-        } else {
-            for (mediaPlayer in MediaPlayerData.players()) {
-                mediaPlayer.mediaViewHolder?.let { mediaContent.addView(it.player) }
-            }
         }
+
         mediaCarouselScrollHandler.onPlayersChanged()
         mediaControlChipInteractor.updateMediaControlChipModelLegacy(
             MediaPlayerData.getFirstActiveMediaData()

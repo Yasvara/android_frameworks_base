@@ -18,6 +18,7 @@ package android.hardware.camera2;
 
 import android.annotation.CallbackExecutor;
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -159,7 +160,7 @@ public abstract class CameraDevice implements AutoCloseable {
      */
     public static final int TEMPLATE_MANUAL = 6;
 
-     /** @hide */
+     @Hide
      @Retention(RetentionPolicy.SOURCE)
      @IntDef(prefix = {"TEMPLATE_"}, value =
          {TEMPLATE_PREVIEW,
@@ -199,7 +200,7 @@ public abstract class CameraDevice implements AutoCloseable {
      public static final int AUDIO_RESTRICTION_VIBRATION_SOUND =
          ICameraDeviceUser.AudioRestriction.VIBRATION_SOUND;
 
-     /** @hide */
+     @Hide
      @Retention(RetentionPolicy.SOURCE)
      @IntDef(prefix = {"AUDIO_RESTRICTION_"}, value =
          {AUDIO_RESTRICTION_NONE,
@@ -256,10 +257,6 @@ public abstract class CameraDevice implements AutoCloseable {
     @Deprecated
     public abstract void createCaptureSession(@NonNull List<Surface> outputs,
             @NonNull CameraCaptureSession.StateCallback callback, @Nullable Handler handler)
-            throws CameraAccessException;
-
-    /** @hide */
-    public abstract void setVendorStreamConfigMode(int index)
             throws CameraAccessException;
 
     /**
@@ -397,9 +394,10 @@ public abstract class CameraDevice implements AutoCloseable {
      * released, continuous repeating requests stopped and any pending
      * multi-frame capture requests flushed.</p>
      *
-     * <p>Note that the CameraExtensionSession currently supports at most wo
-     * multi frame capture surface formats: ImageFormat.JPEG will be supported
-     * by all extensions and ImageFormat.YUV_420_888 may or may not be supported.
+     * <p>Note that the CameraExtensionSession currently supports multi-frame capture surface
+     * formats including ImageFormat.JPEG and ImageFormat.YUV_420_888, which may or may not be
+     * supported depending on the extension. Starting from API level 37.1, if an extension does
+     * not support still capture functionality, no multi-frame capture formats will be supported.
      * Clients must query the multi-frame capture format support using
      * {@link CameraExtensionCharacteristics#getExtensionSupportedSizes(int, int)}.
      * For repeating requests CameraExtensionSession supports only
@@ -441,7 +439,6 @@ public abstract class CameraDevice implements AutoCloseable {
      * Standard camera operation mode.
      *
      * @see #createCustomCaptureSession
-     * @hide
      */
     @SystemApi
     public static final int SESSION_OPERATION_MODE_NORMAL =
@@ -451,7 +448,6 @@ public abstract class CameraDevice implements AutoCloseable {
      * Constrained high-speed operation mode.
      *
      * @see #createCustomCaptureSession
-     * @hide
      */
     @SystemApi
     public static final int SESSION_OPERATION_MODE_CONSTRAINED_HIGH_SPEED =
@@ -461,7 +457,6 @@ public abstract class CameraDevice implements AutoCloseable {
      * Shared camera operation mode.
      *
      * @see #CameraSharedCaptureSession
-     * @hide
      */
     @SystemApi
     public static final int SESSION_OPERATION_MODE_SHARED =
@@ -471,13 +466,12 @@ public abstract class CameraDevice implements AutoCloseable {
      * First vendor-specific operating mode
      *
      * @see #createCustomCaptureSession
-     * @hide
      */
     @SystemApi
     public static final int SESSION_OPERATION_MODE_VENDOR_START =
             0x8000; // ICameraDeviceUser.VENDOR_MODE_START;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(prefix = {"SESSION_OPERATION_MODE"}, value =
             {SESSION_OPERATION_MODE_NORMAL,
@@ -514,7 +508,6 @@ public abstract class CameraDevice implements AutoCloseable {
      * @deprecated Please use {@link
      *      #createCaptureSession(android.hardware.camera2.params.SessionConfiguration)} for the
      *      full set of configuration options available.
-     * @hide
      */
     @SystemApi
     @Deprecated
@@ -855,9 +848,6 @@ public abstract class CameraDevice implements AutoCloseable {
      * </table><br>
      * The same logic applies to other hardware levels and capabilities.
      * </p>
-     * <p> 10-bit output capable
-     * {@link CameraCharacteristics#REQUEST_AVAILABLE_CAPABILITIES_DYNAMIC_RANGE_TEN_BIT}
-     * devices support at least the following stream combinations: </p>
      *
      * <h5>Additional guaranteed combinations for ULTRA_HIGH_RESOLUTION sensors</h5>
      *
@@ -1192,6 +1182,16 @@ public abstract class CameraDevice implements AutoCloseable {
      * <tr> <td>{@code PRIV}</td><td id="rb">{@code MULTI_RES}</td> <td>{@code PRIV}</td><td id="rb">{@code MULTI_RES}</td> <td>{@code PRIV}</td><td id="rb">{@code PREVIEW}</td> <td>{@code YUV}</td><td id="rb">{@code MULTI_RES}</td> <td></td><td id="rb"></td> <td>Maximum-resolution ZSL in-app processing with regular preview.</td> </tr>
      * <tr> <td>{@code PRIV}</td><td id="rb">{@code MULTI_RES}</td> <td>{@code PRIV}</td><td id="rb">{@code MULTI_RES}</td> <td>{@code YUV}</td><td id="rb">{@code PREVIEW}</td> <td>{@code YUV}</td><td id="rb">{@code MULTI_RES}</td> <td></td><td id="rb"></td> <td>Maximum-resolution two-input ZSL in-app processing.</td> </tr>
      * <tr> <td>{@code PRIV}/{@code YUV}</td><td id="rb">{@code MULTI_RES}</td> <td>Same as input</td><td id="rb">{@code MULTI_RES}</td> <td>{@code PRIV}</td><td id="rb">{@code PREVIEW}</td> <td>{@code YUV}</td><td id="rb">{@code PREVIEW}</td> <td>{@code JPEG}</td><td id="rb">{@code MULTI_RES}</td> <td>ZSL still capture and in-app processing.</td> </tr>
+     * </table><br>
+     * <p> Devices with the ULTRA_HIGH_RESOLUTION_SENSOR capability have some additional guarantees
+     * which clients can take advantage of : </p>
+     * <table>
+     * <tr><th colspan="13">Additional guaranteed combinations for ULTRA_HIGH_RESOLUTION sensors (YUV / PRIV inputs are guaranteed only if YUV / PRIVATE reprocessing are supported)</th></tr>
+     * <tr> <th colspan="3" id="rb">Input</th> <th colspan="3" id="rb">Target 1</th> <th colspan="3" id="rb">Target 2</th>  <th colspan="3" id="rb">Target 3</th> <th rowspan="2">Sample use case(s)</th> </tr>
+     * <tr> <th>Type</th><th id="rb"> SC Map</th><th id="rb">Max size</th><th>Type</th><th id="rb"> SC Map</th><th id="rb">Max size</th> <th>Type</th><th id="rb"> SC Map</th><th id="rb">Max size</th> <th>Type</th><th id="rb"> SC Map</th><th id="rb">Max size</th></tr>
+     * <tr> <td>{@code RAW}</td><td id="rb">{@code MAX_RES}</td><td id="rb">{@code MAX}</td><td>{@code RAW}</td><td id="rb">{@code MAX_RES}</td><td id="rb">{@code MAX}</td><td id="rb">{@code PRIV / YUV}</td><td id="rb">{@code DEFAULT}</td><td id="rb">{@code PREVIEW}</td><td colspan="3" id="rb"></td> <td>RAW remosaic reprocessing with separate preview</td> </tr>
+     * <tr> <td>{@code RAW}</td><td id="rb">{@code MAX_RES}</td><td id="rb">{@code MAX}</td><td>{@code RAW}</td><td id="rb">{@code MAX_RES}</td><td id="rb">{@code MAX}</td><td id="rb">{@code PRIV / YUV}</td><td id="rb">{@code DEFAULT}</td><td id="rb">{@code PREVIEW}</td><td id="rb">{@code JPEG / YUV}</td><td id="rb">{@code MAX_RES}</td><td id="rb">{@code MAX}</td> <td>Ultra high res RAW -> JPEG / YUV with seperate preview</td> </tr>
+     * <tr> <td>{@code YUV / PRIV}</td><td id="rb">{@code MAX_RES}</td><td id="rb">{@code MAX}</td> <td>{@code YUV / PRIV}</td><td id="rb">{@code MAX_RES}</td><td id="rb">{@code MAX}</td><td id="rb">{@code YUV / PRIV}</td><td id="rb">{@code DEFAULT}</td><td id="rb">{@code PREVIEW}</td><td id="rb">{@code JPEG }</td><td id="rb">{@code MAX_RES}</td><td id="rb">{@code MAX}</td> <td> Ultra high res PRIV / YUV -> YUV / JPEG reprocessing with seperate preview</td> </tr>
      * </table><br>
      * No additional mandatory stream combinations for RAW capability and LEVEL-3 hardware level.
      * </p>
@@ -1557,7 +1557,7 @@ public abstract class CameraDevice implements AutoCloseable {
          */
         public static final int ERROR_CAMERA_SERVICE = 5;
 
-        /** @hide */
+        @Hide
         @Retention(RetentionPolicy.SOURCE)
         @IntDef(prefix = {"ERROR_"}, value =
             {ERROR_CAMERA_IN_USE,
@@ -1589,7 +1589,6 @@ public abstract class CameraDevice implements AutoCloseable {
          * @param camera the camera device that has become opened
          * @param isPrimaryClient true if the client opening the camera is currently the primary
          *                             client.
-         * @hide
          */
         @SystemApi
         public void onOpenedInSharedMode(@NonNull CameraDevice camera, boolean isPrimaryClient) {
@@ -1610,7 +1609,6 @@ public abstract class CameraDevice implements AutoCloseable {
          *                        false if another higher priority client also opened the
          *                        camera and is now the new primary client and this client is
          *                        now a secondary client.
-         * @hide
          */
         @SystemApi
         public void onClientSharedAccessPriorityChanged(@NonNull CameraDevice camera,
@@ -1905,8 +1903,8 @@ public abstract class CameraDevice implements AutoCloseable {
 
         /**
          * To be implemented by camera2 classes only.
-         * @hide
          */
+        @Hide
         public CameraDeviceSetup() {}
     }
 
@@ -1963,7 +1961,7 @@ public abstract class CameraDevice implements AutoCloseable {
 
     /**
      * To be inherited by android.hardware.camera2.* code only.
-     * @hide
      */
+    @Hide
     public CameraDevice() {}
 }

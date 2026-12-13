@@ -16,6 +16,7 @@
 
 package android.telephony.ims;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.SystemApi;
@@ -27,8 +28,6 @@ import android.os.Parcelable;
 /**
  * Parcelable object to handle IMS stream media profile.
  * It provides the media direction, quality of audio and/or video.
- *
- * @hide
  */
 @SystemApi
 public final class ImsStreamMediaProfile implements Parcelable {
@@ -47,7 +46,6 @@ public final class ImsStreamMediaProfile implements Parcelable {
      * Audio information
      */
     public static final int AUDIO_QUALITY_NONE = 0;
-// QTI_BEGIN: 2014-11-11: Telephony: IMS: Peer capabilities support
     public static final int AUDIO_QUALITY_AMR = 1;
     public static final int AUDIO_QUALITY_AMR_WB = 2;
     public static final int AUDIO_QUALITY_QCELP13K = 3;
@@ -58,8 +56,6 @@ public final class ImsStreamMediaProfile implements Parcelable {
     public static final int AUDIO_QUALITY_GSM_EFR = 8;
     public static final int AUDIO_QUALITY_GSM_FR = 9;
     public static final int AUDIO_QUALITY_GSM_HR = 10;
-// QTI_END: 2014-11-11: Telephony: IMS: Peer capabilities support
-// QTI_BEGIN: 2016-02-03: Telephony: IMS: Constants For Audio Quality, Supp. Services
     public static final int AUDIO_QUALITY_G711U = 11;
     public static final int AUDIO_QUALITY_G723 = 12;
     public static final int AUDIO_QUALITY_G711A = 13;
@@ -70,11 +66,8 @@ public final class ImsStreamMediaProfile implements Parcelable {
     public static final int AUDIO_QUALITY_EVS_WB = 18;
     public static final int AUDIO_QUALITY_EVS_SWB = 19;
     public static final int AUDIO_QUALITY_EVS_FB = 20;
-// QTI_END: 2016-02-03: Telephony: IMS: Constants For Audio Quality, Supp. Services
 
-// QTI_BEGIN: 2014-11-11: Telephony: IMS: Peer capabilities support
    /**
-// QTI_END: 2014-11-11: Telephony: IMS: Peer capabilities support
      * Video information
      */
     public static final int VIDEO_QUALITY_NONE = 0;
@@ -84,42 +77,42 @@ public final class ImsStreamMediaProfile implements Parcelable {
     public static final int VIDEO_QUALITY_VGA_LANDSCAPE = (1 << 3);
     public static final int VIDEO_QUALITY_VGA_PORTRAIT = (1 << 4);
 
-// QTI_BEGIN: 2017-03-07: Telephony: IMS: RTT interface changes
     /**
      * RTT Modes
      */
     public static final int RTT_MODE_DISABLED = 0;
     public static final int RTT_MODE_FULL = 1;
 
-// QTI_END: 2017-03-07: Telephony: IMS: RTT interface changes
     // Audio related information
-    /** @hide */
+
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public int mAudioQuality;
-    /** @hide */
+
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public int mAudioDirection;
     // Audio codec attributes
     private AudioCodecAttributes mAudioCodecAttributes;
 
     // Video related information
-    /** @hide */
+
+    @Hide
     public int mVideoQuality;
-    /** @hide */
+
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public int mVideoDirection;
-// QTI_BEGIN: 2017-03-07: Telephony: IMS: RTT interface changes
     // Rtt related information
-// QTI_END: 2017-03-07: Telephony: IMS: RTT interface changes
-    /** @hide */
-// QTI_BEGIN: 2017-03-07: Telephony: IMS: RTT interface changes
+
+    @Hide
     public int mRttMode;
-// QTI_END: 2017-03-07: Telephony: IMS: RTT interface changes
     // RTT Audio Speech Indicator
-    /** @hide */
+
+    @Hide
     public boolean mIsReceivingRttAudio = false;
 
-    /** @hide */
+    @Hide
     public ImsStreamMediaProfile(Parcel in) {
         readFromParcel(in);
     }
@@ -180,19 +173,17 @@ public final class ImsStreamMediaProfile implements Parcelable {
         mRttMode = rttMode;
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public ImsStreamMediaProfile() {
         mAudioQuality = AUDIO_QUALITY_NONE;
         mAudioDirection = DIRECTION_SEND_RECEIVE;
         mVideoQuality = VIDEO_QUALITY_NONE;
         mVideoDirection = DIRECTION_INVALID;
-// QTI_BEGIN: 2017-03-07: Telephony: IMS: RTT interface changes
         mRttMode = RTT_MODE_DISABLED;
-// QTI_END: 2017-03-07: Telephony: IMS: RTT interface changes
     }
 
-    /** @hide */
+    @Hide
     public ImsStreamMediaProfile(int audioQuality, int audioDirection,
             int videoQuality, int videoDirection) {
         mAudioQuality = audioQuality;
@@ -201,22 +192,18 @@ public final class ImsStreamMediaProfile implements Parcelable {
         mVideoDirection = videoDirection;
     }
 
-    /** @hide */
-// QTI_BEGIN: 2017-03-07: Telephony: IMS: RTT interface changes
+    @Hide
     public ImsStreamMediaProfile(int rttMode) {
         mRttMode = rttMode;
     }
 
-// QTI_END: 2017-03-07: Telephony: IMS: RTT interface changes
     public void copyFrom(ImsStreamMediaProfile profile) {
         mAudioQuality = profile.mAudioQuality;
         mAudioDirection = profile.mAudioDirection;
         mAudioCodecAttributes = profile.mAudioCodecAttributes;
         mVideoQuality = profile.mVideoQuality;
         mVideoDirection = profile.mVideoDirection;
-// QTI_BEGIN: 2017-03-07: Telephony: IMS: RTT interface changes
         mRttMode = profile.mRttMode;
-// QTI_END: 2017-03-07: Telephony: IMS: RTT interface changes
     }
 
     @NonNull
@@ -243,9 +230,7 @@ public final class ImsStreamMediaProfile implements Parcelable {
         out.writeTypedObject(mAudioCodecAttributes, flags);
         out.writeInt(mVideoQuality);
         out.writeInt(mVideoDirection);
-// QTI_BEGIN: 2017-03-07: Telephony: IMS: RTT interface changes
         out.writeInt(mRttMode);
-// QTI_END: 2017-03-07: Telephony: IMS: RTT interface changes
         out.writeBoolean(mIsReceivingRttAudio);
     }
 
@@ -255,9 +240,7 @@ public final class ImsStreamMediaProfile implements Parcelable {
         mAudioCodecAttributes = in.readTypedObject(AudioCodecAttributes.CREATOR);
         mVideoQuality = in.readInt();
         mVideoDirection = in.readInt();
-// QTI_BEGIN: 2017-03-07: Telephony: IMS: RTT interface changes
         mRttMode = in.readInt();
-// QTI_END: 2017-03-07: Telephony: IMS: RTT interface changes
         mIsReceivingRttAudio = in.readBoolean();
     }
 
@@ -273,7 +256,6 @@ public final class ImsStreamMediaProfile implements Parcelable {
             return new ImsStreamMediaProfile[size];
         }
     };
-// QTI_BEGIN: 2017-03-07: Telephony: IMS: RTT interface changes
 
     /**
      * Determines if it's RTT call
@@ -290,7 +272,6 @@ public final class ImsStreamMediaProfile implements Parcelable {
         mRttMode = rttMode;
     }
 
-// QTI_END: 2017-03-07: Telephony: IMS: RTT interface changes
     /**
      * Sets whether the remote party is transmitting audio over the RTT call.
      * @param audioOn true if audio is being received, false otherwise.

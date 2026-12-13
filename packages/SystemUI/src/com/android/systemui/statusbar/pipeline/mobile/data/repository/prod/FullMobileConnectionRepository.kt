@@ -14,18 +14,6 @@
  * limitations under the License.
  */
 
-// QTI_BEGIN: 2023-04-01: Data: SystemUI: Readapt the customization signal strength icon
-/*
- * Changes from Qualcomm Innovation Center are provided under the following license:
-// QTI_END: 2023-04-01: Data: SystemUI: Readapt the customization signal strength icon
-// QTI_BEGIN: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
- * Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
-// QTI_END: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-// QTI_BEGIN: 2023-04-01: Data: SystemUI: Readapt the customization signal strength icon
- * SPDX-License-Identifier: BSD-3-Clause-Clear
- */
-
-// QTI_END: 2023-04-01: Data: SystemUI: Readapt the customization signal strength icon
 package com.android.systemui.statusbar.pipeline.mobile.data.repository.prod
 
 import android.util.IndentingPrintWriter
@@ -67,9 +55,6 @@ class FullMobileConnectionRepository(
     @Background scope: CoroutineScope,
     private val mobileRepoFactory: MobileConnectionRepositoryImpl.Factory,
     private val carrierMergedRepoFactory: CarrierMergedConnectionRepository.Factory,
-// QTI_BEGIN: 2024-04-17: Data: SystemUI: Fix ImsStateCallback registration failure issue
-    slotIndexForSubId:  Flow<Int>? = null,
-// QTI_END: 2024-04-17: Data: SystemUI: Fix ImsStateCallback registration failure issue
 ) : MobileConnectionRepository {
     /**
      * Sets whether this connection is a typical mobile connection or a carrier merged connection.
@@ -100,9 +85,6 @@ class FullMobileConnectionRepository(
             subscriptionModel,
             defaultNetworkName,
             networkNameSeparator,
-// QTI_BEGIN: 2024-04-17: Data: SystemUI: Fix ImsStateCallback registration failure issue
-            slotIndexForSubId,
-// QTI_END: 2024-04-17: Data: SystemUI: Fix ImsStateCallback registration failure issue
         )
     }
 
@@ -362,202 +344,6 @@ class FullMobileConnectionRepository(
             )
             .stateIn(scope, SharingStarted.WhileSubscribed(), activeRepo.value.carrierName.value)
 
-// QTI_BEGIN: 2023-04-01: Data: SystemUI: Readapt the customization signal strength icon
-    override val lteRsrpLevel =
-        activeRepo
-            .flatMapLatest { it.lteRsrpLevel }
-            .logDiffsForTable(
-                tableLogBuffer,
-                columnPrefix = "",
-                columnName = "lteRsrpLevel",
-                initialValue = activeRepo.value.lteRsrpLevel.value,
-            )
-            .stateIn(scope, SharingStarted.WhileSubscribed(), activeRepo.value.lteRsrpLevel.value)
-
-    override val voiceNetworkType =
-        activeRepo
-            .flatMapLatest { it.voiceNetworkType }
-            .logDiffsForTable(
-                tableLogBuffer,
-                columnPrefix = "",
-                columnName = "voiceNetworkType",
-                initialValue = activeRepo.value.voiceNetworkType.value,
-            )
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-                activeRepo.value.voiceNetworkType.value
-            )
-
-    override val dataNetworkType =
-        activeRepo
-            .flatMapLatest { it.dataNetworkType }
-            .logDiffsForTable(
-                tableLogBuffer,
-                columnPrefix = "",
-                columnName = "dataNetworkType",
-                initialValue = activeRepo.value.dataNetworkType.value,
-            )
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-                activeRepo.value.dataNetworkType.value
-            )
-
-// QTI_END: 2023-04-01: Data: SystemUI: Readapt the customization signal strength icon
-    override val radioIconType =
-        activeRepo.flatMapLatest { it.radioIconType }
-// QTI_BEGIN: 2023-04-01: Data: SystemUI: Readapt the side car 5G icon
-            .logDiffsForTable(
-                tableLogBuffer,
-                columnPrefix = "",
-// QTI_END: 2023-04-01: Data: SystemUI: Readapt the side car 5G icon
-                columnName = "radioIconType",
-                initialValue = activeRepo.value.radioIconType.value,
-// QTI_BEGIN: 2023-04-01: Data: SystemUI: Readapt the side car 5G icon
-            )
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-// QTI_END: 2023-04-01: Data: SystemUI: Readapt the side car 5G icon
-                activeRepo.value.radioIconType.value
-// QTI_BEGIN: 2023-04-01: Data: SystemUI: Readapt the side car 5G icon
-            )
-
-// QTI_END: 2023-04-01: Data: SystemUI: Readapt the side car 5G icon
-// QTI_BEGIN: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-    override val is6Rx =
-        activeRepo.flatMapLatest { it.is6Rx }
-            .logDiffsForTable(
-                tableLogBuffer,
-                columnPrefix = "",
-                columnName = "is6Rx",
-                initialValue = activeRepo.value.is6Rx.value,
-            )
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-                activeRepo.value.is6Rx.value
-            )
-
-// QTI_END: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-// QTI_BEGIN: 2023-04-01: Data: SystemUI: Readapt network type icon customization
-    override val dataRoamingEnabled =
-        activeRepo
-            .flatMapLatest { it.dataRoamingEnabled }
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-                activeRepo.value.dataRoamingEnabled.value
-            )
-
-// QTI_END: 2023-04-01: Data: SystemUI: Readapt network type icon customization
-// QTI_BEGIN: 2023-04-01: Data: SystemUI: Readapt the Volte HD icon
-    override val originNetworkType =
-        activeRepo.flatMapLatest { it.originNetworkType }
-            .logDiffsForTable(
-                tableLogBuffer,
-                columnPrefix = "",
-                columnName = "originNetworkType",
-                initialValue = activeRepo.value.originNetworkType.value,
-            )
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-                activeRepo.value.originNetworkType.value
-            )
-
-    override val voiceCapable =
-        activeRepo.flatMapLatest { it.voiceCapable }
-            .logDiffsForTable(
-                tableLogBuffer,
-                columnPrefix = "",
-                columnName = "voiceCapable",
-                initialValue = activeRepo.value.voiceCapable.value,
-            )
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-                activeRepo.value.voiceCapable.value
-            )
-
-    override val videoCapable =
-        activeRepo.flatMapLatest { it.videoCapable }
-            .logDiffsForTable(
-                tableLogBuffer,
-                columnPrefix = "",
-                columnName = "videoCapable",
-                initialValue = activeRepo.value.videoCapable.value,
-            )
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-                activeRepo.value.videoCapable.value
-            )
-
-    override val imsRegistered =
-        activeRepo.flatMapLatest { it.imsRegistered }
-            .logDiffsForTable(
-                tableLogBuffer,
-                columnPrefix = "",
-                columnName = "imsRegistered",
-                initialValue = activeRepo.value.imsRegistered.value,
-            )
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-                activeRepo.value.imsRegistered.value
-            )
-
-// QTI_END: 2023-04-01: Data: SystemUI: Readapt the Volte HD icon
-// QTI_BEGIN: 2023-04-01: Data: SystemUI: Readapt VoWifi icon
-    override val imsRegistrationTech =
-        activeRepo.flatMapLatest { it.imsRegistrationTech }
-            .logDiffsForTable(
-                tableLogBuffer,
-                columnPrefix = "",
-                columnName = "imsRegistrationTech",
-                initialValue = activeRepo.value.imsRegistrationTech.value,
-            )
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-                activeRepo.value.imsRegistrationTech.value
-            )
-
-// QTI_END: 2023-04-01: Data: SystemUI: Readapt VoWifi icon
-// QTI_BEGIN: 2023-06-26: Data: Separate exclamation mark display for mobile network
-    override val isConnectionFailed =
-        activeRepo.flatMapLatest { it.isConnectionFailed }
-            .logDiffsForTable(
-                tableLogBuffer,
-                columnPrefix = "",
-                columnName = "isConnectionFailed",
-                initialValue = activeRepo.value.isConnectionFailed.value,
-            )
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-                activeRepo.value.isConnectionFailed.value
-            )
-
-// QTI_END: 2023-06-26: Data: Separate exclamation mark display for mobile network
-// QTI_BEGIN: 2024-01-30: Data: SystemUI: Implementation for MSIM C_IWLAN feature
-    override val ciwlanAvailable =
-        activeRepo.flatMapLatest { it.ciwlanAvailable }
-            .logDiffsForTable(
-                tableLogBuffer,
-                columnPrefix = "",
-                columnName = "ciwlanAvailable",
-                initialValue = activeRepo.value.ciwlanAvailable.value,
-            )
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-                activeRepo.value.ciwlanAvailable.value
-            )
-
-// QTI_END: 2024-01-30: Data: SystemUI: Implementation for MSIM C_IWLAN feature
     override val isAllowedDuringAirplaneMode =
         activeRepo
             .flatMapLatest { it.isAllowedDuringAirplaneMode }
@@ -570,6 +356,11 @@ class FullMobileConnectionRepository(
     override val hasPrioritizedNetworkCapabilities =
         activeRepo
             .flatMapLatest { it.hasPrioritizedNetworkCapabilities }
+            .logDiffsForTable(
+                tableLogBuffer = tableLogBuffer,
+                columnName = COL_PRIORITIZED_CAPS,
+                initialValue = activeRepo.value.hasPrioritizedNetworkCapabilities.value,
+            )
             .stateIn(
                 scope,
                 SharingStarted.WhileSubscribed(),
@@ -613,9 +404,6 @@ class FullMobileConnectionRepository(
             subscriptionModel: Flow<SubscriptionModel?>,
             defaultNetworkName: NetworkNameModel,
             networkNameSeparator: String,
-// QTI_BEGIN: 2024-04-17: Data: SystemUI: Fix ImsStateCallback registration failure issue
-            slotIndexForSubId:  Flow<Int>? = null,
-// QTI_END: 2024-04-17: Data: SystemUI: Fix ImsStateCallback registration failure issue
         ): FullMobileConnectionRepository {
             val mobileLogger =
                 logFactory.getOrCreate(tableBufferLogName(subId), MOBILE_CONNECTION_BUFFER_SIZE)
@@ -630,9 +418,6 @@ class FullMobileConnectionRepository(
                 scope,
                 mobileRepoFactory,
                 carrierMergedRepoFactory,
-// QTI_BEGIN: 2024-04-17: Data: SystemUI: Fix ImsStateCallback registration failure issue
-                slotIndexForSubId,
-// QTI_END: 2024-04-17: Data: SystemUI: Fix ImsStateCallback registration failure issue
             )
         }
 
@@ -655,6 +440,7 @@ class FullMobileConnectionRepository(
         const val COL_IS_IN_SERVICE = "isInService"
         const val COL_OPERATOR = "operatorName"
         const val COL_PRIMARY_LEVEL = "primaryLevel"
+        const val COL_PRIORITIZED_CAPS = "prioritized"
         const val COL_SATELLITE_LEVEL = "satelliteLevel"
         const val COL_ROAMING = "roaming"
     }

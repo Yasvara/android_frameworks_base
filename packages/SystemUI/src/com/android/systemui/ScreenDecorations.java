@@ -23,7 +23,7 @@ import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 import static android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
 
-import static com.android.systemui.util.DumpUtilsKt.asIndenting;
+import static com.android.systemui.dump.util.DumpUtilsKt.asIndenting;
 
 import android.annotation.IdRes;
 import android.annotation.NonNull;
@@ -121,12 +121,7 @@ public class ScreenDecorations implements
             SystemProperties.getBoolean("debug.disable_screen_decorations", false);
     private static final boolean DEBUG_SCREENSHOT_ROUNDED_CORNERS =
             SystemProperties.getBoolean("debug.screenshot_rounded_corners", false);
-// QTI_BEGIN: 2020-03-12: Display: SystemUI: Add support to enable RC & NOTCH dynamically.
 
-    private static int mDisableRoundedCorner =
-            SystemProperties.getInt("vendor.display.disable_rounded_corner", 0);
-
-// QTI_END: 2020-03-12: Display: SystemUI: Add support to enable RC & NOTCH dynamically.
     private static final boolean sToolkitSetFrameRateReadOnly =
             android.view.flags.Flags.toolkitSetFrameRateReadOnly();
     private boolean mDebug = DEBUG_SCREENSHOT_ROUNDED_CORNERS;
@@ -148,12 +143,11 @@ public class ScreenDecorations implements
     private final SecureSettings mSecureSettings;
     @VisibleForTesting
     DisplayTracker.Callback mDisplayListener;
-    private CameraAvailabilityListener mCameraListener;
+    private final CameraAvailabilityListener mCameraListener;
     private final UserTracker mUserTracker;
     private final PrivacyDotViewController mDotViewController;
     private final DecorProviderFactory mDotFactory;
     private final FaceScanningProviderFactory mFaceScanningFactory;
-    private final CameraProtectionLoader mCameraProtectionLoader;
     private final ShadeInteractor mShadeInteractor;
     private final KeyguardInteractor mKeyguardInteractor;
     public final int mFaceScanningViewId;
@@ -271,18 +265,23 @@ public class ScreenDecorations implements
 
     private CameraAvailabilityListener.CameraTransitionCallback mCameraTransitionCallback =
             new CameraAvailabilityListener.CameraTransitionCallback() {
-        @Override
-        public void onApplyCameraProtection(@NonNull Path protectionPath, @NonNull Rect bounds) {
-            mLogger.cameraProtectionEvent("onApplyCameraProtection");
-            showCameraProtection(protectionPath, bounds);
-        }
+                @Override
+                public void onApplyCameraProtection(
+                        @NonNull Path protectionPath, @NonNull Rect bounds) {
+                    mLogger.cameraProtectionEvent("onApplyCameraProtection");
+                    // Post to mHandler to switch execution from the main executor to the
+                    // ScreenDecorationsThread that created and manages the view hierarchy.
+                    mHandler.post(() -> showCameraProtection(protectionPath, bounds));
+                }
 
-        @Override
-        public void onHideCameraProtection() {
-            mLogger.cameraProtectionEvent("onHideCameraProtection");
-            hideCameraProtection();
-        }
-    };
+                @Override
+                public void onHideCameraProtection() {
+                    mLogger.cameraProtectionEvent("onHideCameraProtection");
+                    // Post to mHandler to switch execution from the main executor to the
+                    // ScreenDecorationsThread that created and manages the view hierarchy.
+                    mHandler.post(() -> hideCameraProtection());
+                }
+            };
 
     @VisibleForTesting
     PrivacyDotViewController.ShowingListener mPrivacyDotShowingListener =
@@ -343,7 +342,7 @@ public class ScreenDecorations implements
             ScreenDecorationsLogger logger,
             FacePropertyRepository facePropertyRepository,
             JavaAdapter javaAdapter,
-            CameraProtectionLoader cameraProtectionLoader,
+            CameraAvailabilityListener cameraListener,
             WindowManager windowManager,
             ShadeInteractor shadeInteractor,
             KeyguardInteractor keyguardInteractor,
@@ -357,7 +356,7 @@ public class ScreenDecorations implements
         mDotViewController = dotViewController;
         mDotFactory = dotFactory;
         mFaceScanningFactory = faceScanningFactory;
-        mCameraProtectionLoader = cameraProtectionLoader;
+        mCameraListener = cameraListener;
         mShadeInteractor = shadeInteractor;
         mKeyguardInteractor = keyguardInteractor;
         mFaceScanningViewId = com.android.systemui.res.R.id.face_scanning_anim;
@@ -669,8 +668,12 @@ public class ScreenDecorations implements
             List<DecorProvider> decorProviders = getProviders(mHwcScreenDecorationSupport != null);
             removeRedundantOverlayViews(decorProviders);
 
-            // Overlays are added in 2 steps: first the standard overlays. Then, if applicable, the
-            // HWC overlays. This ensures that the HWC overlays are always on top
+            if (mHwcScreenDecorationSupport != null) {
+                createHwcOverlay();
+            } else {
+                removeHwcOverlay();
+            }
+
             boolean[] hasCreatedOverlay = new boolean[BOUNDS_POSITION_LENGTH];
             final boolean shouldOptimizeVisibility = shouldOptimizeVisibility();
             Integer bound;
@@ -685,13 +688,6 @@ public class ScreenDecorations implements
                 if (!hasCreatedOverlay[i]) {
                     removeOverlay(i);
                 }
-            }
-
-            // Adding the HWC overlays second so they are on top by default
-            if (mHwcScreenDecorationSupport != null) {
-                createHwcOverlay();
-            } else {
-                removeHwcOverlay();
             }
 
             if (shouldOptimizeVisibility) {
@@ -985,6 +981,7 @@ public class ScreenDecorations implements
         lp.layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         lp.setFitInsetsTypes(0 /* types */);
         lp.privateFlags |= WindowManager.LayoutParams.PRIVATE_FLAG_COLOR_SPACE_AGNOSTIC;
+        lp.renderingHints |= WindowManager.LayoutParams.RENDERING_HINT_DISABLE_IPC_RENDERING;
         return lp;
     }
 
@@ -1047,11 +1044,7 @@ public class ScreenDecorations implements
         Resources res = mContext.getResources();
         boolean enabled = res.getBoolean(R.bool.config_enableDisplayCutoutProtection);
         if (enabled) {
-            mCameraListener =
-                    CameraAvailabilityListener.Factory.build(
-                            mContext, mExecutor, mCameraProtectionLoader);
             mCameraListener.addTransitionCallback(mCameraTransitionCallback);
-            mCameraListener.startListening();
         }
     }
 
@@ -1295,12 +1288,6 @@ public class ScreenDecorations implements
     }
 
     static boolean shouldDrawCutout(Context context) {
-// QTI_BEGIN: 2020-03-12: Display: SystemUI: Add support to enable RC & NOTCH dynamically.
-        if (mDisableRoundedCorner == 1) {
-           return false;
-        }
-
-// QTI_END: 2020-03-12: Display: SystemUI: Add support to enable RC & NOTCH dynamically.
         return DisplayCutout.getFillBuiltInDisplayCutout(
                 context.getResources(), context.getDisplay().getUniqueId());
     }

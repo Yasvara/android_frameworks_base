@@ -12,17 +12,11 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
- * ​​​​​Changes from Qualcomm Technologies, Inc. are provided under the following license:
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
 package com.android.server.wm;
 
-import static android.Manifest.permission.ACTIVITY_EMBEDDING;
 import static android.Manifest.permission.CAMERA;
-import static android.Manifest.permission.INTERNAL_SYSTEM_WINDOW;
 import static android.Manifest.permission.MANAGE_ACTIVITY_TASKS;
 import static android.Manifest.permission.START_ANY_ACTIVITY;
 import static android.app.ActivityManager.LOCK_TASK_MODE_LOCKED;
@@ -44,7 +38,6 @@ import static android.app.WindowConfiguration.WINDOWING_MODE_MULTI_WINDOW;
 import static android.app.WindowConfiguration.WINDOWING_MODE_PINNED;
 import static android.app.WindowConfiguration.WINDOWING_MODE_UNDEFINED;
 import static android.content.Intent.ACTION_VIEW;
-import static android.content.pm.PackageManager.NOTIFY_PACKAGE_USE_ACTIVITY;
 import static android.content.pm.PackageManager.PERMISSION_DENIED;
 import static android.content.pm.PackageManager.PERMISSION_GRANTED;
 import static android.os.PowerManager.PARTIAL_WAKE_LOCK;
@@ -58,14 +51,15 @@ import static android.view.WindowManager.TRANSIT_START_LOCK_TASK_MODE;
 import static android.view.WindowManager.TRANSIT_TO_BACK;
 import static android.view.WindowManager.TRANSIT_TO_FRONT;
 
+import static com.android.internal.protolog.WmProtoLogGroups.WM_DEBUG_FOCUS;
 import static com.android.internal.protolog.WmProtoLogGroups.WM_DEBUG_STATES;
-import static com.android.internal.protolog.WmProtoLogGroups.WM_DEBUG_TASKS;
 import static com.android.internal.protolog.WmProtoLogGroups.WM_DEBUG_WINDOW_TRANSITIONS;
-import static com.android.server.wm.ActivityRecord.State.DESTROYED;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.RootWindowContainerProto.KEYGUARD_CONTROLLER;
 import static com.android.server.wm.ActivityRecord.State.PAUSED;
 import static com.android.server.wm.ActivityRecord.State.PAUSING;
 import static com.android.server.wm.ActivityRecord.State.RESTARTING_PROCESS;
 import static com.android.server.wm.ActivityRecord.State.RESUMED;
+import static com.android.server.wm.ActivityRecord.State.STARTED;
 import static com.android.server.wm.ActivityRecord.State.STOPPING;
 import static com.android.server.wm.ActivityTaskManagerDebugConfig.DEBUG_ALL;
 import static com.android.server.wm.ActivityTaskManagerDebugConfig.DEBUG_CLEANUP;
@@ -95,6 +89,7 @@ import static com.android.server.wm.Task.FLAG_FORCE_HIDDEN_FOR_PINNED_TASK;
 import static com.android.server.wm.Task.REPARENT_KEEP_ROOT_TASK_AT_FRONT;
 import static com.android.server.wm.Task.TAG_CLEANUP;
 import static com.android.server.wm.WindowContainer.POSITION_TOP;
+import static com.android.wm.shell.Flags.enablePipOnAnyAppSwitch;
 
 import android.Manifest;
 import android.annotation.NonNull;
@@ -105,11 +100,14 @@ import android.app.ActivityManagerInternal;
 import android.app.ActivityOptions;
 import android.app.AppOpsManager;
 import android.app.AppOpsManagerInternal;
+import android.app.ApplicationExitInfo;
 import android.app.IActivityClientController;
 import android.app.ProfilerInfo;
 import android.app.ResultInfo;
 import android.app.TaskInfo;
 import android.app.WaitResult;
+import android.app.role.OnRoleHoldersChangedListener;
+import android.app.role.RoleManager;
 import android.app.servertransaction.ActivityLifecycleItem;
 import android.app.servertransaction.LaunchActivityItem;
 import android.app.servertransaction.PauseActivityItem;
@@ -150,20 +148,13 @@ import android.os.UserManager;
 import android.os.WorkSource;
 import android.permission.PermissionManager;
 import android.provider.MediaStore;
+import android.tracing.changelogging.TrackedField;
 import android.util.ArrayMap;
 import android.util.Slog;
 import android.util.SparseArray;
 import android.util.SparseIntArray;
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-import android.util.BoostFramework;
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-// QTI_BEGIN: 2019-06-26: Core: Fix PreferredApps CTS issue.
-import com.android.internal.app.procstats.ProcessStats;
-// QTI_END: 2019-06-26: Core: Fix PreferredApps CTS issue.
-import android.view.Display;
 import android.webkit.URLUtil;
 import android.window.ActivityWindowInfo;
-import android.window.DesktopExperienceFlags;
 
 import com.android.internal.R;
 import com.android.internal.annotations.GuardedBy;
@@ -173,6 +164,7 @@ import com.android.internal.protolog.ProtoLog;
 import com.android.internal.util.ArrayUtils;
 import com.android.internal.util.function.pooled.PooledLambda;
 import com.android.server.LocalServices;
+import com.android.server.SystemServiceManager;
 import com.android.server.am.ActivityManagerService;
 import com.android.server.am.HostingRecord;
 import com.android.server.am.UserState;
@@ -180,7 +172,7 @@ import com.android.server.companion.virtual.VirtualDeviceManagerInternal;
 import com.android.server.pm.SaferIntentUtils;
 import com.android.server.utils.Slogf;
 import com.android.server.wm.ActivityMetricsLogger.LaunchingState;
-import com.android.server.am.QtiBackgroundManager;
+import com.android.window.flags.Flags;
 
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
@@ -188,21 +180,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
-// QTI_BEGIN: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-import java.util.Arrays;
-import android.os.AsyncTask;
-
-// QTI_END: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-import vendor.qti.hardware.servicetracker.V1_2.IServicetracker;
-
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
 // TODO: This class has become a dumping ground. Let's
 // - Move things relating to the hierarchy to RootWindowContainer
 // - Move things relating to activity life cycles to maybe a new class called ActivityLifeCycler
 // - Move interface things to ActivityTaskManagerService.
 // - All other little things to other files.
-public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
+public class ActivityTaskSupervisor implements RecentTasks.Callbacks, OnRoleHoldersChangedListener {
     private static final String TAG = TAG_WITH_CLASS_NAME ? "ActivityTaskSupervisor" : TAG_ATM;
     private static final String TAG_IDLE = TAG + POSTFIX_IDLE;
     private static final String TAG_PAUSE = TAG + POSTFIX_PAUSE;
@@ -219,17 +202,6 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
 
     // How long we can hold the launch wake lock before giving up.
     private static final int LAUNCH_TIMEOUT = 10 * 1000 * Build.HW_TIMEOUT_MULTIPLIER;
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-
-    public static boolean mIsPerfBoostAcquired = false;
-    public static int mPerfHandle = -1;
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-// QTI_BEGIN: 2019-08-16: Core: BoostFramework: Q Upgrade - Add Kill, Update Hints.
-    public BoostFramework mPerfBoost = new BoostFramework();
-// QTI_END: 2019-08-16: Core: BoostFramework: Q Upgrade - Add Kill, Update Hints.
-// QTI_BEGIN: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-    public BoostFramework mUxPerf = new BoostFramework();
-// QTI_END: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
 
     /** How long we wait until giving up on the activity telling us it released the top state. */
     private static final int TOP_RESUMED_STATE_LOSS_TIMEOUT = 500;
@@ -270,6 +242,12 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
     // Used to indicate that a task is removed it should also be removed from recents.
     static final boolean REMOVE_FROM_RECENTS = true;
 
+    /**
+     * Reason string used when a task is removed because it was trimmed from the recents list
+     * (e.g. due to exceeding the maximum number of tasks).
+     */
+    static final String REMOVE_REASON_RECENT_TASK_TRIMMED = "recent-task-trimmed";
+
     // Activity actions an app cannot start if it uses a permission which is not granted.
     private static final ArrayMap<String, String> ACTION_TO_RUNTIME_PERMISSION =
             new ArrayMap<>();
@@ -277,7 +255,11 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
     static {
         ACTION_TO_RUNTIME_PERMISSION.put(MediaStore.ACTION_IMAGE_CAPTURE,
                 Manifest.permission.CAMERA);
+        ACTION_TO_RUNTIME_PERMISSION.put(MediaStore.ACTION_IMAGE_CAPTURE_SECURE,
+                Manifest.permission.CAMERA);
         ACTION_TO_RUNTIME_PERMISSION.put(MediaStore.ACTION_MOTION_PHOTO_CAPTURE,
+                Manifest.permission.CAMERA);
+        ACTION_TO_RUNTIME_PERMISSION.put(MediaStore.ACTION_MOTION_PHOTO_CAPTURE_SECURE,
                 Manifest.permission.CAMERA);
         ACTION_TO_RUNTIME_PERMISSION.put(MediaStore.ACTION_VIDEO_CAPTURE,
                 Manifest.permission.CAMERA);
@@ -299,10 +281,13 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
     private static final int MAX_TASK_IDS_PER_USER = UserHandle.PER_USER_RANGE;
 
     final ActivityTaskManagerService mService;
-    public RootWindowContainer mRootWindowContainer;
+    RootWindowContainer mRootWindowContainer;
 
     /** Helper class for checking if an activity transition meets security rules */
     BackgroundActivityStartController mBalController;
+
+    /** Helper class for managing activity launch strict mode callbacks */
+    ActivityLaunchStrictModeController mActivityLaunchStrictModeController;
 
     /** The historial list of recent tasks including inactive tasks */
     RecentTasks mRecentTasks;
@@ -323,12 +308,6 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
     private PermissionManager mPermissionManager;
     private VirtualDeviceManagerInternal mVirtualDeviceManagerInternal;
 
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-    private IServicetracker mServicetracker;
-    // Devices without the HAL would otherwise hit hwservicemanager on every state change.
-    private boolean mServicetrackerAbsent;
-
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
     /** Common synchronization logic used to save things to disks. */
     PersisterQueue mPersisterQueue;
     LaunchParamsPersister mLaunchParamsPersister;
@@ -444,54 +423,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
 
     private ActivityMetricsLogger mActivityMetricsLogger;
 
-    /** Check if placing task or activity on specified display is allowed. */
-    boolean canPlaceEntityOnDisplay(int displayId, int callingPid, int callingUid,
-            ActivityInfo activityInfo) {
-        return canPlaceEntityOnDisplay(displayId, callingPid, callingUid, null /* task */,
-                activityInfo);
-    }
 
-    boolean canPlaceEntityOnDisplay(int displayId, int callingPid, int callingUid, Task task) {
-        return canPlaceEntityOnDisplay(displayId, callingPid, callingUid, task,
-                null /* activityInfo */);
-    }
-
-    private boolean canPlaceEntityOnDisplay(int displayId, int callingPid, int callingUid,
-            @Nullable Task task, @Nullable ActivityInfo activityInfo) {
-        if (displayId == DEFAULT_DISPLAY) {
-            // No restrictions for the default display.
-            return true;
-        }
-        if (!mService.mSupportsMultiDisplay) {
-            // Can't launch on secondary displays if feature is not supported.
-            return false;
-        }
-
-        if (!isCallerAllowedToLaunchOnDisplay(callingPid, callingUid, displayId, activityInfo)) {
-            // Can't place activities to a display that has restricted launch rules.
-            // In this case the request should be made by explicitly adding target display id and
-            // by caller with corresponding permissions. See #isCallerAllowedToLaunchOnDisplay().
-            return false;
-        }
-
-        final DisplayContent displayContent =
-                mRootWindowContainer.getDisplayContentOrCreate(displayId);
-        if (displayContent != null) {
-            final ArrayList<ActivityInfo> activities = new ArrayList<>();
-            if (activityInfo != null) {
-                activities.add(activityInfo);
-            }
-            if (task != null) {
-                task.forAllActivities((r) -> {
-                    activities.add(r.info);
-                });
-            }
-            return displayContent.mDwpcHelper.canContainActivities(activities,
-                        displayContent.getWindowingMode());
-        }
-
-        return true;
-    }
 
     /**
      * Used to keep track whether app visibilities got changed since the last pause. Useful to
@@ -499,6 +431,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
      */
     boolean mAppVisibilitiesChangedSinceLastPause;
 
+    @TrackedField(proto = KEYGUARD_CONTROLLER)
     private KeyguardController mKeyguardController;
 
     private PowerManager mPowerManager;
@@ -526,43 +459,45 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         mPersisterQueue = new PersisterQueue();
         mLaunchParamsPersister = new LaunchParamsPersister(mPersisterQueue, this);
         mLaunchParamsController = new LaunchParamsController(mService, mLaunchParamsPersister);
-        mLaunchParamsController.registerDefaultModifiers(this);
+        mLaunchParamsController.registerDefaultModifiers();
 
         mBalController = new BackgroundActivityStartController(mService, this);
+        mActivityLaunchStrictModeController = new ActivityLaunchStrictModeController(mService,
+                this);
     }
 
     void onSystemReady() {
         mLaunchParamsPersister.onSystemReady();
+        registerHomeRoleObserver();
     }
 
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-    public IServicetracker getServicetrackerInstance() {
-        if (mServicetrackerAbsent) {
-            return null;
+    private void registerHomeRoleObserver() {
+        RoleManager rm = mService.mContext.getSystemService(RoleManager.class);
+        if (rm != null) {
+            rm.addOnRoleHoldersChangedListenerAsUser(
+                    mService.mContext.getMainExecutor(), this, UserHandle.ALL);
         }
-        if (mServicetracker == null) {
-            try {
-                mServicetracker = IServicetracker.getService(false);
-            } catch (java.util.NoSuchElementException e) {
-                // Service doesn't exist or cannot be opened logged below
-            } catch (RemoteException e) {
-                Slog.e(TAG, "Failed to get servicetracker interface", e);
-                return null;
+    }
+
+    @Override
+    public void onRoleHoldersChanged(@NonNull String roleName, @NonNull UserHandle user) {
+        if (RoleManager.ROLE_HOME.equals(roleName)) {
+            final int userId = user.getIdentifier();
+            if (com.android.window.flags.Flags.defaultHomeActivityTypeClassification()) {
+                if (mService.getUserManager().isProfile(userId)) {
+                    return;
+                }
+                synchronized (mService.mGlobalLock) {
+                    mRootWindowContainer.clearCachedDefaultHomeComponent(userId);
+                }
             }
-            if (mServicetracker == null) {
-                Slog.w(TAG, "servicetracker HIDL not available");
-                mServicetrackerAbsent = true;
-                return null;
+            if (com.android.window.flags.Flags.startHomeOnRoleChange()) {
+                // Trigger home launch after the home role changes.
+                scheduleStartHome("roleHomeChanged-u" + userId);
             }
         }
-        return mServicetracker;
     }
 
-    public void destroyServicetrackerInstance() {
-        mServicetracker = null;
-    }
-
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
     void onUserUnlocked(int userId) {
         // Only start persisting when the first user is unlocked. The method call is
         // idempotent so there is no side effect to call it again when the second user is
@@ -787,9 +722,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
                     | START_FLAG_NATIVE_DEBUGGING | START_FLAG_TRACK_ALLOCATION)) != 0;
             final boolean requestProfile = profilerInfo != null;
             if (requestDebug || requestProfile) {
-                final boolean debuggable = (Build.IS_DEBUGGABLE
-                        || (aInfo.applicationInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0)
-                        && !aInfo.processName.equals("system");
+                final boolean debuggable = isAppDebuggable(aInfo);
                 if ((requestDebug && !debuggable) || (requestProfile
                         && (!debuggable && !aInfo.applicationInfo.isProfileableByShell()))) {
                     Slog.w(TAG, "Ignore debugging for non-debuggable app: " + aInfo.packageName);
@@ -828,11 +761,37 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         return aInfo;
     }
 
-    ResolveInfo resolveIntent(Intent intent, String resolvedType, int userId, int flags,
+    /**
+     * Determines whether the given activity/process is debuggable.
+     *
+     * <p>If the device build is itself debuggable (e.g., userdebug or eng), this always returns
+     * {@code true} except for the system process. Otherwise, it checks if the application is
+     * configured as debuggable in its manifest.
+     *
+     * @param aInfo the ActivityInfo of the activity being started.
+     * @return {@code true} if the process/activity is allowed to be debugged, {@code false}
+     * otherwise.
+     */
+    private boolean isAppDebuggable(ActivityInfo aInfo) {
+        if (aInfo.processName.equals("system")) {
+            return false;
+        }
+        if (Build.IS_DEBUGGABLE) {
+            return true;
+        }
+        // For shared processes (e.g., sharedUserId cases where multiple packages run
+        // in the same custom process name), we fall back directly to the activity's own
+        // application debuggable status. Since the security/UID boundary is shared among
+        // these apps anyway, checking the launching app's own manifest flag is both
+        // simpler and more consistent than querying other packages by process name.
+        return (aInfo.applicationInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    }
+
+    ResolveInfo resolveIntent(Intent intent, String resolvedType, int userId, long flags,
             int filterCallingUid, int callingPid) {
         try {
             Trace.traceBegin(TRACE_TAG_WINDOW_MANAGER, "resolveIntent");
-            int modifiedFlags = flags
+            long modifiedFlags = flags
                     | PackageManager.MATCH_DEFAULT_ONLY | ActivityManagerService.STOCK_PM_FLAGS;
             if (intent.isWebIntent()
                         || (intent.getFlags() & Intent.FLAG_ACTIVITY_MATCH_EXTERNAL) != 0) {
@@ -865,9 +824,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         }
     }
 
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-    public ActivityInfo resolveActivity(Intent intent, String resolvedType, int startFlags,
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
+    ActivityInfo resolveActivity(Intent intent, String resolvedType, int startFlags,
             ProfilerInfo profilerInfo, int userId, int filterCallingUid, int callingPid) {
         final ResolveInfo rInfo = resolveIntent(intent, resolvedType, userId, 0,
                 filterCallingUid, callingPid);
@@ -967,29 +924,28 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
                             && lockTaskController.getLockTaskModeState()
                     == LOCK_TASK_MODE_LOCKED)) {
 
-                if (task.mTransitionController.isShellTransitionsEnabled()) {
-                    final Transition transition = new Transition(TRANSIT_START_LOCK_TASK_MODE,
-                            0 /* flags */,
-                            task.mTransitionController, mWindowManager.mSyncEngine);
-                    task.mTransitionController.startCollectOrQueue(transition,
-                            (deferred) -> {
-                                final ActionChain chain = mService.mChainTracker.start(
-                                        "realStartActivity",
-                                        transition);
-                                task.mTransitionController.requestStartTransition(transition, task,
-                                        null /* remoteTransition */, null /* displayChange */);
-                                chain.collect(task);
-                                // When starting lock task mode the root task must be in front and
-                                // focused
-                                lockTaskController.startLockTaskMode(task, false,
-                                        0 /* blank UID */);
-                                transition.setReady(task, true);
-                                mService.mChainTracker.end();
-                            });
-                } else {
-                    lockTaskController.startLockTaskMode(task, false,
-                            0 /* blank UID */);
-                }
+                final Transition transition = new Transition(TRANSIT_START_LOCK_TASK_MODE,
+                        0 /* flags */,
+                        task.mTransitionController, mWindowManager.mSyncEngine);
+                task.mTransitionController.startCollectOrQueue(transition,
+                        (deferred) -> {
+                            if (deferred && !task.isAttached()) {
+                                transition.abort();
+                                return;
+                            }
+                            final ActionChain chain = mService.mChainTracker.start(
+                                    "realStartActivity",
+                                    transition);
+                            task.mTransitionController.requestStartTransition(transition, task,
+                                    null /* remoteTransition */, null /* displayChange */);
+                            chain.collect(task);
+                            // When starting lock task mode the root task must be in front and
+                            // focused
+                            lockTaskController.startLockTaskMode(task, false,
+                                    0 /* blank UID */);
+                            transition.setReady(task, true);
+                            mService.mChainTracker.end();
+                        });
             }
 
             final RemoteException e = tryRealStartActivityInner(
@@ -999,7 +955,9 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
                     // This is the second time we failed -- finish activity and give up.
                     Slog.e(TAG, "Second failure launching "
                             + r.intent.getComponent().flattenToShortString() + ", giving up", e);
-                    proc.appDied("2nd-crash");
+                    proc.appDied("2nd-crash",
+                            ApplicationExitInfo.REASON_OTHER,
+                            ApplicationExitInfo.SUBREASON_ACTIVITY_LAUNCH_FAILURE);
                     r.finishIfPossible("2nd-crash", false /* oomAdj */);
                     return false;
                 }
@@ -1040,7 +998,10 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         }
         // Perform OOM scoring after the activity state is set, so the process can be updated with
         // the latest state.
-        proc.onStartActivity(mService.mTopProcessState, r.info);
+        final int procState = !r.mPrewarming
+                ? mService.mTopProcessState
+                : ActivityManager.PROCESS_STATE_IMPORTANT_BACKGROUND;
+        proc.onStartActivity(procState, r.info);
 
         // Launch the new version setup screen if needed.  We do this -after-
         // launching the initial activity (that is, home), so that it can have
@@ -1087,8 +1048,6 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         EventLogTags.writeWmRestartActivity(r.mUserId, System.identityHashCode(r),
                 task.mTaskId, r.shortComponentName);
         updateHomeProcessIfNeeded(r);
-        mService.getPackageManagerInternalLocked().notifyPackageUse(
-                r.intent.getComponent().getPackageName(), NOTIFY_PACKAGE_USE_ACTIVITY);
         mService.getAppWarningsLocked().onStartActivity(r);
 
         final Configuration procConfig = proc.prepareConfigurationForLaunchingActivity();
@@ -1111,10 +1070,10 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         // Create activity launch transaction.
         final boolean isTransitionForward = r.isTransitionForward();
         final IBinder fragmentToken = r.getTaskFragment().getFragmentToken();
-        final int deviceId = getDeviceIdForDisplayId(r.getDisplayId());
+        final int deviceId = getContextDeviceIdForDisplayId(r.getDisplayId());
         final PersistableBundle persistentState =
                 r.getPersistentSavedState() != null ? r.getPersistentSavedState()
-                        : mService.mPackageUpdateManager.getPersistentStateForTask(task);
+                        : mService.mPackageUpdateManager.getPersistentStateForTask(task, r);
         final LaunchActivityItem launchActivityItem = new LaunchActivityItem(r.token,
                 r.intent, System.identityHashCode(r), r.info,
                 procConfig, overrideConfig, deviceId,
@@ -1244,16 +1203,6 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         boolean knownToBeDead = false;
         if (wpc != null && wpc.hasThread()) {
             try {
-// QTI_BEGIN: 2019-08-16: Core: BoostFramework: Q Upgrade - Add Kill, Update Hints.
-                if (mPerfBoost != null) {
-                    Slog.i(TAG, "The Process " + r.processName + " Already Exists in BG. So sending its PID: " + wpc.getPid());
-// QTI_END: 2019-08-16: Core: BoostFramework: Q Upgrade - Add Kill, Update Hints.
-// QTI_BEGIN: 2019-10-17: Core: BoostFramework: New hintType for App Starting from BG.
-                    mPerfBoost.perfHint(BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST, r.processName, wpc.getPid(), BoostFramework.Launch.TYPE_START_APP_FROM_BG);
-// QTI_END: 2019-10-17: Core: BoostFramework: New hintType for App Starting from BG.
-// QTI_BEGIN: 2019-08-16: Core: BoostFramework: Q Upgrade - Add Kill, Update Hints.
-                }
-// QTI_END: 2019-08-16: Core: BoostFramework: Q Upgrade - Add Kill, Update Hints.
                 realStartActivityLocked(r, wpc, andResume, checkConfig);
                 return;
             } catch (RemoteException e) {
@@ -1279,9 +1228,23 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         r.notifyUnknownVisibilityLaunchedForKeyguardTransition();
 
         final boolean isTop = andResume && r.isTopRunningActivity();
-        if (isTop) {
-            QtiBackgroundManager.getInstance().freezeProcessLevel(
-                    r.processName, QtiBackgroundManager.COLD_LAUNCH_FREEZE);
+        // Focused app is updated when activity is resumed and that can happen after the
+        // transition finishes that moves the app to top. That causes focus and re-order
+        // desynchronization. Prematurely updating the focused app keeps the change in a single
+        // transition.
+        // Also do not pass focus on transient launch until the gesture is committed. The focus will
+        // transfer at the end of the transition or earlier if explicitly requested with
+        // ATMS.focusTopTask.
+        if (com.android.window.flags.Flags.fixFocusedAppDesync() && isTop
+                && !r.mTransitionController.isTransientCollect(r)) {
+            final boolean focusedAppChanged = r.mDisplayContent.setFocusedApp(r);
+            if (focusedAppChanged) {
+                ProtoLog.d(WM_DEBUG_FOCUS, "startSpecificActivity: focusedApp changed to %s. "
+                        + "Force focus update.", r);
+                mService.mWindowManager.updateFocusedWindowLocked(
+                        WindowManagerService.UPDATE_FOCUS_NORMAL,
+                        true /*updateInputWindows*/);
+            }
         }
         mService.startProcessAsync(r, knownToBeDead, isTop,
                 isTop ? HostingRecord.HOSTING_TYPE_TOP_ACTIVITY
@@ -1291,8 +1254,8 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
     boolean checkStartAnyActivityPermission(Intent intent, ActivityInfo aInfo, String resultWho,
             int requestCode, int callingPid, int callingUid, String callingPackage,
             @Nullable String callingFeatureId, boolean ignoreTargetSecurity,
-            boolean launchingInTask, WindowProcessController callerApp, ActivityRecord resultRecord,
-            Task resultRootTask) {
+            boolean launchingInTask, WindowProcessController callerApp,
+            ActivityRecord resultRecord) {
         final boolean isCallerRecents = mService.getRecentTasks() != null
                 && mService.getRecentTasks().isCallerRecents(callingUid);
         final int startAnyPerm = mService.checkPermission(START_ANY_ACTIVITY, callingPid,
@@ -1312,7 +1275,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
             if (resultRecord != null) {
                 resultRecord.sendResult(INVALID_UID, resultWho, requestCode,
                         Activity.RESULT_CANCELED, null /* data */, null /* callerToken */,
-                        null /* dataGrants */);
+                        null /* dataGrants */, null /* callerInfo */);
             }
             final String msg;
             if (actionRestriction == ACTIVITY_RESTRICTION_PERMISSION) {
@@ -1355,102 +1318,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         return true;
     }
 
-    /** Check if caller is allowed to launch activities on specified task display area. */
-    boolean isCallerAllowedToLaunchOnTaskDisplayArea(int callingPid, int callingUid,
-            TaskDisplayArea taskDisplayArea, ActivityInfo aInfo) {
-        return isCallerAllowedToLaunchOnDisplay(callingPid, callingUid,
-                taskDisplayArea != null ? taskDisplayArea.getDisplayId() : DEFAULT_DISPLAY, aInfo);
-    }
 
-    /** Check if caller is allowed to launch activities on specified display. */
-    boolean isCallerAllowedToLaunchOnDisplay(int callingPid, int callingUid, int launchDisplayId,
-            @Nullable ActivityInfo aInfo) {
-        ProtoLog.d(WM_DEBUG_TASKS, "Launch on display check: displayId=%d callingPid=%d "
-                + "callingUid=%d", launchDisplayId, callingPid, callingUid);
-
-        if (callingPid == -1 && callingUid == -1) {
-            ProtoLog.d(WM_DEBUG_TASKS, "Launch on display check: no caller info, skip check");
-            return true;
-        }
-
-        final DisplayContent displayContent =
-                mRootWindowContainer.getDisplayContentOrCreate(launchDisplayId);
-        if (displayContent == null || displayContent.isRemovedOrInvalid()) {
-            Slog.w(TAG, "Launch on display check: display not found");
-            return false;
-        }
-
-        if ((displayContent.mDisplay.getFlags() & Display.FLAG_REAR) != 0) {
-            Slog.w(TAG, "Launch on display check: activity launch is not allowed on rear display");
-            return false;
-        }
-
-        if (DesktopExperienceFlags.ENABLE_DISPLAY_CONTENT_MODE_MANAGEMENT.isTrue()) {
-            if (!displayContent.mDisplay.canHostTasks()) {
-                Slog.w(TAG, "Launch on display check: activity launch is not allowed on a "
-                        + "display that cannot host tasks");
-                return false;
-            }
-        }
-
-        // Check if the caller has enough privileges to embed activities and launch to private
-        // displays.
-        final int startAnyPerm = mService.checkPermission(INTERNAL_SYSTEM_WINDOW, callingPid,
-                callingUid);
-        if (startAnyPerm == PERMISSION_GRANTED) {
-            ProtoLog.d(WM_DEBUG_TASKS, "Launch on display check: allow launch any on display");
-            return true;
-        }
-
-        // Check if caller is already present on display
-        final boolean uidPresentOnDisplay = displayContent.isUidPresent(callingUid);
-
-        final Display display = displayContent.mDisplay;
-        if (!display.isTrusted()) {
-            // Limit launching on untrusted displays because their contents can be read from Surface
-            // by apps that created them.
-            if (aInfo == null || (aInfo.flags & ActivityInfo.FLAG_ALLOW_EMBEDDED) == 0) {
-                ProtoLog.d(WM_DEBUG_TASKS, "Launch on display check: disallow launch on "
-                        + "virtual display for not-embedded activity.");
-                return false;
-            }
-            // Check if the caller is allowed to embed activities from other apps.
-            if (mService.checkPermission(ACTIVITY_EMBEDDING, callingPid, callingUid)
-                    == PERMISSION_DENIED && !uidPresentOnDisplay) {
-                ProtoLog.d(WM_DEBUG_TASKS, "Launch on display check: disallow activity "
-                        + "embedding without permission.");
-                return false;
-            }
-        }
-
-        if (!displayContent.isPrivate()) {
-            // Checks if the caller can be shown in the given public display.
-            int userId = UserHandle.getUserId(callingUid);
-            int displayId = display.getDisplayId();
-            boolean allowed = userId == UserHandle.USER_SYSTEM
-                    || mWindowManager.mUmInternal.isUserVisible(userId, displayId);
-            ProtoLog.d(WM_DEBUG_TASKS,
-                    "Launch on display check: %s launch for userId=%d on displayId=%d",
-                    (allowed ? "allow" : "disallow"), userId, displayId);
-            return allowed;
-        }
-
-        // Check if the caller is the owner of the display.
-        if (display.getOwnerUid() == callingUid) {
-            ProtoLog.d(WM_DEBUG_TASKS, "Launch on display check: allow launch for owner of the"
-                    + " display");
-            return true;
-        }
-
-        if (uidPresentOnDisplay) {
-            ProtoLog.d(WM_DEBUG_TASKS, "Launch on display check: allow launch for caller "
-                    + "present on the display");
-            return true;
-        }
-
-        Slog.w(TAG, "Launch on display check: denied");
-        return false;
-    }
 
     UserInfo getUserInfo(int userId) {
         final long identity = Binder.clearCallingIdentity();
@@ -1470,6 +1338,17 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
             return Context.DEVICE_ID_DEFAULT;
         }
         return virtualDeviceManagerInternal.getDeviceIdForDisplayId(displayId);
+    }
+
+    int getContextDeviceIdForDisplayId(int displayId) {
+        if (displayId == DEFAULT_DISPLAY || displayId == INVALID_DISPLAY) {
+            return Context.DEVICE_ID_DEFAULT;
+        }
+        var virtualDeviceManagerInternal = getVirtualDeviceManagerInternal();
+        if (virtualDeviceManagerInternal == null) {
+            return Context.DEVICE_ID_DEFAULT;
+        }
+        return virtualDeviceManagerInternal.getContextDeviceIdForDisplayId(displayId);
     }
 
     boolean isDeviceOwnerUid(int displayId, int callingUid) {
@@ -1517,6 +1396,10 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         return mBalController;
     }
 
+    ActivityLaunchStrictModeController getActivityLaunchStrictModeController() {
+        return mActivityLaunchStrictModeController;
+    }
+
     private int getComponentRestrictionForCallingPackage(ActivityInfo activityInfo,
             String callingPackage, @Nullable String callingFeatureId, int callingPid,
             int callingUid, boolean ignoreTargetSecurity) {
@@ -1531,13 +1414,11 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         }
 
         // TODO(b/419317335): Fully migrate to PermissionManager behind additional flags
-        if (com.android.media.projection.flags.Flags.recordingOverlay()) {
-            if (ignoreTargetSecurity || getPermissionManager().checkPermissionForDataDelivery(
-                    activityInfo.permission,
-                    new AttributionSource(callingUid, callingPackage, callingFeatureId), "")
-                    == PermissionManager.PERMISSION_GRANTED) {
-                return ACTIVITY_RESTRICTION_NONE;
-            }
+        if (ignoreTargetSecurity || getPermissionManager().checkPermissionForDataDelivery(
+                activityInfo.permission,
+                new AttributionSource(callingUid, callingPackage, callingFeatureId), "")
+                == PermissionManager.PERMISSION_GRANTED) {
+            return ACTIVITY_RESTRICTION_NONE;
         }
 
         final int opCode = AppOpsManager.permissionToOpCode(activityInfo.permission);
@@ -1706,36 +1587,73 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
             Slogf.i(TAG, "activityIdleInternal(): r=%s, mStartingUsers=%s", r, mStartingUsers);
         }
 
-        if (!mStartingUsers.isEmpty()) {
-            final ArrayList<UserState> startingUsers = new ArrayList<>(mStartingUsers);
-            mStartingUsers.clear();
-            // Complete user switch.
-            for (int i = 0; i < startingUsers.size(); i++) {
-                UserState userState = startingUsers.get(i);
-                Slogf.i(TAG, "finishing switch of user %d", userState.mHandle.getIdentifier());
-                mService.mAmInternal.finishUserSwitch(userState);
+        finishPendingUserSwitches();
+
+        mService.mH.post(() -> mService.mAmInternal.trimApplications());
+    }
+
+    void markUserSwitchToFinishWhenActivityIdle(UserState uss) {
+        if (!mStartingUsers.contains(uss)) {
+            mStartingUsers.add(uss);
+        }
+    }
+
+    private boolean isStartingUser(int userId) {
+        for (UserState uss : mStartingUsers) {
+            if (uss.mHandle.getIdentifier() == userId) {
+                return true;
             }
         }
 
-        mService.mH.post(() -> mService.mAmInternal.trimApplications());
+        return false;
+    }
+
+    /** If the device is still booting and a HOME activity is already idle, finish user switches. */
+    void finishUserSwitchIfActivityIdleDuringBoot() {
+        // It is currently only expected to need this during boot where
+        // ActivityManagerService.systemReady can already launch the HOME intent.
+        final SystemServiceManager ssm = LocalServices.getService(SystemServiceManager.class);
+        if (ssm != null && ssm.isBootCompleted()) {
+            return;
+        }
+
+        final Task topUserTask =
+                mRootWindowContainer.getTask(
+                        t ->
+                                t.isLeafTask()
+                                        && isStartingUser(t.mUserId)
+                                        && t.topRunningActivity() != null,
+                        true /* traverseTopToBottom */);
+        final ActivityRecord top = topUserTask != null ? topUserTask.topRunningActivity() : null;
+        if (top != null && top.isState(STARTED, RESUMED) && top.idle) {
+            int userId = topUserTask.mUserId;
+            Slogf.i(TAG, "top activity for user %d is already idle", userId);
+            if (DEBUG_IDLE) {
+                Slogf.i(TAG, "user %d top activity: %s (state=%s)", userId, top, top.getState());
+            }
+            finishPendingUserSwitches();
+        }
+    }
+
+    private void finishPendingUserSwitches() {
+        if (mStartingUsers.isEmpty()) {
+            return;
+        }
+
+        final ArrayList<UserState> startingUsers = new ArrayList<>(mStartingUsers);
+        mStartingUsers.clear();
+        // Complete user switch.
+        for (int i = 0; i < startingUsers.size(); i++) {
+            UserState userState = startingUsers.get(i);
+            Slogf.i(TAG, "finishing switch of user %d", userState.mHandle.getIdentifier());
+            mService.mAmInternal.finishUserSwitch(userState);
+        }
     }
 
     /** This doesn't just find a task, it also moves the task to front. */
     void findTaskToMoveToFront(Task task, int flags, ActivityOptions options, String reason,
             boolean forceNonResizeable) {
         Task currentRootTask = task.getRootTask();
-
-        Task focusedStack = mRootWindowContainer.getTopDisplayFocusedRootTask();
-        ActivityRecord top_activity = focusedStack != null ? focusedStack.getTopNonFinishingActivity() : null;
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-
-        //top_activity = task.stack.topRunningActivityLocked();
-        /* App is launching from recent apps and it's a new process */
-        if((top_activity != null) && (top_activity.getState() == DESTROYED)) {
-            acquireAppLaunchPerfLock(top_activity);
-        }
-
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
         if (currentRootTask == null) {
             Slog.e(TAG, "findTaskToMoveToFront: can't move task="
                     + task + " to front. Root task is null");
@@ -1753,7 +1671,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
 
             mService.deferWindowLayout();
             boolean newTransition = false;
-            if (!chain.isCollecting() && task.mTransitionController.isShellTransitionsEnabled()) {
+            if (!chain.isCollecting()) {
                 chain.attachTransition(
                         task.mTransitionController.createTransition(TRANSIT_TO_FRONT));
                 newTransition = true;
@@ -1792,8 +1710,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
             if (DEBUG_ROOT_TASK) Slog.d(TAG_ROOT_TASK,
                     "findTaskToMoveToFront: moved to front of root task=" + currentRootTask);
 
-            handleNonResizableTaskIfNeeded(task, WINDOWING_MODE_UNDEFINED,
-                    mRootWindowContainer.getDefaultTaskDisplayArea(), currentRootTask,
+            handleNonResizableTaskIfNeeded(task, mRootWindowContainer.getDefaultTaskDisplayArea(),
                     forceNonResizeable);
             if (r != null && (options == null || !options.getDisableStartingWindow())) {
                 // Use a starting window to reduce the transition latency for reshowing the task.
@@ -1906,11 +1823,16 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
      * destroyed, but instead moved back onto the TaskDisplayArea.
      */
     void removeRootTask(Task rootTask) {
+        removeRootTask(rootTask, SYSTEM_UID, INVALID_PID);
+    }
+
+    void removeRootTask(Task rootTask, int callingUid, int callingPid) {
         if (rootTask.getWindowingMode() == WINDOWING_MODE_PINNED) {
             removePinnedRootTaskInSurfaceTransaction(rootTask);
         } else {
             rootTask.forAllLeafTasks(task -> {
-                removeTask(task, true /* killProcess */, REMOVE_FROM_RECENTS, "remove-root-task");
+                removeTask(task, true /* killProcess */, REMOVE_FROM_RECENTS, "remove-root-task",
+                        callingUid, callingPid, null);
             }, true /* traverseTopToBottom */);
         }
     }
@@ -1945,6 +1867,15 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
             // Prevent recursion.
             return;
         }
+        int reasonCode = ApplicationExitInfo.REASON_USER_REQUESTED;
+        int subReason = ApplicationExitInfo.SUBREASON_REMOVE_TASK;
+        if (UserHandle.isSameApp(callingUid, SYSTEM_UID)
+                || REMOVE_REASON_RECENT_TASK_TRIMMED.equals(reason)) {
+            reasonCode = ApplicationExitInfo.REASON_OTHER;
+        }
+        task.mRemovingReasonCode = reasonCode;
+        task.mRemovingSubReasonCode = subReason;
+        task.mRemovingDescription = reason;
         final ActionChain chain = mService.mChainTracker.startTransit("removeTask");
         final boolean wasCollecting = chain.isCollecting();
         if (!wasCollecting) {
@@ -1995,8 +1926,8 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
             if (task.isPersistable) {
                 mService.notifyTaskPersisterLocked(null, true);
             }
-            mBalController
-                .checkActivityAllowedToClearTask(task, callingUid, callingPid, callerActivityClassName);
+            mBalController.checkActivityAllowedToClearTask(
+                            task, callingUid, callingPid, callerActivityClassName);
         } finally {
             task.mInRemoveTask = false;
             mService.mChainTracker.endPartial();
@@ -2120,21 +2051,9 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         // while calling into AM.
         final Message m = PooledLambda.obtainMessage(
                 ActivityManagerInternal::killProcessesForRemovedTask, mService.mAmInternal,
-                procsToKill);
+                procsToKill, task.mRemovingReasonCode, task.mRemovingSubReasonCode,
+                task.mRemovingDescription);
         mService.mH.sendMessage(m);
-
-// QTI_BEGIN: 2020-04-14: Core: IOP Preferred App Fix
-    }
-// QTI_END: 2020-04-14: Core: IOP Preferred App Fix
-
-// QTI_BEGIN: 2020-04-14: Core: IOP Preferred App Fix
-    public void startPreferredApps() {
-        try {
-            new PreferredAppsTask().execute();
-        } catch (Exception e) {
-            Slog.v (TAG, "Exception while calling PreferredAppsTask: " + e);
-        }
-// QTI_END: 2020-04-14: Core: IOP Preferred App Fix
     }
 
     /**
@@ -2149,6 +2068,11 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         final Task rootTask =
                 mRootWindowContainer.getOrCreateRootTask(null, aOptions, task, onTop);
         final WindowContainer parent = task.getParent();
+
+        if (com.android.window.flags.Flags.transitInvisibleExistenceChangeV2()) {
+            // ensure restored task is no longer slated for removal
+            task.setRemovalRequested(false);
+        }
 
         if (parent == rootTask || task == rootTask) {
             // Nothing else to do since it is already restored in the right root task.
@@ -2181,7 +2105,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
             // Task was trimmed from the recent tasks list -- remove the active task record as well
             // since the user won't really be able to go back to it
             removeTaskById(task.mTaskId, killProcess, false /* removeFromRecents */,
-                    "recent-task-trimmed", SYSTEM_UID, INVALID_PID);
+                    REMOVE_REASON_RECENT_TASK_TRIMMED, SYSTEM_UID, INVALID_PID);
         }
         task.removedFromRecents();
     }
@@ -2294,98 +2218,6 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         finishEnteringSleep();
 
         return timedout;
-    }
-
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-    void acquireAppLaunchPerfLock(ActivityRecord r) {
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-        /* Acquire perf lock during new app launch */
-        if (mPerfBoost != null) {
-// QTI_BEGIN: 2022-01-18: Core: Perf: Added support for app type in launch hint
-
-            int pkgType = mPerfBoost.perfGetFeedback(BoostFramework.VENDOR_FEEDBACK_WORKLOAD_TYPE,
-                                                     r.packageName);
-            int wpcPid = -1;
-// QTI_END: 2022-01-18: Core: Perf: Added support for app type in launch hint
-            if (mService != null && r != null && r.info != null && r.info.applicationInfo !=null) {
-                final WindowProcessController wpc =
-                        mService.getProcessController(r.processName, r.info.applicationInfo.uid);
-                if (wpc != null && wpc.hasThread()) {
-                   //If target process didn't start yet, this operation will be done when app call attach
-// QTI_BEGIN: 2022-01-18: Core: Perf: Added support for app type in launch hint
-                   wpcPid = wpc.getPid();
-// QTI_END: 2022-01-18: Core: Perf: Added support for app type in launch hint
-                }
-            }
-            if (mPerfBoost.board_first_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL &&
-                             mPerfBoost.board_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL) {
-               if (mPerfBoost.getPerfHalVersion() >= BoostFramework.PERF_HAL_V23) {
-// QTI_BEGIN: 2022-01-18: Core: Perf: Added support for app type in launch hint
-                   mPerfBoost.perfHintAcqRel(-1, BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST,
-// QTI_END: 2022-01-18: Core: Perf: Added support for app type in launch hint
-                           r.packageName, -1, BoostFramework.Launch.BOOST_V1, 2, pkgType, wpcPid);
-                   mPerfBoost.perfHintAcqRel(-1, BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST,
-                           r.packageName, -1, BoostFramework.Launch.BOOST_V2, 2, pkgType, wpcPid);
-                   if (wpcPid != -1) {
-                      mPerfBoost.perfHintAcqRel(-1, BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST,
-                           r.packageName, wpcPid, BoostFramework.Launch.TYPE_ATTACH_APPLICATION,
-                           2, pkgType, wpcPid);
-                   }
-                   if (pkgType == BoostFramework.WorkloadType.GAME)
-                   {
-                       mPerfHandle =
-                           mPerfBoost.perfHintAcqRel(-1, BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST,
-                              r.packageName, -1, BoostFramework.Launch.BOOST_GAME, 2, pkgType, wpcPid);
-                   } else {
-                       mPerfHandle =
-                           mPerfBoost.perfHintAcqRel(-1, BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST,
-                               r.packageName, -1, BoostFramework.Launch.BOOST_V3, 2, pkgType, wpcPid);
-                   }
-
-               } else {
-                   mPerfBoost.perfHint(BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST, r.packageName,
-                                       -1, BoostFramework.Launch.BOOST_V1);
-                   mPerfBoost.perfHint(BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST, r.packageName,
-                       -1, BoostFramework.Launch.BOOST_V2);
-                   if (wpcPid != -1) {
-                       mPerfBoost.perfHint(BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST,
-                           r.packageName, wpcPid, BoostFramework.Launch.TYPE_ATTACH_APPLICATION);
-                   }
-
-                   if (pkgType == BoostFramework.WorkloadType.GAME)
-                   {
-                       mPerfHandle = mPerfBoost.perfHint(BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST,
-                                       r.packageName, -1, BoostFramework.Launch.BOOST_GAME);
-                   } else {
-                       mPerfHandle = mPerfBoost.perfHint(BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST,
-                           r.packageName, -1, BoostFramework.Launch.BOOST_V3);
-                   }
-               }
-       }
-       else{
-            if (mPerfBoost.getPerfHalVersion() >= BoostFramework.PERF_HAL_V23) {
-                mPerfBoost.perfHintAcqRel(-1, BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST,
-                  r.packageName, wpcPid, BoostFramework.Launch.BOOST_V1, 2, pkgType, wpcPid);
-            }else {
-                mPerfBoost.perfHint(BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST, r.packageName,
-                  wpcPid, BoostFramework.Launch.BOOST_V1);
-           }
-       }
-            if (mPerfHandle > 0)
-                mIsPerfBoostAcquired = true;
-            // Start IOP
-            if (r.info.applicationInfo != null && r.info.applicationInfo.sourceDir != null) {
-                if (mPerfBoost.board_first_api_lvl < BoostFramework.VENDOR_T_API_LEVEL &&
-                    mPerfBoost.board_api_lvl < BoostFramework.VENDOR_T_API_LEVEL) {
-                        mPerfBoost.perfIOPrefetchStart(-1,r.packageName,
-                           r.info.applicationInfo.sourceDir.substring(0, r.info.applicationInfo.sourceDir.lastIndexOf('/')));
-                }
-            }
-        }
-    }
-
-    public ActivityRecord getTopResumedActivity() {
-        return mTopResumedActivity;
     }
 
     void comeOutOfSleepIfNeededLocked() {
@@ -2631,9 +2463,13 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
      */
     ActivityRecord updateTopResumedActivityIfNeeded(String reason) {
         final ActivityRecord prevTopActivity = mTopResumedActivity;
-        final Task topRootTask = mRootWindowContainer.getTopDisplayFocusedRootTask();
-        if (topRootTask == null || topRootTask.getTopResumedActivity() == prevTopActivity) {
-            if (topRootTask == null) {
+        final boolean useLeafTask =
+                com.android.window.flags.Flags.resolveResumedActivityFromLeafTask();
+        final Task topTask = useLeafTask
+                ? mRootWindowContainer.getTopDisplayFocusedLeafTask()
+                : mRootWindowContainer.getTopDisplayFocusedRootTask();
+        if (topTask == null || topTask.getTopResumedActivity() == prevTopActivity) {
+            if (topTask == null) {
                 // There's no focused task and there won't have any resumed activity either.
                 scheduleTopResumedStateLossIfNeeded();
                 mTopResumedActivity = null;
@@ -2650,7 +2486,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
         scheduleTopResumedStateLossIfNeeded();
 
         // Update the current top activity.
-        mTopResumedActivity = topRootTask.getTopResumedActivity();
+        mTopResumedActivity = topTask.getTopResumedActivity();
         // Update process state if there is no activity state change (e.g. focus change between
         // multi-window mode activities) to make sure that the current top has top oom-adj.
         // If the previous top is null, there should be activity state change from it, Then the
@@ -2811,14 +2647,12 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
                 WindowManagerService.WINDOW_FREEZE_TIMEOUT_DURATION);
     }
 
-    void handleNonResizableTaskIfNeeded(Task task, int preferredWindowingMode,
-            TaskDisplayArea preferredTaskDisplayArea, Task actualRootTask) {
-        handleNonResizableTaskIfNeeded(task, preferredWindowingMode, preferredTaskDisplayArea,
-                actualRootTask, false /* forceNonResizable */);
+    void handleNonResizableTaskIfNeeded(Task task, TaskDisplayArea preferredTaskDisplayArea) {
+        handleNonResizableTaskIfNeeded(task, preferredTaskDisplayArea,
+                false /* forceNonResizable */);
     }
 
-    void handleNonResizableTaskIfNeeded(Task task, int preferredWindowingMode,
-            TaskDisplayArea preferredTaskDisplayArea, Task actualRootTask,
+    void handleNonResizableTaskIfNeeded(Task task, TaskDisplayArea preferredTaskDisplayArea,
             boolean forceNonResizable) {
         final boolean isSecondaryDisplayPreferred = preferredTaskDisplayArea != null
                 && preferredTaskDisplayArea.getDisplayId() != DEFAULT_DISPLAY;
@@ -2916,7 +2750,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
     /** Ends a batch of visibility updates. */
     void endActivityVisibilityUpdate() {
         mVisibilityTransactionDepth--;
-        if (mVisibilityTransactionDepth == 0) {
+        if (mVisibilityTransactionDepth == 0 && !mActivityStateChangedProcs.isEmpty()) {
             // Multiple OomAdjuster affecting state changes can occur, wrap those state changes in
             // a BatchSession.
             try (var unused = mService.mActivityStateUpdater.startBatchSession()) {
@@ -3036,7 +2870,8 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
                     }
                     if (processName != null) {
                         mService.mAmInternal.killProcess(processName, uid,
-                                "restartActivityProcessTimeout");
+                                "restartActivityProcessTimeout",
+                                ApplicationExitInfo.SUBREASON_RESTART_ACTIVITY_PROCESS_TIMEOUT);
                     }
                 } break;
             }
@@ -3116,14 +2951,9 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
                 } break;
                 case START_HOME_MSG: {
                     mHandler.removeMessages(START_HOME_MSG);
-                    if (com.android.window.flags.Flags.homeActivityAlwaysPresent()) {
-                        // Start home activities on displays with no home or a different home
-                        // package.
-                        mRootWindowContainer.startHomeOnDisplaysIfNeeded((String) msg.obj);
-                    } else {
-                        // Start home activities on displays with no activities.
-                        mRootWindowContainer.startHomeOnEmptyDisplays((String) msg.obj);
-                    }
+                    // Start home activities on displays with no home or a different home
+                    // package.
+                    mRootWindowContainer.startHomeOnDisplaysIfNeeded((String) msg.obj);
                 } break;
                 case TOP_RESUMED_STATE_LOSS_TIMEOUT_MSG: {
                     final ActivityRecord r = (ActivityRecord) msg.obj;
@@ -3190,6 +3020,34 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
                             attachedTask.getTaskInfo(),
                             attachedTask.mCallingPackage,
                             activityOptions);
+
+            if (Flags.activityStartFromRecentsInterceptorSpeedbumps()
+                    && !shouldIntercept
+                    && attachedTask != null) {
+                final String packageName = attachedTask.realActivity != null
+                        ? attachedTask.realActivity.getPackageName()
+                        : attachedTask.getBasePackageName();
+                if (ActivityStartInterceptor.checkSpeedbumpRestrictions(
+                        mService, packageName, attachedTask.mUserId, callingUid)) {
+                    shouldIntercept = true;
+                }
+            }
+
+            // Starting a PiP Task from Recents/Overview, make sure it's collected.
+            final boolean isStartingPipTaskFromRecents = enablePipOnAnyAppSwitch()
+                    && attachedTask != null
+                    && attachedTask.getWindowingMode() == WINDOWING_MODE_PINNED;
+            ActionChain chain = null;
+            boolean newTransition = false;
+            if (isStartingPipTaskFromRecents) {
+                chain = mService.mChainTracker.startTransit("startPipTaskFromRecents");
+                if (!chain.isCollecting()) {
+                    chain.attachTransition(
+                            attachedTask.mTransitionController.createTransition(TRANSIT_TO_FRONT));
+                    newTransition = true;
+                }
+                chain.collect(attachedTask);
+            }
             mService.deferWindowLayout();
             try {
                 if (shouldIntercept) {
@@ -3205,7 +3063,14 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
                     throw new IllegalArgumentException(
                             "startActivityFromRecents: Task " + taskId + " not found.");
                 }
-
+                if (newTransition) {
+                    final ActivityOptions originalOpts = options == null
+                            ? null : options.getOriginalOptions();
+                    task.mTransitionController.requestStartTransition(chain.getTransition(),
+                            task,
+                            originalOpts != null ? originalOpts.getRemoteTransition() : null,
+                            null /* displayChange */);
+                }
 
                 if (task.getRootTask() != null
                         && task.getRootTask().getWindowingMode() == WINDOWING_MODE_MULTI_WINDOW) {
@@ -3250,7 +3115,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
                         }
                         targetActivity.applyOptionsAnimation();
                         if (activityOptions != null && activityOptions.getLaunchCookie() != null) {
-                            targetActivity.mLaunchCookie = activityOptions.getLaunchCookie();
+                            targetActivity.mLaunchCookie = activityOptions.getLaunchCookie().binder;
                             ProtoLog.v(WM_DEBUG_WINDOW_TRANSITIONS,
                                     "Updating launch cookie=%s for start from recents act=%s(%d)",
                                     targetActivity.mLaunchCookie, targetActivity.packageName,
@@ -3340,17 +3205,40 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
             info.capturedLinkTimestamp = 0;
             mInfo = info;
             mCreatedByOrganizer = task.mCreatedByOrganizer;
-            task.forAllActivities(this);
+            if (Flags.enablePerContainerVisibilityBarrier()) {
+                traverseActivitiesWithBarrierTracking(task,
+                        false /* hasSiblingVisibilityBarrier */);
+            } else {
+                task.forAllActivities(this);
+            }
             final ActivityRecord top = mTopRunning;
             mTopRunning = null;
             mInfo = null;
             return top;
         }
 
+        private void traverseActivitiesWithBarrierTracking(WindowContainer<?> parent,
+                boolean hasSiblingVisibilityBarrier) {
+            for (int i = parent.getChildCount() - 1; i >= 0; --i) {
+                final WindowContainer<?> child = parent.getChildAt(i);
+                if (child.asTask() != null && child.asTask().isVisibilityBarrier()) {
+                    hasSiblingVisibilityBarrier = true;
+                    continue;
+                } else if (child.asActivityRecord() != null) {
+                    accept(child.asActivityRecord(), hasSiblingVisibilityBarrier);
+                    continue;
+                }
+                traverseActivitiesWithBarrierTracking(child, hasSiblingVisibilityBarrier);
+            }
+        }
+
         @Override
         public void accept(ActivityRecord r) {
-            if (r.mLaunchCookie != null && (!com.android.window.flags.Flags.enableBubbleRootTask()
-                    || !mCreatedByOrganizer)) {
+            accept(r, false /* hasSiblingVisibilityBarrier */);
+        }
+
+        private void accept(ActivityRecord r, boolean hasSiblingVisibilityBarrier) {
+            if (r.mLaunchCookie != null && !mCreatedByOrganizer) {
                 mInfo.addLaunchCookie(r.mLaunchCookie);
             }
             if (r.finishing) {
@@ -3361,7 +3249,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
             }
             mInfo.numActivities++;
             mInfo.baseActivity = r.mActivityComponent;
-            if (mTopRunning == null) {
+            if (!hasSiblingVisibilityBarrier && mTopRunning == null) {
                 mTopRunning = r;
             }
         }
@@ -3409,50 +3297,4 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
             mResult.dump(pw, prefix + "    ");
         }
     }
-// QTI_BEGIN: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-
-    class PreferredAppsTask extends AsyncTask<Void, Void, Void> {
-        @Override
-        protected Void doInBackground(Void... params) {
-            String res = null;
-            final Intent intent = new Intent(Intent.ACTION_MAIN);
-// QTI_END: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-// QTI_BEGIN: 2019-06-26: Core: Fix PreferredApps CTS issue.
-            int trimLevel = 0;
-            try {
-                trimLevel = ActivityManager.getService().getMemoryTrimLevel();
-            } catch (RemoteException e) {
-                return null;
-            }
-            if (mUxPerf != null
-                   && trimLevel < ProcessStats.ADJ_MEM_FACTOR_CRITICAL) {
-// QTI_END: 2019-06-26: Core: Fix PreferredApps CTS issue.
-                if (mUxPerf.board_first_api_lvl < BoostFramework.VENDOR_T_API_LEVEL &&
-                    mUxPerf.board_api_lvl < BoostFramework.VENDOR_T_API_LEVEL) {
-                    res = mUxPerf.perfUXEngine_trigger(BoostFramework.UXE_TRIGGER);
-                } else {
-                    res = mUxPerf.perfSyncRequest(BoostFramework.VENDOR_FEEDBACK_PA_FW);
-                }
-// QTI_BEGIN: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-                if (res == null)
-                    return null;
-// QTI_END: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-                String[] p_apps = res.trim().split("/");
-// QTI_BEGIN: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
-                if (p_apps.length != 0) {
-                    ArrayList<String> apps_l = new ArrayList(Arrays.asList(p_apps));
-                    Bundle bParams = new Bundle();
-                    if (bParams == null)
-                        return null;
-                    bParams.putStringArrayList("start_empty_apps", apps_l);
-                    final Message msg = PooledLambda.obtainMessage(
-                                            ActivityManagerInternal::startActivityAsUserEmpty, mService.mAmInternal, bParams);
-                    mService.mH.sendMessage(msg);
-                }
-            }
-            return null;
-        }
-    }
-
-// QTI_END: 2019-05-01: Core: IOP: Fix and rebase PreferredApps.
 }

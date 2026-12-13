@@ -20,11 +20,11 @@ import static android.security.Flags.secureLockDevice;
 import static com.android.systemui.DejankUtils.whitelistIpcs;
 
 import android.content.res.Resources;
+import android.security.Flags;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 
 import com.android.internal.widget.LockPatternUtils;
-import com.android.systemui.keyguard.KeyguardViewMediator;
 import com.android.systemui.dagger.SysUISingleton;
 import com.android.systemui.dagger.qualifiers.Main;
 import com.android.systemui.securelockdevice.domain.interactor.SecureLockDeviceInteractor;
@@ -100,7 +100,7 @@ public class KeyguardSecurityModel {
     }
 
     public SecurityMode getSecurityMode(int userId) {
-        if (secureLockDevice()
+        if (secureLockDevice() && !Flags.secureLockDeviceFlexiglass()
                 && (mRequiresBiometricForSecureLockDevice || mAuthenticatedInSecureLockDevice)) {
             return SecurityMode.SecureLockDeviceBiometricAuth;
         }
@@ -111,7 +111,7 @@ public class KeyguardSecurityModel {
             return SecurityMode.SimPuk;
         }
 
-        int nextSubIdInPinRequiredState = mKeyguardUpdateMonitor.getUnlockedSubIdForState(
+        int nextSubIdInPinRequiredState = mKeyguardUpdateMonitor.getNextSubIdForState(
                 TelephonyManager.SIM_STATE_PIN_REQUIRED);
         // Return the {@code SimPin} security mode if the SIM in the "pin required" state and
         // the PIN is not managed by the platform. If it's managed by the platform, there SIM

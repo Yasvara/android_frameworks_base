@@ -47,9 +47,11 @@ import java.io.FileNotFoundException;
 import java.io.FileReader;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.stream.Stream;
 
 /**
  * <p>WiredAccessoryManager monitors for a wired headset on the main board or dock using
@@ -58,7 +60,7 @@ import java.util.Locale;
  */
 final class WiredAccessoryManager implements WiredAccessoryCallbacks {
     private static final String TAG = WiredAccessoryManager.class.getSimpleName();
-    private static final boolean LOG = true;
+    private static final boolean LOG = false;
 
     private static final int BIT_HEADSET = (1 << 0);
     private static final int BIT_HEADSET_NO_MIC = (1 << 1);
@@ -93,19 +95,6 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
     private final InputManagerService mInputManager;
 
     private final boolean mUseDevInputEventForAudioJack;
-
-    private static final int MAX_DP_COUNT = 2;
-    private static final String INTF_DP = "DP";
-    private static final String INTF_HDMI = "HDMI";
-    private int mDpCount;
-    private String mDetectedIntf = INTF_DP;
-    private static final String NAME_DP_AUDIO = "soc:qcom,msm-ext-disp";
-    private static final String[] DP_AUDIO_CONNS = {
-                                                     NAME_DP_AUDIO + "/3/0",
-                                                     NAME_DP_AUDIO + "/2/0",
-                                                     NAME_DP_AUDIO + "/1/0",
-                                                     NAME_DP_AUDIO + "/0/0"
-                                                   };
 
     public WiredAccessoryManager(Context context, InputManagerService inputManager) {
         PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
@@ -227,7 +216,7 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
             // Extracting the logic for unit test
             int newHeadsetState = calculateHeadsetState(mHeadsetState, switchValues, switchMask);
 
-            updateLocked(NAME_H2W, "", newHeadsetState, isSynchronous);
+            updateLocked(NAME_H2W, newHeadsetState, isSynchronous);
         }
 
     }
@@ -248,35 +237,26 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
      * results in support for the last one plugged in. Similarly, unplugging either is seen as
      * unplugging all.
      *
-     * For Display port allow upto two connections.
-     * Block display port request if HDMI already connected and vice versa.
-     *
      * @param newName  One of the NAME_xxx variables defined above.
      * @param newState 0 or one of the BIT_xxx variables defined above.
      * @param isSynchronous boolean to determine whether should happen sync or async
      */
-    private void updateLocked(String newName, String address, int newState, boolean isSynchronous) {
+    private void updateLocked(String newName, int newState, boolean isSynchronous) {
         // Retain only relevant bits
         int headsetState = newState & SUPPORTED_HEADSETS;
-        int newDpState = newState & BIT_HDMI_AUDIO;
         int usb_headset_anlg = headsetState & BIT_USB_HEADSET_ANLG;
         int usb_headset_dgtl = headsetState & BIT_USB_HEADSET_DGTL;
         int h2w_headset = headsetState & (BIT_HEADSET | BIT_HEADSET_NO_MIC | BIT_LINEOUT);
         boolean h2wStateChange = true;
         boolean usbStateChange = true;
-        boolean dpBitState = (mHeadsetState & BIT_HDMI_AUDIO) > 0 ? true: false;
-        boolean dpCountState = (mDpCount == 0) ? false: true;
-
         if (LOG) {
             Slog.v(TAG, "newName=" + newName
                     + " newState=" + newState
-                    + " address=" + address
                     + " headsetState=" + headsetState
-                    + " prev headsetState=" + mHeadsetState
-                    + " num of active dp conns= " + mDpCount);
+                    + " prev headsetState=" + mHeadsetState);
         }
 
-        if (mHeadsetState == headsetState && !newName.startsWith(NAME_DP_AUDIO)) {
+        if (mHeadsetState == headsetState) {
             Log.e(TAG, "No state change.");
             return;
         }
@@ -299,49 +279,14 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
             return;
         }
 
-        if (newName.startsWith(NAME_DP_AUDIO)) {
-            if ((newDpState > 0) && (mDpCount < DP_AUDIO_CONNS.length)
-                        && (dpBitState == dpCountState)) {
-                // Allow DP0 if no HDMI previously connected.
-                // Allow second request only if DP connected previously.
-                mDpCount++;
-            } else if ((newDpState == 0) && (mDpCount > 0)){
-                mDpCount--;
-            } else {
-                Log.e(TAG, "No state change for DP.");
-                return;
-            }
-        }
-
-        mWakeLock.acquire();
-
-        Log.i(TAG, "MSG_NEW_DEVICE_STATE");
-
-        // send a combined name, address string separated by |
-        if (newName.startsWith(NAME_DP_AUDIO)) {
-            int pseudoHeadsetState = mHeadsetState;
-            if (dpBitState && (newDpState != 0)) {
-                // One DP already connected, so allow request to connect second.
-                pseudoHeadsetState = mHeadsetState & (~BIT_HDMI_AUDIO);
-            }
-            Message msg = mHandler.obtainMessage(MSG_NEW_DEVICE_STATE, headsetState,
-                                         pseudoHeadsetState,
-                                         NAME_DP_AUDIO+"/"+address);
-            mHandler.sendMessage(msg);
-
-            if (mDpCount != 0) {
-                // Atleast one DP is connected, so keep mHeadsetState's DP bit set.
-                headsetState = headsetState | BIT_HDMI_AUDIO;
-            }
+        if (isSynchronous) {
+            setDevicesState(headsetState, mHeadsetState, "");
         } else {
-            if (isSynchronous) {
-              setDevicesState(headsetState, mHeadsetState, newName+"/"+address);
-            } else {
-              Message msg = mHandler.obtainMessage(MSG_NEW_DEVICE_STATE, headsetState,
-                                           mHeadsetState,
-                                           newName+"/"+address);
-              mHandler.sendMessage(msg);
-            }
+            mWakeLock.acquire();
+            Log.i(TAG, "MSG_NEW_DEVICE_STATE");
+            Message msg = mHandler.obtainMessage(MSG_NEW_DEVICE_STATE, headsetState,
+                    mHeadsetState, "");
+            mHandler.sendMessage(msg);
         }
 
         mHeadsetState = headsetState;
@@ -364,13 +309,12 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
     };
 
     private void setDevicesState(
-            int headsetState, int prevHeadsetState, String headsetNameAddr) {
+            int headsetState, int prevHeadsetState, String headsetName) {
         synchronized (mLock) {
             int allHeadsets = SUPPORTED_HEADSETS;
             for (int curHeadset = 1; allHeadsets != 0; curHeadset <<= 1) {
                 if ((curHeadset & allHeadsets) != 0) {
-                    setDeviceStateLocked(curHeadset, headsetState, prevHeadsetState,
-                                         headsetNameAddr);
+                    setDeviceStateLocked(curHeadset, headsetState, prevHeadsetState, headsetName);
                     allHeadsets &= ~curHeadset;
                 }
             }
@@ -378,7 +322,7 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
     }
 
     private void setDeviceStateLocked(int headset,
-            int headsetState, int prevHeadsetState, String headsetNameAddr) {
+            int headsetState, int prevHeadsetState, String headsetName) {
         if ((headsetState & headset) != (prevHeadsetState & headset)) {
             int outDevice = 0;
             int inDevice = 0;
@@ -409,23 +353,15 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
             }
 
             if (LOG) {
-                Slog.v(TAG, "headset: " + headsetNameAddr +
-                       (state == 1 ? " connected" : " disconnected"));
+                Slog.v(TAG, "headsetName: " + headsetName +
+                        (state == 1 ? " connected" : " disconnected"));
             }
 
-            String[] hs = headsetNameAddr.split("/");
             if (outDevice != 0) {
-                if (LOG) {
-                    Slog.v(TAG, "Output device address " + (hs.length > 1 ? hs[1] : "")
-                           + " name " + hs[0]);
-                }
-                mAudioManager.setWiredDeviceConnectionState(outDevice, state,
-                                                             (hs.length > 1 ? hs[1] : ""), hs[0]);
+                mAudioManager.setWiredDeviceConnectionState(outDevice, state, "", headsetName);
             }
             if (inDevice != 0) {
-
-              mAudioManager.setWiredDeviceConnectionState(inDevice, state,
-                                                           (hs.length > 1 ? hs[1] : ""), hs[0]);
+                mAudioManager.setWiredDeviceConnectionState(inDevice, state, "", headsetName);
             }
         }
     }
@@ -445,7 +381,6 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
 
     class WiredAccessoryObserver extends UEventObserver {
         private final List<UEventInfo> mUEventInfo;
-        private List<String> mDevPath = new ArrayList<String>();
 
         public WiredAccessoryObserver() {
             mUEventInfo = makeObservedUEventList();
@@ -459,22 +394,18 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
             synchronized (mLock) {
                 if (LOG) Slog.v(TAG, "init()");
                 char[] buffer = new char[1024];
+
                 for (int i = 0; i < mUEventInfo.size(); ++i) {
                     UEventInfo uei = mUEventInfo.get(i);
                     try {
                         int curState;
-                        String switchStatePath = uei.getSwitchStatePath();
-                        FileReader file = new FileReader(switchStatePath);
+                        FileReader file = new FileReader(uei.getSwitchStatePath());
                         int len = file.read(buffer, 0, 1024);
                         file.close();
                         curState = Integer.parseInt(
                                 (new String(buffer, 0, len).replaceAll("\\D+","")).trim());
 
                         if (curState > 0) {
-                            int index = switchStatePath.lastIndexOf(".");
-                            if(switchStatePath.substring(index + 1, index + 2).equals("1")) {
-                                mDetectedIntf = INTF_HDMI;
-                            }
                             updateStateLocked(uei.getDevPath(), uei.getDevName(), curState);
                         }
                     } catch (FileNotFoundException e) {
@@ -492,13 +423,7 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
             // observe three UEVENTs
             for (int i = 0; i < mUEventInfo.size(); ++i) {
                 UEventInfo uei = mUEventInfo.get(i);
-                String devPath = uei.getDevPath();
-
-                if (mDevPath.contains(devPath))
-                    continue;
-
                 startObserving("DEVPATH=" + uei.getDevPath());
-                mDevPath.add(devPath);
             }
         }
 
@@ -544,98 +469,22 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
                 }
             }
 
-
-            int streamIndex = MAX_DP_COUNT - 1;
-            for (String conn : DP_AUDIO_CONNS) {
-                // Monitor DisplayPort
-                uei = new UEventInfo(conn, BIT_HDMI_AUDIO, 0, 0);
-                if (uei.checkSwitchExists()) {
-                    uei.setStreamIndex(streamIndex);
-                    streamIndex--;
-                    Slog.i(TAG, "Adding " + conn + " with " + uei.toString() + " to monitor list");
-                    retVal.add(uei);
-                }
-            }
             return retVal;
         }
 
         @Override
         public void onUEvent(UEventObserver.UEvent event) {
-            String devPath = event.get("DEVPATH");
-            String name = event.get("NAME");
-            int state = 0;
-            if (LOG) {
-                Slog.v(TAG, "onUEvent event=" + event.toString());
-            }
-            if (name == null)
-                name = event.get("SWITCH_NAME");
+            if (LOG) Slog.v(TAG, "Headset UEVENT: " + event.toString());
 
             try {
-                if (name.startsWith(NAME_DP_AUDIO)) {
-                    String state_str = event.get("STATE");
-                    int offset = 0;
-                    int length = state_str.length();
-
-                    //parse DP=1\nHDMI=1\0
-                    while (offset < length) {
-                        int equals = state_str.indexOf('=', offset);
-
-                        if (equals > offset) {
-                            String intf_name = state_str.substring(offset,
-                                                                   equals);
-
-                            if (intf_name.equals("DP") || intf_name.equals("HDMI")) {
-                                state = Integer.parseInt(
-                                            state_str.substring(equals + 1,
-                                                                equals + 2));
-                                if (state == 1) {
-                                    mDetectedIntf = intf_name;
-                                    break;
-                                }
-                            }
-                        }
-
-                        offset = equals + 3;
-                     }
-                } else {
-                    state = Integer.parseInt(event.get("SWITCH_STATE"));
+                String devPath = event.get("DEVPATH");
+                String name = event.get("SWITCH_NAME");
+                int state = Integer.parseInt(event.get("SWITCH_STATE"));
+                synchronized (mLock) {
+                    updateStateLocked(devPath, name, state);
                 }
             } catch (NumberFormatException e) {
-                 Slog.i(TAG, "couldn't get state from event, checking node");
-
-                for (int i = 0; i < mUEventInfo.size(); ++i) {
-                    UEventInfo uei = mUEventInfo.get(i);
-
-                    if (name.equals(uei.getDevName())) {
-                        char[] buffer = new char[1024];
-                        int len = 0;
-
-                        try {
-                            FileReader file = new FileReader(
-                                                      uei.getSwitchStatePath());
-                            len = file.read(buffer, 0, 1024);
-                            file.close();
-                        } catch (FileNotFoundException e1) {
-                            Slog.e(TAG, "file not found");
-                            break;
-                        } catch (Exception e11) {
-                            Slog.e(TAG, "" , e11);
-                        }
-
-                        try {
-                             state = Integer.parseInt(
-                                         (new String(buffer, 0, len)).trim());
-                        } catch (NumberFormatException e2) {
-                            Slog.e(TAG, "could not convert to number");
-                            break;
-                        }
-                        break;
-                    }
-                }
-            }
-
-            synchronized (mLock) {
-                updateStateLocked(devPath, name, state);
+                Slog.e(TAG, "Could not parse switch state from event " + event);
             }
         }
 
@@ -643,15 +492,10 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
             for (int i = 0; i < mUEventInfo.size(); ++i) {
                 UEventInfo uei = mUEventInfo.get(i);
                 if (devPath.equals(uei.getDevPath())) {
-                    Slog.v(TAG, "uei.getDevPath=" + uei.getDevPath() + " uei=" + uei.toString());
-                    if (state == 1) {
-                        int controller = mDetectedIntf.equals(INTF_DP) ? 0 : 1;
-                        uei.setController(controller);
-                    }
-                    updateLocked(name,
-                                 uei.getDevAddress(),
-                                 uei.computeNewHeadsetState(mHeadsetState, state),
-                                 false /*isSynchronous*/);
+                    updateLocked(
+                            name,
+                            uei.computeNewHeadsetState(mHeadsetState, state),
+                            false /*isSynchronous*/);
                     return;
                 }
             }
@@ -663,36 +507,11 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
             private final int mState2Bits;
             private final int mStateNbits;
 
-            private String mDevAddress;
-            private int mDevIndex;
-            private int mCableIndex;
-            private int mStream;
-            private int mController;
-
-            public UEventInfo(String devName, int state1Bits,
-                              int state2Bits, int stateNbits) {
-
+            public UEventInfo(String devName, int state1Bits, int state2Bits, int stateNbits) {
                 mDevName = devName;
                 mState1Bits = state1Bits;
                 mState2Bits = state2Bits;
                 mStateNbits = stateNbits;
-
-                mDevAddress = "controller=0;stream=0";
-                mDevIndex = -1;
-                mCableIndex = -1;
-                mStream = 0;
-                mController = 0;
-                if (mDevName.startsWith(NAME_DP_AUDIO)) {
-                    int idx = mDevName.indexOf("/");
-                    if (idx != -1) {
-                        int idx2 = mDevName.indexOf("/", idx+1);
-                        assert(idx2 != -1);
-                        int dev = Integer.parseInt(mDevName.substring(idx+1, idx2));
-                        int cable = Integer.parseInt(mDevName.substring(idx2+1));
-                        checkDevIndex(dev);
-                        checkCableIndex(cable);
-                    }
-                }
             }
 
             public String getDevName() {
@@ -700,28 +519,11 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
             }
 
             public String getDevPath() {
-                if (mDevName.startsWith(NAME_DP_AUDIO)) {
-                    return String.format(Locale.US,
-                                         "/devices/platform/soc/%s/extcon/extcon%d",
-                                         NAME_DP_AUDIO,
-                                         mDevIndex);
-                } else {
-                    return String.format(Locale.US,
-                                     "/devices/virtual/switch/%s",
-                                     mDevName);
-                }
+                return String.format(Locale.US, "/devices/virtual/switch/%s", mDevName);
             }
 
             public String getSwitchStatePath() {
-                if (mDevName.startsWith(NAME_DP_AUDIO)) {
-                    return String.format(Locale.US,
-                           "/sys/devices/platform/soc/%s/extcon/extcon%d/cable.%d/state",
-                           NAME_DP_AUDIO, mDevIndex, mCableIndex);
-                } else {
-                    return String.format(Locale.US,
-                                    "/sys/class/switch/%s/state",
-                                    mDevName);
-                }
+                return String.format(Locale.US, "/sys/class/switch/%s/state", mDevName);
             }
 
             public boolean checkSwitchExists() {
@@ -737,90 +539,6 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
 
                 return ((headsetState & preserveMask) | setBits);
             }
-
-
-    public String getDevAddress() { return mDevAddress; }
-
-    private void checkDevIndex(int index) {
-        char[] buffer = new char[1024];
-        String devPath = String.format(Locale.US,
-            "/sys/devices/platform/soc/%s/extcon/extcon%d/name",
-            NAME_DP_AUDIO, index);
-
-
-        File f = new File(devPath);
-        if (!f.exists()) {
-            Slog.e(TAG, "file " + devPath + " not found");
-            return;
-        }
-
-        try (FileReader file = new FileReader(f)) {
-            int len = file.read(buffer, 0, 1024);
-            String devName = (new String(buffer, 0, len)).trim();
-
-            if (devName.startsWith(NAME_DP_AUDIO)) {
-                Slog.e(TAG, "set mDevIndex " + index + " devPath " + devPath);
-                mDevIndex = index;
-            }
-        } catch (Exception e) {
-            Slog.e(TAG, "checkDevIndex exception ", e);
-        }
-    }
-
-    private void checkCableIndex(int cable_index) {
-        if (mDevIndex == -1) {
-            return;
-        }
-
-        char[] buffer = new char[1024];
-        String cablePath = String.format(Locale.US,
-            "/sys/devices/platform/soc/%s/extcon/extcon%d/cable.%d/name",
-            NAME_DP_AUDIO, mDevIndex, cable_index);
-
-        if (LOG) {
-            Slog.v(TAG, "checkCableIndex " + cablePath);
-        }
-
-        File f = new File(cablePath);
-        if (!f.exists()) {
-            Slog.e(TAG, "file " + cablePath + " not found");
-            return;
-        }
-
-        try (FileReader file = new FileReader(f)) {
-            int len = file.read(buffer, 0, 1024);
-            String cableName = (new String(buffer, 0, len)).trim();
-
-            if ("HDMI".equals(cableName) || "DP".equals(cableName)) {
-                mCableIndex = cable_index;
-                Slog.i(TAG, "checkCableIndex set cable for " + cableName + " " + cable_index +
-                            " cable " + cablePath);
-            } else {
-                Slog.i(TAG, "checkCableIndex no name match, skip for cable " + cablePath);
-            }
-        } catch (Exception e) {
-            Slog.e(TAG, "checkCableIndex exception", e);
-        }
-    }
-
-
-    public void setStreamIndex(int streamIndex) {
-        mStream = streamIndex;
-        mDevAddress = String.format("controller=%d;stream=%d", mController, mStream);
-    }
-
-
-    public void setController(int controller) {
-        mController = controller;
-        mDevAddress = String.format("controller=%d;stream=%d", mController, mStream);
-    }
-
-    public String toString() {
-        return "UEventInfo " +
-                " name=" + mDevName +
-                " mDevAddress=" + mDevAddress;
-        }
-
         }
     }
 
@@ -834,6 +552,7 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
                     ExtconInfo.EXTCON_MICROPHONE,
                     ExtconInfo.EXTCON_HDMI,
                     ExtconInfo.EXTCON_LINE_OUT,
+                    ExtconInfo.EXTCON_DP,
             });
         }
 
@@ -861,7 +580,7 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
 
         }
 
-        public int uEventCount() {
+        int uEventCount() {
             return mExtconInfos.size();
         }
 
@@ -872,19 +591,46 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
             // extcon event state changes from kernel4.9
             // new state will be like STATE=MICROPHONE=1\nHEADPHONE=0
             if (extconInfo.hasCableType(ExtconInfo.EXTCON_HEADPHONE)) {
-                updateBit(maskAndState, BIT_HEADSET_NO_MIC, status, ExtconInfo.EXTCON_HEADPHONE);
+                updateBit(maskAndState, BIT_HEADSET_NO_MIC, status, new String[] {
+                        ExtconInfo.EXTCON_HEADPHONE
+                });
             }
             if (extconInfo.hasCableType(ExtconInfo.EXTCON_MICROPHONE)) {
-                updateBit(maskAndState, BIT_HEADSET, status, ExtconInfo.EXTCON_MICROPHONE);
+                updateBit(maskAndState, BIT_HEADSET, status, new String[] {
+                        ExtconInfo.EXTCON_MICROPHONE
+                });
             }
-            if (extconInfo.hasCableType(ExtconInfo.EXTCON_HDMI)) {
-                updateBit(maskAndState, BIT_HDMI_AUDIO, status, ExtconInfo.EXTCON_HDMI);
+
+            // Handle BIT_HDMI_AUDIO from both EXTCON_HDMI and EXTCON_DP.
+            // We only support a single HDMI/DP device at a time. A single device can emit an event
+            // with HDMI, DP, or both cables in a single event (but both will not be 1 at the same
+            // time), so we are checking both HDMI and DP cables in a single event.
+            //
+            // If there are multiple devices, it's possible to get HDMI=1 event, then DP=0 event
+            // from another device. This is treated as disconnection even though the first device
+            // still has HDMI connected.
+            String[] hdmiNames = Stream.of(ExtconInfo.EXTCON_HDMI, ExtconInfo.EXTCON_DP)
+                    .filter(cable -> extconInfo.hasCableType(cable))
+                    .toArray(String[]::new);
+            if (hdmiNames.length > 0) {
+                if (status.contains("HDMI=1") && status.contains("DP=1")) {
+                    Slog.w(TAG, "HDMI=1 and DP=1 in the same event is not properly supported.");
+                }
+                updateBit(maskAndState, BIT_HDMI_AUDIO, status, hdmiNames);
             }
+
             if (extconInfo.hasCableType(ExtconInfo.EXTCON_LINE_OUT)) {
-                updateBit(maskAndState, BIT_LINEOUT, status, ExtconInfo.EXTCON_LINE_OUT);
+                updateBit(maskAndState, BIT_LINEOUT, status, new String[] {
+                        ExtconInfo.EXTCON_LINE_OUT
+                });
             }
             if (LOG) Slog.v(TAG, "mask " + maskAndState[0] + " state " + maskAndState[1]);
-            return Pair.create(maskAndState[0], maskAndState[1]);
+
+            if (maskAndState[0] == 0) {
+                return null;
+            } else {
+                return Pair.create(maskAndState[0], maskAndState[1]);
+            }
         }
 
         @Override
@@ -901,7 +647,6 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
                 }
                 updateLocked(
                         name,
-                        "",
                         mHeadsetState & ~(mask & ~state) | (mask & state),
                         false /*isSynchronous*/);
                 return;
@@ -911,15 +656,20 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
 
     /**
      * Updates the mask bit at {@code position} to 1 and the state bit at {@code position} to true
-     * if {@code name=1}  or false if {}@code name=0} is contained in {@code state}.
+     * if any of the provided {@code names} equal 1 in the {@code state}.
+     * Otherwise false if any of the provided {@code names} equal to 0 in the {@code state}.
+     * If none of the {@code names} are in the {@code state}, the state bit is not changed.
      */
-    private static void updateBit(int[] maskAndState, int position, String state, String name) {
+    static void updateBit(int[] maskAndState, int position, String state, String[] names) {
+        if (names == null || names.length == 0) {
+            Slog.w(TAG, "updateBit called with no extcon names for position " + position);
+            return;
+        }
+
         maskAndState[0] |= position;
-        if (state.contains(name + "=1")) {
-            maskAndState[0] |= position;
+        if (Arrays.stream(names).anyMatch(name -> state.contains(name + "=1"))) {
             maskAndState[1] |= position;
-        } else if (state.contains(name + "=0")) {
-            maskAndState[0] |= position;
+        } else if (Arrays.stream(names).anyMatch(name -> state.contains(name + "=0"))) {
             maskAndState[1] &= ~position;
         }
     }

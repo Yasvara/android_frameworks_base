@@ -23,7 +23,9 @@ import static android.text.TextUtils.makeSafeForPresentation;
 
 import android.annotation.FlaggedApi;
 import android.annotation.FloatRange;
+import android.annotation.Hide;
 import android.annotation.NonNull;
+import android.annotation.RemovedFromApi;
 import android.annotation.SystemApi;
 import android.app.ActivityThread;
 import android.content.res.XmlResourceParser;
@@ -58,11 +60,11 @@ public class PackageItemInfo {
      * TODO(b/157997155): It may make sense to expose this publicly so that apps can check for the
      *  value and truncate the strings/use a different label, without having to hardcode and make
      *  assumptions about the value.
-     * @hide
      */
+    @Hide
     public static final int MAX_SAFE_LABEL_LENGTH = 1000;
 
-    /** @hide */
+    @Hide
     public static final float DEFAULT_MAX_LABEL_SIZE_PX = 1000f;
 
     /**
@@ -72,9 +74,8 @@ public class PackageItemInfo {
      * @see #loadSafeLabel(PackageManager, float, int)
      *
      * @deprecated Use {@link TextUtils#SAFE_STRING_FLAG_TRIM} instead
-     * @hide
-     * @removed
      */
+    @RemovedFromApi
     @Deprecated
     @SystemApi
     public static final int SAFE_LABEL_FLAG_TRIM = SAFE_STRING_FLAG_TRIM;
@@ -86,9 +87,8 @@ public class PackageItemInfo {
      * @see #loadSafeLabel(PackageManager, float, int)
      *
      * @deprecated Use {@link TextUtils#SAFE_STRING_FLAG_SINGLE_LINE} instead
-     * @hide
-     * @removed
      */
+    @RemovedFromApi
     @Deprecated
     @SystemApi
     public static final int SAFE_LABEL_FLAG_SINGLE_LINE = SAFE_STRING_FLAG_SINGLE_LINE;
@@ -100,9 +100,8 @@ public class PackageItemInfo {
      * @see #loadSafeLabel(PackageManager, float, int)
      *
      * @deprecated Use {@link TextUtils#SAFE_STRING_FLAG_FIRST_LINE} instead
-     * @hide
-     * @removed
      */
+    @RemovedFromApi
     @Deprecated
     @SystemApi
     public static final int SAFE_LABEL_FLAG_FIRST_LINE = SAFE_STRING_FLAG_FIRST_LINE;
@@ -111,8 +110,6 @@ public class PackageItemInfo {
 
     /**
      * Always use {@link #loadSafeLabel safe labels} when calling {@link #loadLabel}.
-     *
-     * @hide
      */
     @SystemApi
     public static void forceSafeLabels() {
@@ -171,8 +168,8 @@ public class PackageItemInfo {
 
     /**
      * If different of UserHandle.USER_NULL, The icon of this item will represent that user.
-     * @hide
      */
+    @Hide
     public int showUserIcon;
 
     /**
@@ -227,7 +224,7 @@ public class PackageItemInfo {
         }
     }
 
-    /** @hide */
+    @Hide
     @android.ravenwood.annotation.RavenwoodThrow(blockedBy = android.content.res.Resources.class)
     public CharSequence loadUnsafeLabel(PackageManager pm) {
         if (nonLocalizedLabel != null) {
@@ -246,7 +243,6 @@ public class PackageItemInfo {
     }
 
     /**
-     * @hide
      * @deprecated use loadSafeLabel(PackageManager, float, int) instead
      */
     @SystemApi
@@ -261,8 +257,6 @@ public class PackageItemInfo {
      * Calls {@link TextUtils#makeSafeForPresentation} for the label of this item.
      *
      * <p>For parameters see {@link TextUtils#makeSafeForPresentation}.
-     *
-     * @hide
     */
     @SystemApi
     @android.ravenwood.annotation.RavenwoodThrow(blockedBy = android.content.res.Resources.class)
@@ -349,9 +343,8 @@ public class PackageItemInfo {
      *
      * @return Returns a Drawable containing the item's default icon
      * such as the default activity icon.
-     *
-     * @hide
      */
+    @Hide
     @android.ravenwood.annotation.RavenwoodThrow(blockedBy = android.content.res.Resources.class)
     public Drawable loadDefaultIcon(PackageManager pm) {
         return pm.getDefaultActivityIcon();
@@ -365,9 +358,8 @@ public class PackageItemInfo {
      *
      * @return Returns a Drawable containing the item's default banner
      * or null if no default logo is available.
-     *
-     * @hide
      */
+    @Hide
     @android.ravenwood.annotation.RavenwoodThrow(blockedBy = android.content.res.Resources.class)
     protected Drawable loadDefaultBanner(PackageManager pm) {
         return null;
@@ -407,9 +399,8 @@ public class PackageItemInfo {
      *
      * @return Returns a Drawable containing the item's default logo
      * or null if no default logo is available.
-     *
-     * @hide
      */
+    @Hide
     @android.ravenwood.annotation.RavenwoodThrow(blockedBy = android.content.res.Resources.class)
     protected Drawable loadDefaultLogo(PackageManager pm) {
         return null;
@@ -440,18 +431,21 @@ public class PackageItemInfo {
     }
 
     /**
-     * @hide Flag for dumping: include all details.
+     * Flag for dumping: include all details.
      */
+    @Hide
     public static final int DUMP_FLAG_DETAILS = 1<<0;
 
     /**
-     * @hide Flag for dumping: include nested ApplicationInfo.
+     * Flag for dumping: include nested ApplicationInfo.
      */
+    @Hide
     public static final int DUMP_FLAG_APPLICATION = 1<<1;
 
     /**
-     * @hide Flag for dumping: all flags to dump everything.
+     * Flag for dumping: all flags to dump everything.
      */
+    @Hide
     public static final int DUMP_FLAG_ALL = DUMP_FLAG_DETAILS | DUMP_FLAG_APPLICATION;
 
     protected void dumpFront(Printer pw, String prefix) {
@@ -485,9 +479,7 @@ public class PackageItemInfo {
         dest.writeBoolean(isArchived);
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public void dumpDebug(ProtoOutputStream proto, long fieldId, int dumpFlags) {
         long token = proto.start(fieldId);
         if (name != null) {
@@ -524,9 +516,8 @@ public class PackageItemInfo {
      * if available, otherwise returns null.
      *
      * @return Returns the ApplicationInfo of this item, or null if not known.
-     *
-     * @hide
      */
+    @Hide
     public ApplicationInfo getApplicationInfo() {
         return null;
     }

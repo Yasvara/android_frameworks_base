@@ -22,6 +22,7 @@ import static android.app.ActivityManager.procStateToString;
 import static android.content.pm.PackageManager.GET_SIGNATURES;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -68,8 +69,6 @@ import java.util.concurrent.Executor;
 
 /**
  * Manager for creating and modifying network policy rules.
- *
- * @hide
  */
 @RavenwoodKeepPartialClass
 @TestApi
@@ -78,20 +77,23 @@ import java.util.concurrent.Executor;
 public class NetworkPolicyManager {
 
     /* POLICY_* are masks and can be ORed, although currently they are not.*/
+
     /**
      * No specific network policy, use system default.
-     * @hide
      */
+    @Hide
     public static final int POLICY_NONE = 0x0;
+
     /**
      * Reject network usage on metered networks when application in background.
-     * @hide
      */
+    @Hide
     public static final int POLICY_REJECT_METERED_BACKGROUND = 0x1;
+
     /**
      * Allow metered network use in the background even when in data usage save mode.
-     * @hide
      */
+    @Hide
     public static final int POLICY_ALLOW_METERED_BACKGROUND = 0x4;
     /** Reject network usage on cellular network
      * @hide
@@ -136,114 +138,130 @@ public class NetworkPolicyManager {
 
     /**
      * No specific rule was set
-     * @hide
      */
+    @Hide
     public static final int RULE_NONE = 0;
+
     /**
      * Allow traffic on metered networks.
-     * @hide
      */
+    @Hide
     public static final int RULE_ALLOW_METERED = 1 << 0;
+
     /**
      * Temporarily allow traffic on metered networks because app is on foreground.
-     * @hide
      */
+    @Hide
     public static final int RULE_TEMPORARY_ALLOW_METERED = 1 << 1;
+
     /**
      * Reject traffic on metered networks.
-     * @hide
      */
+    @Hide
     public static final int RULE_REJECT_METERED = 1 << 2;
+
     /**
      * Network traffic should be allowed on all networks (metered or non-metered), although
      * metered-network restrictions could still apply.
-     * @hide
      */
+    @Hide
     public static final int RULE_ALLOW_ALL = 1 << 5;
+
     /**
      * Reject traffic on all networks.
-     * @hide
      */
+    @Hide
     public static final int RULE_REJECT_ALL = 1 << 6;
+
     /**
      * Reject traffic on all networks for restricted networking mode.
-     * @hide
      */
+    @Hide
     public static final int RULE_REJECT_RESTRICTED_MODE = 1 << 10;
 
     /**
      * Mask used to get the {@code RULE_xxx_METERED} rules
-     * @hide
      */
+    @Hide
     public static final int MASK_METERED_NETWORKS = 0b000000001111;
+
     /**
      * Mask used to get the {@code RULE_xxx_ALL} rules
-     * @hide
      */
+    @Hide
     public static final int MASK_ALL_NETWORKS     = 0b000011110000;
+
     /**
      * Mask used to get the {@code RULE_xxx_RESTRICTED_MODE} rules
-     * @hide
      */
+    @Hide
     public static final int MASK_RESTRICTED_MODE_NETWORKS     = 0b111100000000;
 
-    /** @hide */
+    @Hide
     public static final int FIREWALL_RULE_DEFAULT = 0;
-    /** @hide */
+
+    @Hide
     public static final String FIREWALL_CHAIN_NAME_NONE = "none";
-    /** @hide */
+
+    @Hide
     public static final String FIREWALL_CHAIN_NAME_DOZABLE = "dozable";
-    /** @hide */
+
+    @Hide
     public static final String FIREWALL_CHAIN_NAME_STANDBY = "standby";
-    /** @hide */
+
+    @Hide
     public static final String FIREWALL_CHAIN_NAME_POWERSAVE = "powersave";
-    /** @hide */
+
+    @Hide
     public static final String FIREWALL_CHAIN_NAME_RESTRICTED = "restricted";
-    /** @hide */
+
+    @Hide
     public static final String FIREWALL_CHAIN_NAME_LOW_POWER_STANDBY = "low_power_standby";
-    /** @hide */
+
+    @Hide
     public static final String FIREWALL_CHAIN_NAME_BACKGROUND = "background";
-    /** @hide */
+
+    @Hide
     public static final String FIREWALL_CHAIN_NAME_METERED_ALLOW = "metered_allow";
-    /** @hide */
+
+    @Hide
     public static final String FIREWALL_CHAIN_NAME_METERED_DENY_USER = "metered_deny_user";
-    /** @hide */
+
+    @Hide
     public static final String FIREWALL_CHAIN_NAME_METERED_DENY_ADMIN = "metered_deny_admin";
 
     private static final boolean ALLOW_PLATFORM_APP_POLICY = true;
 
-    /** @hide */
+    @Hide
     public static final int FOREGROUND_THRESHOLD_STATE =
             ActivityManager.PROCESS_STATE_BOUND_FOREGROUND_SERVICE;
 
-    /** @hide */
+    @Hide
     public static final int TOP_THRESHOLD_STATE = ActivityManager.PROCESS_STATE_BOUND_TOP;
 
-    /** @hide */
+    @Hide
     public static final int BACKGROUND_THRESHOLD_STATE = ActivityManager.PROCESS_STATE_TOP_SLEEPING;
 
     /**
      * {@link Intent} extra that indicates which {@link NetworkTemplate} rule it
      * applies to.
-     * @hide
      */
+    @Hide
     public static final String EXTRA_NETWORK_TEMPLATE = "android.net.NETWORK_TEMPLATE";
 
     /**
      * Mask used to check if an override value is marked as unmetered.
-     * @hide
      */
+    @Hide
     public static final int SUBSCRIPTION_OVERRIDE_UNMETERED = 1 << 0;
 
     /**
      * Mask used to check if an override value is marked as congested.
-     * @hide
      */
+    @Hide
     public static final int SUBSCRIPTION_OVERRIDE_CONGESTED = 1 << 1;
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(flag = true, prefix = { "SUBSCRIPTION_OVERRIDE_" }, value = {
         SUBSCRIPTION_OVERRIDE_UNMETERED,
@@ -253,92 +271,89 @@ public class NetworkPolicyManager {
 
     /**
      * Flag to indicate that app is not exempt from any network restrictions.
-     *
-     * @hide
      */
+    @Hide
     public static final int ALLOWED_REASON_NONE = 0;
+
     /**
      * Flag to indicate that app is exempt from certain network restrictions because of it being a
      * system component.
-     *
-     * @hide
      */
+    @Hide
     public static final int ALLOWED_REASON_SYSTEM = 1 << 0;
+
     /**
      * Flag to indicate that app is exempt from certain network restrictions because of it being
      * in the foreground.
-     *
-     * @hide
      */
+    @Hide
     public static final int ALLOWED_REASON_FOREGROUND = 1 << 1;
+
     /**
      * Flag to indicate that app is exempt from certain network restrictions because of it being
      * in the {@code allow-in-power-save} list.
-     *
-     * @hide
      */
+    @Hide
     public static final int ALLOWED_REASON_POWER_SAVE_ALLOWLIST = 1 << 2;
+
     /**
      * Flag to indicate that app is exempt from certain network restrictions because of it being
      * in the {@code allow-in-power-save-except-idle} list.
-     *
-     * @hide
      */
+    @Hide
     public static final int ALLOWED_REASON_POWER_SAVE_EXCEPT_IDLE_ALLOWLIST = 1 << 3;
+
     /**
      * Flag to indicate that app is exempt from certain network restrictions because of it holding
      * certain privileged permissions.
-     *
-     * @hide
      */
+    @Hide
     public static final int ALLOWED_REASON_RESTRICTED_MODE_PERMISSIONS = 1 << 4;
+
     /**
      * Flag to indicate that app is exempt from certain network restrictions because of it being
      * in the bound top or top procstate.
-     *
-     * @hide
      */
+    @Hide
     public static final int ALLOWED_REASON_TOP = 1 << 5;
+
     /**
      * Flag to indicate that app is exempt from low power standby restrictions because of it being
      * allowlisted.
-     *
-     * @hide
      */
+    @Hide
     public static final int ALLOWED_REASON_LOW_POWER_STANDBY_ALLOWLIST = 1 << 6;
 
     /**
      * Flag to indicate that the app is exempt from always-on background network restrictions.
      * Note that this is explicitly different to the flag NOT_FOREGROUND which is used to grant
      * shared exception to apps from power restrictions like doze, battery saver and app-standby.
-     *
-     * @hide
      */
+    @Hide
     public static final int ALLOWED_REASON_NOT_IN_BACKGROUND = 1 << 7;
 
     /**
      * Flag to indicate that app is exempt from certain metered network restrictions because user
      * explicitly exempted it.
-     *
-     * @hide
      */
+    @Hide
     public static final int ALLOWED_METERED_REASON_USER_EXEMPTED = 1 << 16;
+
     /**
      * Flag to indicate that app is exempt from certain metered network restrictions because of it
      * being a system component.
-     *
-     * @hide
      */
+    @Hide
     public static final int ALLOWED_METERED_REASON_SYSTEM = 1 << 17;
+
     /**
      * Flag to indicate that app is exempt from certain metered network restrictions because of it
      * being in the foreground.
-     *
-     * @hide
      */
+    @Hide
     public static final int ALLOWED_METERED_REASON_FOREGROUND = 1 << 18;
 
-    /** @hide */
+    @Hide
     public static final int ALLOWED_METERED_REASON_MASK = 0xffff0000;
 
     private final Context mContext;
@@ -352,7 +367,7 @@ public class NetworkPolicyManager {
     private final Map<AllowedTransportsCallback, AllowedTransportsCallbackProxy>
             mAllowedTransportsCallbackMap = new ConcurrentHashMap<>();
 
-    /** @hide */
+    @Hide
     public NetworkPolicyManager(Context context, INetworkPolicyManager service) {
         if (service == null) {
             throw new IllegalArgumentException("missing INetworkPolicyManager");
@@ -361,7 +376,7 @@ public class NetworkPolicyManager {
         mService = service;
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage
     public static NetworkPolicyManager from(Context context) {
         return (NetworkPolicyManager) context.getSystemService(Context.NETWORK_POLICY_SERVICE);
@@ -372,8 +387,8 @@ public class NetworkPolicyManager {
      *
      * @param policy should be {@link #POLICY_NONE} or any combination of {@code POLICY_} flags,
      *     although it is not validated.
-     * @hide
      */
+    @Hide
     @UnsupportedAppUsage
     public void setUidPolicy(int uid, int policy) {
         try {
@@ -390,8 +405,8 @@ public class NetworkPolicyManager {
      *
      * @param policy should be {@link #POLICY_NONE} or any combination of {@code POLICY_} flags,
      *     although it is not validated.
-     * @hide
      */
+    @Hide
     public void addUidPolicy(int uid, int policy) {
         try {
             mService.addUidPolicy(uid, policy);
@@ -407,8 +422,8 @@ public class NetworkPolicyManager {
      *
      * @param policy should be {@link #POLICY_NONE} or any combination of {@code POLICY_} flags,
      *     although it is not validated.
-     * @hide
      */
+    @Hide
     public void removeUidPolicy(int uid, int policy) {
         try {
             mService.removeUidPolicy(uid, policy);
@@ -417,7 +432,7 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public int getUidPolicy(int uid) {
         try {
@@ -427,7 +442,7 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage
     public int[] getUidsWithPolicy(int policy) {
         try {
@@ -437,7 +452,6 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
     @SuppressLint("UnflaggedApi")
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     @RequiresPermission(NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK)
@@ -449,7 +463,7 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.P, trackingBug = 115609023)
     public void registerListener(INetworkPolicyListener listener) {
         try {
@@ -459,7 +473,7 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.P, trackingBug = 115609023)
     public void unregisterListener(INetworkPolicyListener listener) {
         try {
@@ -469,7 +483,7 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
+    @Hide
     @RequiresPermission(android.Manifest.permission.OBSERVE_NETWORK_POLICY)
     public void registerSubscriptionCallback(@NonNull SubscriptionCallback callback) {
         if (callback == null) {
@@ -483,7 +497,7 @@ public class NetworkPolicyManager {
         registerListener(callbackProxy);
     }
 
-    /** @hide */
+    @Hide
     @RequiresPermission(android.Manifest.permission.OBSERVE_NETWORK_POLICY)
     public void unregisterSubscriptionCallback(@NonNull SubscriptionCallback callback) {
         if (callback == null) {
@@ -496,7 +510,7 @@ public class NetworkPolicyManager {
         unregisterListener(callbackProxy);
     }
 
-    /** @hide */
+    @Hide
     public void setNetworkPolicies(NetworkPolicy[] policies) {
         try {
             mService.setNetworkPolicies(policies);
@@ -505,7 +519,7 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage
     public NetworkPolicy[] getNetworkPolicies() {
         try {
@@ -515,7 +529,6 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
     @TestApi
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public void setRestrictBackground(boolean restrictBackground) {
@@ -526,7 +539,6 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
     @TestApi
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public boolean getRestrictBackground() {
@@ -545,7 +557,6 @@ public class NetworkPolicyManager {
      *         {@link ConnectivityManager#RESTRICT_BACKGROUND_STATUS_ENABLED},
      *         or {@link ConnectivityManager#RESTRICT_BACKGROUND_STATUS_WHITELISTED} to denote
      *         the current status of the UID.
-     * @hide
      */
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     @RequiresPermission(NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK)
@@ -573,8 +584,8 @@ public class NetworkPolicyManager {
      *            requested state until explicitly cleared, or the next reboot,
      *            whichever happens first
      * @param callingPackage the name of the package making the call.
-     * @hide
      */
+    @Hide
     public void setSubscriptionOverride(int subId, @SubscriptionOverrideMask int overrideMask,
             @SubscriptionOverrideMask int overrideValue,
             @NonNull @Annotation.NetworkType int[] networkTypes, long expirationDurationMillis,
@@ -596,8 +607,8 @@ public class NetworkPolicyManager {
      *            will be automatically cleared, or {@code 0} to leave the plans until
      *            explicitly cleared, or the next reboot, whichever happens first
      * @param callingPackage the name of the package making the call
-     * @hide
      */
+    @Hide
     public void setSubscriptionPlans(int subId, @NonNull SubscriptionPlan[] plans,
             long expirationDurationMillis, @NonNull String callingPackage) {
         try {
@@ -614,8 +625,8 @@ public class NetworkPolicyManager {
      * @param callingPackage the name of the package making the call.
      * @return the active {@link SubscriptionPlan}s for the given subscription id, or
      *         {@code null} if not found.
-     * @hide
      */
+    @Hide
     @Nullable
     public SubscriptionPlan[] getSubscriptionPlans(int subId, @NonNull String callingPackage) {
         try {
@@ -631,7 +642,6 @@ public class NetworkPolicyManager {
      * @param template the networkTemplate to get the subscription plan for.
      * @return the active {@link SubscriptionPlan}s for the given template, or
      *         {@code null} if not found.
-     * @hide
      */
     @Nullable
     @RequiresPermission(anyOf = {
@@ -649,8 +659,6 @@ public class NetworkPolicyManager {
     /**
      * Notifies that the specified {@link NetworkStatsProvider} has reached its warning threshold
      * which was set through {@link NetworkStatsProvider#onSetWarningAndLimit(String, long, long)}.
-     *
-     * @hide
      */
     @RequiresPermission(anyOf = {
             NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK,
@@ -668,8 +676,6 @@ public class NetworkPolicyManager {
      * Notifies that the specified {@link NetworkStatsProvider} has reached its quota
      * which was set through {@link NetworkStatsProvider#onSetLimit(String, long)} or
      * {@link NetworkStatsProvider#onSetWarningAndLimit(String, long, long)}.
-     *
-     * @hide
      */
     @RequiresPermission(anyOf = {
             NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK,
@@ -685,9 +691,8 @@ public class NetworkPolicyManager {
 
     /**
      * Resets network policy settings back to factory defaults.
-     *
-     * @hide
      */
+    @Hide
     public void factoryReset(String subscriber) {
         try {
             mService.factoryReset(subscriber);
@@ -732,8 +737,6 @@ public class NetworkPolicyManager {
      * Gets a hint on whether it is desirable to use multipath data transfer on the given network.
      *
      * @return One of the ConnectivityManager.MULTIPATH_PREFERENCE_* constants.
-     *
-     * @hide
      */
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     @RequiresPermission(NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK)
@@ -745,7 +748,7 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
+    @Hide
     @Deprecated
     public static Iterator<Pair<ZonedDateTime, ZonedDateTime>> cycleIterator(NetworkPolicy policy) {
         final Iterator<Range<ZonedDateTime>> it = policy.cycleIterator();
@@ -770,8 +773,8 @@ public class NetworkPolicyManager {
     /**
      * Check if given UID can have a {@link #setUidPolicy(int, int)} defined,
      * usually to protect critical system services.
-     * @hide
      */
+    @Hide
     @Deprecated
     public static boolean isUidValidForPolicy(Context context, int uid) {
         // first, quick-reject non-applications
@@ -806,9 +809,7 @@ public class NetworkPolicyManager {
         return true;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public static String uidRulesToString(int uidRules) {
         final StringBuilder string = new StringBuilder().append(uidRules).append(" (");
         if (uidRules == RULE_NONE) {
@@ -820,9 +821,7 @@ public class NetworkPolicyManager {
         return string.toString();
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public static String uidPoliciesToString(int uidPolicies) {
         final StringBuilder string = new StringBuilder().append(uidPolicies).append(" (");
         if (uidPolicies == POLICY_NONE) {
@@ -840,8 +839,8 @@ public class NetworkPolicyManager {
      * ({@link ActivityManager#PROCESS_CAPABILITY_POWER_RESTRICTED_NETWORK
      * ActivityManager.PROCESS_CAPABILITY_*}) of the specified process state.
      * This <b>DOES NOT</b> return all default process capabilities for a proc state.
-     * @hide
      */
+    @Hide
     @RavenwoodKeep
     public static int getDefaultProcessNetworkCapabilities(@ProcessState int procState) {
         switch (procState) {
@@ -861,8 +860,8 @@ public class NetworkPolicyManager {
     /**
      * Returns true if {@code procState} is considered foreground and as such will be allowed
      * to access network when the device is idle or in battery saver mode. Otherwise, false.
-     * @hide
      */
+    @Hide
     public static boolean isProcStateAllowedWhileIdleOrPowerSaveMode(@Nullable UidState uidState) {
         if (uidState == null) {
             return false;
@@ -870,7 +869,7 @@ public class NetworkPolicyManager {
         return isProcStateAllowedWhileIdleOrPowerSaveMode(uidState.procState, uidState.capability);
     }
 
-    /** @hide */
+    @Hide
     public static boolean isProcStateAllowedWhileIdleOrPowerSaveMode(
             @ProcessState int procState, @ProcessCapability int capability) {
         if (procState == PROCESS_STATE_UNKNOWN) {
@@ -880,7 +879,7 @@ public class NetworkPolicyManager {
                 || (capability & ActivityManager.PROCESS_CAPABILITY_POWER_RESTRICTED_NETWORK) != 0;
     }
 
-    /** @hide */
+    @Hide
     public static boolean isProcStateAllowedWhileInLowPowerStandby(@Nullable UidState uidState) {
         if (uidState == null) {
             return false;
@@ -892,9 +891,8 @@ public class NetworkPolicyManager {
      * This is currently only used as an implementation detail for
      * {@link com.android.server.net.NetworkPolicyManagerService}.
      * Only put here to be together with other isProcStateAllowed* methods.
-     *
-     * @hide
      */
+    @Hide
     public static boolean isProcStateAllowedNetworkWhileBackground(@Nullable UidState uidState) {
         if (uidState == null) {
             return false;
@@ -906,8 +904,8 @@ public class NetworkPolicyManager {
     /**
      * Returns true if {@code procState} is considered foreground and as such will be allowed
      * to access network when the device is in data saver mode. Otherwise, false.
-     * @hide
      */
+    @Hide
     public static boolean isProcStateAllowedWhileOnRestrictBackground(@Nullable UidState uidState) {
         if (uidState == null) {
             return false;
@@ -915,7 +913,7 @@ public class NetworkPolicyManager {
         return isProcStateAllowedWhileOnRestrictBackground(uidState.procState, uidState.capability);
     }
 
-    /** @hide */
+    @Hide
     public static boolean isProcStateAllowedWhileOnRestrictBackground(@ProcessState int procState,
             @ProcessCapability int capabilities) {
         if (procState == PROCESS_STATE_UNKNOWN) {
@@ -929,7 +927,7 @@ public class NetworkPolicyManager {
                               & ActivityManager.PROCESS_CAPABILITY_USER_RESTRICTED_NETWORK) != 0);
     }
 
-    /** @hide */
+    @Hide
     public static final class UidState {
         public int uid;
         public @ProcessState int procState;
@@ -958,7 +956,6 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
     @TestApi
     @NonNull
     public static String resolveNetworkId(@NonNull WifiConfiguration config) {
@@ -966,7 +963,7 @@ public class NetworkPolicyManager {
                 ? config.providerFriendlyName : config.SSID);
     }
 
-    /** @hide */
+    @Hide
     public static String resolveNetworkId(String ssid) {
         return WifiInfo.sanitizeSsid(ssid);
     }
@@ -976,14 +973,14 @@ public class NetworkPolicyManager {
      *
      * @param blockedReasons Value indicating the reasons for why the network access of an UID is
      *                       blocked.
-     * @hide
      */
+    @Hide
     @NonNull
     public static String blockedReasonsToString(int blockedReasons) {
         return DebugUtils.flagsToString(ConnectivityManager.class, "BLOCKED_", blockedReasons);
     }
 
-    /** @hide */
+    @Hide
     @NonNull
     public static String allowedReasonsToString(int allowedReasons) {
         return DebugUtils.flagsToString(NetworkPolicyManager.class, "ALLOWED_", allowedReasons);
@@ -999,7 +996,6 @@ public class NetworkPolicyManager {
      *
      * @param executor The {@link Executor} to run the callback on.
      * @param callback The {@link NetworkPolicyCallback} to be registered.
-     * @hide
      *
      * @deprecated This API is only supported up to Android version
      * {@link Build.VERSION_CODES#VANILLA_ICE_CREAM}. On later versions,
@@ -1032,7 +1028,6 @@ public class NetworkPolicyManager {
      * Unregister a previously registered {@link NetworkPolicyCallback}.
      *
      * @param callback The {@link NetworkPolicyCallback} to be unregistered.
-     * @hide
      *
      * @deprecated This API is only supported up to Android version
      * {@link Build.VERSION_CODES#VANILLA_ICE_CREAM}. On later versions,
@@ -1069,26 +1064,24 @@ public class NetworkPolicyManager {
      *
      * @see #registerNetworkPolicyCallback(Executor, NetworkPolicyCallback)
      * @see #unregisterNetworkPolicyCallback(NetworkPolicyCallback)
-     *
-     * @hide
      */
     @FlaggedApi(Flags.FLAG_DEPRECATE_NETWORK_POLICY_CALLBACK)
     @Deprecated
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     public interface NetworkPolicyCallback {
+
         /**
          * Called when the reason for why the network access of an UID is blocked changes.
          *
          * @param uid The UID for which the blocked status changed.
          * @param blockedReasons Value indicating the reasons for why the network access of an
          *                       UID is blocked.
-         * @hide
          */
         @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
         default void onUidBlockedReasonChanged(int uid, int blockedReasons) {}
     }
 
-    /** @hide */
+    @Hide
     public static class NetworkPolicyCallbackProxy extends Listener {
         private final Executor mExecutor;
         private final NetworkPolicyCallback mCallback;
@@ -1118,7 +1111,7 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
+    @Hide
     public static class SubscriptionCallback {
         /**
          * Notify clients of a new override about a given subscription.
@@ -1142,8 +1135,8 @@ public class NetworkPolicyManager {
 
     /**
      * SubscriptionCallback proxy for SubscriptionCallback object.
-     * @hide
      */
+    @Hide
     public class SubscriptionCallbackProxy extends Listener {
         private final SubscriptionCallback mCallback;
 
@@ -1163,7 +1156,6 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
     @SuppressLint("UnflaggedApi")
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     @RequiresPermission(android.Manifest.permission.OBSERVE_NETWORK_POLICY)
@@ -1179,7 +1171,6 @@ public class NetworkPolicyManager {
         mAllowedTransportsCallbackMap.put(callback, callbackProxy);
     }
 
-    /** @hide */
     @SuppressLint("UnflaggedApi")
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     @RequiresPermission(android.Manifest.permission.OBSERVE_NETWORK_POLICY)
@@ -1194,17 +1185,15 @@ public class NetworkPolicyManager {
         unregisterListener(callbackProxy);
     }
 
-    /** @hide */
     @SuppressLint("UnflaggedApi")
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     public interface AllowedTransportsCallback {
-        /** @hide */
         @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
         default void onUidsAllowedTransportsChanged(@NonNull int[] uids,
                 @NonNull long[] allowedTransports) {}
     }
 
-    /** @hide */
+    @Hide
     public static class AllowedTransportsCallbackProxy extends Listener {
         private final Executor mExecutor;
         private final AllowedTransportsCallback mCallback;
@@ -1232,7 +1221,7 @@ public class NetworkPolicyManager {
         }
     }
 
-    /** @hide */
+    @Hide
     @SuppressLint({"ListenerInterface", "MissingNullability", "RawAidl", "UnflaggedApi"})
     public static class Listener extends INetworkPolicyListener.Stub {
         @Override public void onUidRulesChanged(int uid, int uidRules) { }

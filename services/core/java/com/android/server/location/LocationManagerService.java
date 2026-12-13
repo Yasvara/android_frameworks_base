@@ -86,6 +86,7 @@ import android.location.util.identity.CallerIdentity;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.ICancellationSignal;
 import android.os.PackageTagsList;
 import android.os.ParcelFileDescriptor;
@@ -259,16 +260,10 @@ public class LocationManagerService extends ILocationManager.Stub implements
     private final Context mContext;
     private final Injector mInjector;
     private final LocalService mLocalService;
+    private final Handler mHandler;
 
     private final GeofenceManager mGeofenceManager;
     private volatile @Nullable GnssManagerService mGnssManagerService = null;
-
-// QTI_BEGIN: 2018-04-10: Core: NLP Combo feature
-    private String mComboNlpPackageName;
-    private String mComboNlpReadyMarker;
-    private String mComboNlpScreenMarker;
-// QTI_END: 2018-04-10: Core: NLP Combo feature
-
     private ProxyGeocodeProvider mGeocodeProvider;
 
     private @Nullable ProxyPopulationDensityProvider mPopulationDensityProvider = null;
@@ -301,6 +296,7 @@ public class LocationManagerService extends ILocationManager.Stub implements
         mContext = context.createAttributionContext(ATTRIBUTION_TAG);
         mInjector = injector;
         mLocalService = new LocalService();
+        mHandler = FgThread.getHandler();
         LocalServices.addService(LocationManagerInternal.class, mLocalService);
 
         mGeofenceManager = new GeofenceManager(mContext, injector);
@@ -589,15 +585,6 @@ public class LocationManagerService extends ILocationManager.Stub implements
             Log.e(TAG, "no geocoder provider found");
         }
 
-        mComboNlpPackageName = mContext.getResources().getString(
-// QTI_BEGIN: 2018-04-10: Core: NLP Combo feature
-            com.android.internal.R.string.config_comboNetworkLocationProvider);
-        if (mComboNlpPackageName != null) {
-            mComboNlpReadyMarker = mComboNlpPackageName + ".nlp:ready";
-            mComboNlpScreenMarker = mComboNlpPackageName + ".nlp:screen";
-        }
-
-// QTI_END: 2018-04-10: Core: NLP Combo feature
         long startTime = System.currentTimeMillis();
         setProxyPopulationDensityProvider(
                 ProxyPopulationDensityProvider.createAndRegister(mContext));
@@ -879,9 +866,7 @@ public class LocationManagerService extends ILocationManager.Stub implements
 
     @Override
     public PackageTagsList getAdasAllowlist() {
-        if (Flags.changeGetAdasAllowlistFromHiddenToSystem()) {
-            LocationPermissions.enforceCallingOrSelfAccessBypassAllowlistPermission(mContext);
-        }
+        LocationPermissions.enforceCallingOrSelfAccessBypassAllowlistPermission(mContext);
         return mInjector.getSettingsHelper().getAdasAllowlist();
     }
 
@@ -921,8 +906,17 @@ public class LocationManagerService extends ILocationManager.Stub implements
         ActivityManagerInternal managerInternal =
                 LocalServices.getService(ActivityManagerInternal.class);
         if (managerInternal != null) {
-            managerInternal.logFgsApiBegin(ActivityManager.FOREGROUND_SERVICE_API_TYPE_LOCATION,
-                    Binder.getCallingUid(), Binder.getCallingPid());
+            if (Flags.asynchronousFgsLoggingLms()) {
+                // Capture identity before posting to avoid using system_server identity in handler
+                final int callingUid = Binder.getCallingUid();
+                final int callingPid = Binder.getCallingPid();
+                mHandler.post(() -> managerInternal.logFgsApiBegin(
+                        ActivityManager.FOREGROUND_SERVICE_API_TYPE_LOCATION,
+                        callingUid, callingPid));
+            } else {
+                managerInternal.logFgsApiBegin(ActivityManager.FOREGROUND_SERVICE_API_TYPE_LOCATION,
+                        Binder.getCallingUid(), Binder.getCallingPid());
+            }
         }
         CallerIdentity identity = CallerIdentity.fromBinder(mContext, packageName, attributionTag,
                 listenerId);
@@ -1092,8 +1086,17 @@ public class LocationManagerService extends ILocationManager.Stub implements
         ActivityManagerInternal managerInternal =
                 LocalServices.getService(ActivityManagerInternal.class);
         if (managerInternal != null) {
-            managerInternal.logFgsApiEnd(ActivityManager.FOREGROUND_SERVICE_API_TYPE_LOCATION,
-                            Binder.getCallingUid(), Binder.getCallingPid());
+            if (Flags.asynchronousFgsLoggingLms()) {
+                // Capture identity before posting
+                final int callingUid = Binder.getCallingUid();
+                final int callingPid = Binder.getCallingPid();
+                mHandler.post(() -> managerInternal.logFgsApiEnd(
+                        ActivityManager.FOREGROUND_SERVICE_API_TYPE_LOCATION,
+                        callingUid, callingPid));
+            } else {
+                managerInternal.logFgsApiEnd(ActivityManager.FOREGROUND_SERVICE_API_TYPE_LOCATION,
+                        Binder.getCallingUid(), Binder.getCallingPid());
+            }
         }
         for (LocationProviderManager manager : mProviderManagers) {
             manager.unregisterLocationRequest(listener);
@@ -1401,6 +1404,15 @@ public class LocationManagerService extends ILocationManager.Stub implements
     public void setExtraLocationControllerPackage(String packageName) {
         super.setExtraLocationControllerPackage_enforcePermission();
 
+        if (Flags.preventExtraLocationControllerSandboxEscape()) {
+            // Block PCC and SdkSandbox from setting the package
+            if (Process.isPrivateComputeCoreUid(Binder.getCallingUid())
+                    || Process.isSdkSandboxUid(Binder.getCallingUid())) {
+                throw new SecurityException(
+                        "Sandboxed callers may not set the location controller extra package");
+            }
+        }
+
         synchronized (mLock) {
             mExtraLocationControllerPackage = packageName;
         }
@@ -1417,6 +1429,14 @@ public class LocationManagerService extends ILocationManager.Stub implements
     @Override
     public void setExtraLocationControllerPackageEnabled(boolean enabled) {
         super.setExtraLocationControllerPackageEnabled_enforcePermission();
+
+        if (Flags.preventExtraLocationControllerSandboxEscape()) {
+            if (Process.isPrivateComputeCoreUid(Binder.getCallingUid())
+                    || Process.isSdkSandboxUid(Binder.getCallingUid())) {
+                throw new SecurityException(
+                        "Sandboxed callers may not enable the location controller extra package");
+            }
+        }
 
         synchronized (mLock) {
             mExtraLocationControllerPackageEnabled = enabled;

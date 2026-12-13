@@ -1535,7 +1535,7 @@ static jlong android_media_AudioTrack_flushFromFrame(JNIEnv* env, jobject thiz, 
         return (jint)AUDIO_JAVA_ERROR;
     }
     auto aidlFlushFromFrameAccuracy = javaInt2FlushFromFrameAccuracy(accuracy);
-    if (!aidlFlushFromFrameAccuracy.ok()) {
+    if (!aidlFlushFromFrameAccuracy.has_value()) {
         jniThrowExceptionFmt(env, "java/lang/IllegalArgumentException",
                              "Illegal flush from frame accuracy = %d", accuracy);
         return (jlong)AUDIO_JAVA_ERROR;
@@ -1547,6 +1547,11 @@ static jlong android_media_AudioTrack_flushFromFrame(JNIEnv* env, jobject thiz, 
         return (jlong)result;
     } else if (status == BAD_VALUE) {
         jniThrowException(env, "java/lang/IllegalArgumentException", "Illegal value");
+        return (jlong)AUDIO_JAVA_ERROR;
+    } else if (status == NOT_ENOUGH_DATA) {
+        jniThrowExceptionFmt(env, "java/lang/IllegalStateException",
+                             "Unable to flush from frame accuracy=%d, pos=%jd", accuracy,
+                             (int64_t)positionInFrames);
         return (jlong)AUDIO_JAVA_ERROR;
     } else {
         jniThrowException(env, "java/lang/UnsupportedOperationException",

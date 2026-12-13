@@ -35,13 +35,8 @@ import android.content.pm.ResolveInfo;
 import android.content.res.Resources;
 import android.Manifest;
 import android.media.AudioManager;
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-import android.net.wifi.ScanResult;
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-import android.net.wifi.WifiManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
@@ -79,7 +74,6 @@ import com.android.systemui.statusbar.policy.DataSaverController;
 import com.android.systemui.statusbar.policy.DataSaverController.Listener;
 import com.android.systemui.statusbar.policy.DeviceProvisionedController;
 import com.android.systemui.statusbar.policy.DeviceProvisionedController.DeviceProvisionedListener;
-import com.android.systemui.statusbar.policy.FiveGServiceClient;
 import com.android.systemui.statusbar.policy.HotspotController;
 import com.android.systemui.statusbar.policy.KeyguardStateController;
 import com.android.systemui.statusbar.policy.LocationController;
@@ -94,7 +88,6 @@ import com.android.systemui.statusbar.policy.domain.model.ZenModeInfo;
 import com.android.systemui.util.RingerModeTracker;
 import com.android.systemui.util.kotlin.JavaAdapter;
 import com.android.systemui.util.time.DateFormatUtil;
-import com.qti.extphone.AuxiliaryRadioIconInfo;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -175,14 +168,15 @@ public class PhoneStatusBarPolicy
     private final PrivacyLogger mPrivacyLogger;
     private final ZenModeInteractor mZenModeInteractor;
     private final ConnectivityManager mConnectivityManager;
+    private final PackageManager mPackageManager;
 
     private boolean mZenVisible;
     private boolean mVibrateVisible;
     private boolean mMuteVisible;
     private boolean mCurrentUserSetup;
+    private boolean mHasCallingFeature;
 
     private boolean mProfileIconVisible = false;
-    private final String mSlotTurboDsda;
     private boolean mFirewallVisible = false;
 
     private int mLastResumedActivityUid = -1;
@@ -190,10 +184,9 @@ public class PhoneStatusBarPolicy
     private BluetoothController mBluetooth;
     private AlarmClockInfo mNextAlarm;
 
-    private final FiveGServiceClient mFiveGServiceClient;
-
     @Inject
-    public PhoneStatusBarPolicy(Context context, StatusBarIconController iconController,
+    public PhoneStatusBarPolicy(Context context, PackageManager packageManager,
+            StatusBarIconController iconController,
             CommandQueue commandQueue, BroadcastDispatcher broadcastDispatcher,
             @Main Executor mainExecutor, @UiBackground Executor uiBgExecutor, @Main Looper looper,
             @Main Resources resources,
@@ -214,7 +207,7 @@ public class PhoneStatusBarPolicy
             PrivacyLogger privacyLogger,
             ConnectedDisplayInteractor connectedDisplayInteractor,
             ZenModeInteractor zenModeInteractor,
-            JavaAdapter javaAdapter, FiveGServiceClient fiveGServiceClient
+            JavaAdapter javaAdapter
     ) {
         mContext = context;
         mIconController = iconController;
@@ -245,9 +238,8 @@ public class PhoneStatusBarPolicy
         mRingerModeTracker = ringerModeTracker;
         mPrivacyLogger = privacyLogger;
         mZenModeInteractor = zenModeInteractor;
+        mPackageManager = packageManager;
         mJavaAdapter = javaAdapter;
-        mFiveGServiceClient = fiveGServiceClient;
-        mSlotTurboDsda = resources.getString(R.string.status_bar_turbo_dsda);
         mConnectivityManager = context.getSystemService(ConnectivityManager.class);
 
         mSlotConnectedDisplay = resources.getString(
@@ -300,6 +292,9 @@ public class PhoneStatusBarPolicy
         mUserTracker.addCallback(mUserSwitchListener, mMainExecutor);
 
         // TTY status
+        mHasCallingFeature =
+            mPackageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_CALLING);
+
         updateTTY();
 
         // bluetooth status
@@ -371,12 +366,9 @@ public class PhoneStatusBarPolicy
         mIconController.setIcon(mSlotScreenRecord, R.drawable.stat_sys_screen_record, null);
         mIconController.setIconVisibility(mSlotScreenRecord, false);
 
-        mIconController.setIcon(mSlotTurboDsda, R.drawable.ic_turbo_dsda, null);
-        mIconController.setIconVisibility(mSlotTurboDsda, false);
         // firewall
         mIconController.setIcon(mSlotFirewall, R.drawable.stat_sys_firewall, null);
         mIconController.setIconVisibility(mSlotFirewall, mFirewallVisible);
-
         mRotationLockController.addCallback(this);
         mBluetooth.addCallback(this);
         mProvisionedController.addCallback(this);
@@ -395,10 +387,6 @@ public class PhoneStatusBarPolicy
         mLocationController.addCallback(this);
         mJavaAdapter.alwaysCollectFlow(mConnectedDisplayInteractor.getConnectedDisplayState(),
                 this::onConnectedDisplayAvailabilityChanged);
-        if (mFiveGServiceClient != null) {
-            mFiveGServiceClient.registerAuxiliaryListener(mAuxiliaryListener);
-        }
-
 
         mCommandQueue.addCallback(this);
     }
@@ -553,7 +541,7 @@ public class PhoneStatusBarPolicy
     }
 
     private final void updateTTY() {
-        if (mTelecomManager == null) {
+        if (mTelecomManager == null || !mHasCallingFeature) {
             updateTTY(TelecomManager.TTY_MODE_OFF);
         } else {
             updateTTY(mTelecomManager.getCurrentTtyMode());
@@ -744,13 +732,6 @@ public class PhoneStatusBarPolicy
     private final HotspotController.Callback mHotspotCallback = new HotspotController.Callback() {
         @Override
         public void onHotspotChanged(boolean enabled, int numDevices) {
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-            mIconController.setIconVisibility(mSlotHotspot, enabled);
-        }
-        @Override
-        public void onHotspotChanged(boolean enabled, int numDevices, int standard) {
-            updateHotspotIcon(standard);
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
             mIconController.setIconVisibility(mSlotHotspot, enabled);
         }
     };
@@ -929,28 +910,6 @@ public class PhoneStatusBarPolicy
         }
     };
 
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-    private void updateHotspotIcon(int standard) {
-        if (standard == ScanResult.WIFI_STANDARD_11AX) {
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-            mIconController.setIcon(mSlotHotspot, R.drawable.stat_sys_wifi_6_hotspot,
-                mResources.getString(R.string.accessibility_status_bar_hotspot));
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-        } else if (standard == ScanResult.WIFI_STANDARD_11AC) {
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-            mIconController.setIcon(mSlotHotspot, R.drawable.stat_sys_wifi_5_hotspot,
-                mResources.getString(R.string.accessibility_status_bar_hotspot));
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-        } else if (standard == ScanResult.WIFI_STANDARD_11N) {
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-            mIconController.setIcon(mSlotHotspot, R.drawable.stat_sys_wifi_4_hotspot,
-                mResources.getString(R.string.accessibility_status_bar_hotspot));
-        } else {
-            mIconController.setIcon(mSlotHotspot, R.drawable.stat_sys_hotspot,
-                mResources.getString(R.string.accessibility_status_bar_hotspot));
-        }
-    }
-
     private void onConnectedDisplayAvailabilityChanged(ConnectedDisplayInteractor.State state) {
         boolean visible = state != ConnectedDisplayInteractor.State.DISCONNECTED;
 
@@ -960,17 +919,4 @@ public class PhoneStatusBarPolicy
 
         mIconController.setIconVisibility(mSlotConnectedDisplay, visible);
     }
-
-    private final FiveGServiceClient.AuxiliaryListener mAuxiliaryListener =
-            new FiveGServiceClient.AuxiliaryListener() {
-        @Override
-        public void onAuxiliaryRadioIconInfoChange(AuxiliaryRadioIconInfo auxIconInfo) {
-            mHandler.post(() -> {
-                Log.d(TAG, "onAuxiliaryRadioIconInfoChange: " + auxIconInfo.getDsdaCategory());
-                mIconController.setIconVisibility(mSlotTurboDsda,
-                    auxIconInfo.getDsdaCategory() == AuxiliaryRadioIconInfo.DSDA_CATEGORY_TURBO);
-                }
-            );
-        }
-    };
 }

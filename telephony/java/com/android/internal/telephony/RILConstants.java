@@ -16,14 +16,13 @@
 
 package com.android.internal.telephony;
 
+import android.annotation.Hide;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.sysprop.TelephonyProperties;
 
 import java.util.Optional;
 
-/**
- * @hide
- */
+@Hide
 public interface RILConstants {
     // From the top of ril.cpp
     int RIL_ERRNO_INVALID_RESPONSE = -1;
@@ -555,9 +554,6 @@ public interface RILConstants {
     int RIL_REQUEST_STOP_PRIORITIZED_NETWORK_SCAN = 263;
     int RIL_REQUEST_REBOOT_MODEM = 264;
 
-    /* RIL Request to get newly supported radio
-       capabilities include 5G SA*/
-    int RIL_REQUEST_GET_ENHANCED_RADIO_CAPABILITY = 600;
     /* Responses begin */
     int RIL_RESPONSE_ACKNOWLEDGEMENT = 800;
 

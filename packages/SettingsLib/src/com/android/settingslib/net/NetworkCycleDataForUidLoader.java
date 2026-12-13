@@ -73,10 +73,7 @@ public class NetworkCycleDataForUidLoader extends
                     builder.setBackgroundUsage(totalUsage - totalForeground)
                         .setForegroundUsage(totalForeground);
                 }
-                NetworkCycleDataForUid mQtiObject = builder.build();
-                if (mQtiObject.getBackgroudUsage() >= 0) {
-                    mData.add(mQtiObject);
-                }
+                mData.add(builder.build());
             }
         } catch (Exception e) {
             Log.e(TAG, "Exception querying network detail.", e);

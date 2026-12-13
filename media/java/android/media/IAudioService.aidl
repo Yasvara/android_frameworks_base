@@ -302,11 +302,6 @@ interface IAudioService {
 
     int getCurrentAudioFocus(in @nullable IBinder focusEnvToken);
 
-// QTI_BEGIN: 2024-07-18: Audio: Route SCO related params through AudioDeviceBroker to AHAL
-    void setSwbParameters(in String keyValuePairs);
-    void setScoParameters(in String name, boolean hasNrecEnabled, boolean hasWbsEnabled);
-
-// QTI_END: 2024-07-18: Audio: Route SCO related params through AudioDeviceBroker to AHAL
     void startBluetoothSco(IBinder cb, int targetSdkVersion,
             in AttributionSource attributionSource);
     void startBluetoothScoVirtualCall(IBinder cb, in AttributionSource attributionSource);
@@ -337,11 +332,6 @@ interface IAudioService {
     @EnforcePermission("MODIFY_AUDIO_ROUTING")
     void setWiredDeviceConnectionState(in AudioDeviceAttributes aa, int state, String caller);
 
-// QTI_BEGIN: 2019-06-20: Audio: Revert the change: AudioService: remove dead BT code.
-    void handleBluetoothA2dpActiveDeviceChange(in BluetoothDevice device,
-            int state, int profile, boolean suppressNoisyIntent, int a2dpVolume);
-
-// QTI_END: 2019-06-20: Audio: Revert the change: AudioService: remove dead BT code.
     @UnsupportedAppUsage
     AudioRoutesInfo startWatchingRoutes(in IAudioRoutesObserver observer);
 
@@ -397,7 +387,7 @@ interface IAudioService {
     oneway void setCsdAsAFeatureEnabled(boolean csdToggleValue);
 
     @EnforcePermission("MODIFY_AUDIO_SETTINGS_PRIVILEGED")
-    boolean setBluetoothAudioDeviceCategory(in String address, int deviceCategory);
+    boolean setBluetoothAudioDeviceCategory(in String address, int deviceCategory, boolean isFixed);
 
     @EnforcePermission("MODIFY_AUDIO_SETTINGS_PRIVILEGED")
     int getBluetoothAudioDeviceCategory(in String address);
@@ -417,6 +407,7 @@ interface IAudioService {
 
     oneway void unregisterAudioPolicyAsync(in IAudioPolicyCallback pcb);
 
+    @EnforcePermission("MODIFY_AUDIO_ROUTING")
     List<AudioMix> getRegisteredPolicyMixes();
 
     void unregisterAudioPolicy(in IAudioPolicyCallback pcb);
@@ -561,11 +552,6 @@ interface IAudioService {
 
     @EnforcePermission("MODIFY_AUDIO_ROUTING")
     oneway void setMultiAudioFocusEnabled(in boolean enabled);
-
-// QTI_BEGIN: 2021-05-17: Audio: Add HDR restore param functionality in AudioService
-    void cacheParameters(in String keyValuePairs);
-
-// QTI_END: 2021-05-17: Audio: Add HDR restore param functionality in AudioService
 
     boolean isMultiAudioFocusEnabled();
 
@@ -877,9 +863,9 @@ interface IAudioService {
     @JavaPassthrough(annotation="@android.annotation.RequiresPermission(android.Manifest.permission.MODIFY_AUDIO_SETTINGS_PRIVILEGED)")
     FadeManagerConfiguration getFadeManagerConfigurationForFocusLoss();
 
-    @EnforcePermission("QUERY_AUDIO_STATE")
-    @JavaPassthrough(annotation="@android.annotation.RequiresPermission(android.Manifest.permission.QUERY_AUDIO_STATE)")
-    boolean shouldNotificationSoundPlay(in AudioAttributes aa);
+    @EnforcePermission(anyOf={"MODIFY_PHONE_STATE", "MODIFY_AUDIO_SETTINGS_PRIVILEGED", "QUERY_AUDIO_STATE"})
+    @JavaPassthrough(annotation="@android.annotation.RequiresPermission(anyOf={android.Manifest.permission.MODIFY_PHONE_STATE, android.Manifest.permission.MODIFY_AUDIO_SETTINGS_PRIVILEGED, android.Manifest.permission.QUERY_AUDIO_STATE})")
+    boolean shouldSonificationPlay(in AudioAttributes aa);
 
     @EnforcePermission("MODIFY_AUDIO_SETTINGS_PRIVILEGED")
     @JavaPassthrough(annotation="@android.annotation.RequiresPermission(android.Manifest.permission.MODIFY_AUDIO_SETTINGS_PRIVILEGED)")
@@ -907,4 +893,8 @@ interface IAudioService {
     @EnforcePermission("MODIFY_PHONE_STATE")
     IAudioModeSession createAudioModeSession(in AudioModeSessionRequest request,
             in IAudioModeSessionCallback callback);
+
+    @EnforcePermission("MODIFY_PHONE_STATE")
+    @JavaPassthrough(annotation="@android.annotation.RequiresPermission(android.Manifest.permission.MODIFY_PHONE_STATE)")
+    int getModeSessionSupport();
 }

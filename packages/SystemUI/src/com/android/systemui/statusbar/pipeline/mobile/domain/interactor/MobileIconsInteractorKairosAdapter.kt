@@ -13,7 +13,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 package com.android.systemui.statusbar.pipeline.mobile.domain.interactor
+
 import android.content.Context
 import com.android.settingslib.SignalIcon
 import com.android.settingslib.mobile.MobileMappings
@@ -30,7 +32,6 @@ import com.android.systemui.kairos.util.nameTag
 import com.android.systemui.log.table.TableLogBuffer
 import com.android.systemui.log.table.TableLogBufferFactory
 import com.android.systemui.statusbar.pipeline.mobile.StatusBarMobileIconKairos
-import com.android.systemui.statusbar.pipeline.mobile.data.model.MobileIconCustomizationMode
 import com.android.systemui.statusbar.pipeline.mobile.data.model.NetworkNameModel
 import com.android.systemui.statusbar.pipeline.mobile.data.model.SubscriptionModel
 import com.android.systemui.statusbar.pipeline.mobile.data.repository.MobileConnectionsRepository
@@ -42,8 +43,7 @@ import com.android.systemui.statusbar.pipeline.mobile.domain.model.SignalIconMod
 import com.android.systemui.statusbar.pipeline.mobile.util.MobileMappingsProxy
 import com.android.systemui.statusbar.pipeline.shared.data.model.DataActivityModel
 import com.android.systemui.statusbar.policy.data.repository.UserSetupRepository
-import com.android.systemui.util.lifecycle.kairos.KairosBuilder
-import com.android.systemui.util.lifecycle.kairos.kairosBuilder
+import com.android.systemui.util.lifecycle.kairos.BaseKairosActivatableWithBuilder
 import com.android.systemui.utils.coroutines.flow.flatMapLatestConflated
 import dagger.Provides
 import dagger.multibindings.ElementsIntoSet
@@ -55,7 +55,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.MutableStateFlow
+
 @SysUISingleton
 class MobileIconsInteractorKairosAdapter
 @Inject
@@ -69,16 +69,18 @@ constructor(
     mobileMappingsProxy: MobileMappingsProxy,
     private val userSetupRepo: UserSetupRepository,
     private val logFactory: TableLogBufferFactory,
-) : MobileIconsInteractor, KairosBuilder by kairosBuilder() {
-    private val interactorsBySubIdK = buildIncremental {
-        kairosInteractor.icons
-            .mapValues { (subId, interactor) ->
-                buildSpec { MobileIconInteractorKairosAdapter(interactor) }
-            }
-            .applyLatestSpecForKey(
-                name = nameTag("MobileIconsInteractorKairosAdapter.interactorsBySubIdK")
-            )
-    }
+) : MobileIconsInteractor, BaseKairosActivatableWithBuilder() {
+
+    private val interactorsBySubIdK =
+        builder.buildIncremental {
+            kairosInteractor.icons
+                .mapValues { (subId, interactor) ->
+                    buildSpec { MobileIconInteractorKairosAdapter(interactor) }
+                }
+                .applyLatestSpecForKey(
+                    name = nameTag("MobileIconsInteractorKairosAdapter.interactorsBySubIdK")
+                )
+        }
 
     private val interactorsBySubId: StateFlow<Map<Int, MobileIconInteractor>> =
         interactorsBySubIdK
@@ -87,8 +89,10 @@ constructor(
                 nameTag("MobileIconsInteractorKairosAdapter.interactorsBySubId"),
             )
             .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
     override val defaultDataSubId: Flow<Int?>
         get() = repo.defaultDataSubId
+
     override val mobileIsDefault: StateFlow<Boolean> =
         kairosInteractor.mobileIsDefault
             .toColdConflatedFlow(
@@ -96,16 +100,19 @@ constructor(
                 nameTag("MobileIconsInteractorKairosAdapter.mobileIsDefault"),
             )
             .stateIn(scope, SharingStarted.WhileSubscribed(), repo.mobileIsDefault.value)
+
     override val filteredSubscriptions: Flow<List<SubscriptionModel>> =
         kairosInteractor.filteredSubscriptions.toColdConflatedFlow(
             kairosNetwork,
             nameTag("MobileIconsInteractorKairosAdapter.filteredSubscriptions"),
         )
+
     override val icons: StateFlow<List<MobileIconInteractor>> =
         interactorsBySubIdK
             .map { it.values.toList() }
             .toColdConflatedFlow(kairosNetwork, nameTag("MobileIconsInteractorKairosAdapter.icons"))
             .stateIn(scope, SharingStarted.WhileSubscribed(), emptyList())
+
     override val isStackable: StateFlow<Boolean> =
         kairosInteractor.isStackable
             .toColdConflatedFlow(
@@ -113,8 +120,10 @@ constructor(
                 nameTag("MobileIconsInteractorKairosAdapter.isStackable"),
             )
             .stateIn(scope, SharingStarted.WhileSubscribed(), false)
+
     override val activeMobileDataSubscriptionId: StateFlow<Int?>
         get() = repo.activeMobileDataSubscriptionId
+
     override val activeDataConnectionHasDataEnabled: StateFlow<Boolean> =
         kairosInteractor.activeDataConnectionHasDataEnabled
             .toColdConflatedFlow(
@@ -122,6 +131,7 @@ constructor(
                 nameTag("MobileIconsInteractorKairosAdapter.activeDataConnectionHasDataEnabled"),
             )
             .stateIn(scope, SharingStarted.WhileSubscribed(), false)
+
     override val activeDataIconInteractor: StateFlow<MobileIconInteractor?> =
         combine(repoK.activeMobileDataSubscriptionId, interactorsBySubIdK) { subId, interactors ->
                 interactors[subId]
@@ -156,6 +166,7 @@ constructor(
                 nameTag("MobileIconsInteractorKairosAdapter.alwaysShowDataRatIcon"),
             )
             .stateIn(scope, SharingStarted.WhileSubscribed(), false)
+
     override val alwaysUseCdmaLevel: StateFlow<Boolean> =
         kairosInteractor.alwaysUseCdmaLevel
             .toColdConflatedFlow(
@@ -163,6 +174,7 @@ constructor(
                 nameTag("MobileIconsInteractorKairosAdapter.alwaysUseCdmaLevel"),
             )
             .stateIn(scope, SharingStarted.WhileSubscribed(), false)
+
     override val isSingleCarrier: StateFlow<Boolean> =
         kairosInteractor.isSingleCarrier
             .toColdConflatedFlow(
@@ -170,6 +182,7 @@ constructor(
                 nameTag("MobileIconsInteractorKairosAdapter.isSingleCarrier"),
             )
             .stateIn(scope, SharingStarted.WhileSubscribed(), false)
+
     override val defaultMobileIconMapping: StateFlow<Map<String, SignalIcon.MobileIconGroup>> =
         kairosInteractor.defaultMobileIconMapping
             .toColdConflatedFlow(
@@ -177,6 +190,7 @@ constructor(
                 nameTag("MobileIconsInteractorKairosAdapter.defaultMobileIconMapping"),
             )
             .stateIn(scope, SharingStarted.WhileSubscribed(), emptyMap())
+
     override val defaultMobileIconGroup: StateFlow<SignalIcon.MobileIconGroup> =
         kairosInteractor.defaultMobileIconGroup
             .toColdConflatedFlow(
@@ -188,6 +202,7 @@ constructor(
                 SharingStarted.WhileSubscribed(),
                 mobileMappingsProxy.getDefaultIcons(MobileMappings.Config.readConfig(context)),
             )
+
     override val isDefaultConnectionFailed: StateFlow<Boolean> =
         kairosInteractor.isDefaultConnectionFailed
             .toColdConflatedFlow(
@@ -195,8 +210,10 @@ constructor(
                 nameTag("MobileIconsInteractorKairosAdapter.isDefaultConnectionFailed"),
             )
             .stateIn(scope, SharingStarted.WhileSubscribed(), false)
+
     override val isUserSetUp: StateFlow<Boolean>
         get() = userSetupRepo.isUserSetUp
+
     override val isForceHidden: Flow<Boolean> =
         kairosInteractor.isForceHidden
             .toColdConflatedFlow(
@@ -204,14 +221,9 @@ constructor(
                 nameTag("MobileIconsInteractorKairosAdapter.isForceHidden"),
             )
             .stateIn(scope, SharingStarted.WhileSubscribed(), false)
+
     override val isDeviceInEmergencyCallsOnlyMode: Flow<Boolean>
         get() = repo.isDeviceEmergencyCallCapable
-
-    override val showVowifiIcon = MutableStateFlow(false)
-    override val showVolteIcon = MutableStateFlow(false)
-    override val networkTypeIconCustomization = MutableStateFlow(MobileIconCustomizationMode())
-    override val hideNoInternetState = MutableStateFlow(false)
-    override val alwaysUseRsrpLevelForLte = MutableStateFlow(false)
 
     override fun getMobileConnectionInteractorForSubId(subId: Int): MobileIconInteractor =
         object : MobileIconInteractor {
@@ -236,19 +248,6 @@ constructor(
             override val isSingleCarrier: Flow<Boolean> = latest { isSingleCarrier }
             override val isRoaming: Flow<Boolean> = latest { isRoaming }
             override val isForceHidden: Flow<Boolean> = latest { isForceHidden }
-
-            override val isConnectionFailed = latest { isConnectionFailed }
-            override val customizedNetworkName = latest { customizedNetworkName }
-            override val customizedCarrierName = latest { customizedCarrierName }
-            override val customizedIcon = latest { customizedIcon }
-            override val voWifiAvailable = latest { voWifiAvailable }
-            override val showVowifiIcon = latest { showVowifiIcon }
-            override val imsInfo = latest { imsInfo }
-            override val showVolteIcon = latest { showVolteIcon }
-            override val networkTypeIconCustomization = latest { networkTypeIconCustomization }
-            override val hideNoInternetState = latest { hideNoInternetState }
-            override val alwaysUseRsrpLevelForLte = latest { alwaysUseRsrpLevelForLte }
-
             override val isAllowedDuringAirplaneMode: Flow<Boolean> = latest {
                 isAllowedDuringAirplaneMode
             }

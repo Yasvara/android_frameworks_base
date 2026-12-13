@@ -16,10 +16,12 @@
 
 package com.android.systemui.statusbar.pipeline.mobile.ui.viewmodel
 
+import android.content.Context
 import com.android.systemui.common.shared.model.Icon
 import com.android.systemui.lifecycle.HydratedActivatable
 import com.android.systemui.statusbar.pipeline.mobile.domain.model.SignalIconModel
 import com.android.systemui.statusbar.pipeline.mobile.ui.model.MobileContentDescription
+import com.android.systemui.statusbar.pipeline.mobile.ui.model.NetworkType
 
 class MobileIconStateImpl(viewModel: MobileIconViewModelCommon) :
     MobileIconState,
@@ -30,15 +32,12 @@ class MobileIconStateImpl(viewModel: MobileIconViewModelCommon) :
     override val contentDescription: MobileContentDescription? by
         viewModel.contentDescription.hydratedStateOf(null)
     override val roaming: Boolean by viewModel.roaming.hydratedStateOf(false)
-    override val networkTypeIcon: Icon.Resource? by viewModel.networkTypeIcon.hydratedStateOf(null)
+    override val mobileContext: Context = viewModel.mobileContext
+    override val networkTypeIcon: NetworkType? by viewModel.networkTypeIcon.hydratedStateOf(null)
     override val networkTypeBackground: Icon.Resource? by
         viewModel.networkTypeBackground.hydratedStateOf()
     override val activityInVisible: Boolean by viewModel.activityInVisible.hydratedStateOf(false)
     override val activityOutVisible: Boolean by viewModel.activityOutVisible.hydratedStateOf(false)
     override val activityContainerVisible: Boolean by
         viewModel.activityContainerVisible.hydratedStateOf(false)
-    override val volteId: Int by viewModel.volteId.hydratedStateOf(0)
-    override val showSignalStrengthIcon: Boolean by
-        viewModel.showSignalStrengthIcon.hydratedStateOf(true)
-
 }

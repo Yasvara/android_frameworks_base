@@ -1409,6 +1409,14 @@
             </intent-filter>
         </activity>
 
+        <activity android:name="android.view.ViewContentCaptureTestActivity" android:label="ViewContentCaptureTestActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.FRAMEWORK_INSTRUMENTATION_TEST" />
+            </intent-filter>
+        </activity>
+
         <activity android:name="android.app.Activity" android:label="Empty Activity"
             android:exported="true">
             <intent-filter>
@@ -1578,6 +1586,26 @@
         <service
             android:name="com.android.internal.infra.ServiceConnectorTest$TestService"
             android:process=":ServiceConnectorRemoteService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BIND_TEST_SERVICE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="com.android.internal.infra.AbstractRemoteServiceTest$TestPccService"
+            android:process=":AbstractRemoteServiceRemotePccService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BIND_TEST_SERVICE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="com.android.internal.infra.AbstractRemoteServiceTest$TestNonPccService"
+            android:process=":AbstractRemoteServiceRemoteNonPccService"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BIND_TEST_SERVICE" />

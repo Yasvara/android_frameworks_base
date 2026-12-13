@@ -56,6 +56,7 @@ class FakeConfigActivity : Activity() {
     }
 }
 
+@android.platform.test.annotations.DisabledOnRavenwood
 @RunWith(AndroidJUnit4::class)
 class AppWidgetConfigActivityProxyTest {
 
@@ -96,6 +97,73 @@ class AppWidgetConfigActivityProxyTest {
             val resultData = scenario.result.resultData
             assertThat(resultData.flags).isEqualTo(0)
             assertThat(resultData.data).isNull()
+        }
+    }
+
+    @Test
+    fun onCreate_nullTargetIntent_finishesActivity() {
+        val intent = Intent(Intent.ACTION_MAIN)
+        intent.component = PROXY_COMPONENT
+        // Intent.EXTRA_INTENT is not set
+
+        launchActivityForResult<AppWidgetConfigActivityProxy>(intent).use { scenario ->
+            // Verifies that the proxy finishes immediately if the target intent is missing
+            assertThat(scenario.result.resultCode).isEqualTo(Activity.RESULT_CANCELED)
+        }
+    }
+
+    @Test
+    fun onCreate_nullTargetComponent_handlesGracefully() {
+        val intent = Intent(Intent.ACTION_MAIN)
+        intent.component = PROXY_COMPONENT
+
+        val targetIntent = Intent("com.example.ACTION_CONFIG")
+        // No component set on targetIntent
+        intent.putExtra(Intent.EXTRA_INTENT, targetIntent)
+
+        launchActivityForResult<AppWidgetConfigActivityProxy>(intent).use { scenario ->
+            // Verifies that a null component skips task description setup and handles
+            // activity not found
+            assertThat(scenario.result.resultCode).isEqualTo(Activity.RESULT_CANCELED)
+        }
+    }
+
+    @Test
+    fun onCreate_invalidTargetComponent_handlesGracefully() {
+        val intent = Intent(Intent.ACTION_MAIN)
+        intent.component = PROXY_COMPONENT
+
+        val targetIntent = Intent()
+        targetIntent.component = ComponentName(
+            "com.android.frameworks.coretests",
+            "com.example.NonExistentActivity"
+        )
+        intent.putExtra(Intent.EXTRA_INTENT, targetIntent)
+
+        launchActivityForResult<AppWidgetConfigActivityProxy>(intent).use { scenario ->
+            // Verifies that an invalid component catches NameNotFoundException during task
+            // description setup
+            // and handles activity not found
+            assertThat(scenario.result.resultCode).isEqualTo(Activity.RESULT_CANCELED)
+        }
+    }
+
+    @Test
+    fun onCreate_validTargetComponent_launchesTargetSuccessfully() {
+        val intent = Intent(Intent.ACTION_MAIN)
+        intent.component = PROXY_COMPONENT
+
+        val targetIntent = Intent()
+        targetIntent.component = ComponentName(
+            "com.android.frameworks.coretests",
+            FakeConfigActivity::class.java.name
+        )
+        intent.putExtra(Intent.EXTRA_INTENT, targetIntent)
+
+        launchActivityForResult<AppWidgetConfigActivityProxy>(intent).use { scenario ->
+            // Verifies that when a valid component is passed, the proxy sets task description
+            // correctly and launches the target config activity without error.
+            assertThat(scenario.result.resultCode).isEqualTo(Activity.RESULT_OK)
         }
     }
 

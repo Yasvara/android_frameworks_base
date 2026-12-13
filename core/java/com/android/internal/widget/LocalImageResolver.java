@@ -259,7 +259,7 @@ public class LocalImageResolver {
     }
 
     private static void onHeaderDecoded(ImageDecoder decoder, ImageDecoder.ImageInfo info,
-            int maxWidth, int maxHeight) {
+            int maxWidth, int maxHeight) throws RuntimeException {
         checkHeader(info);
         final Size size = info.getSize();
 
@@ -271,7 +271,7 @@ public class LocalImageResolver {
         decoder.setTargetSampleSize(getPowerOfTwoForSampleRatio(ratio));
     }
 
-    private static void checkHeader(ImageDecoder.ImageInfo info) {
+    private static void checkHeader(ImageDecoder.ImageInfo info) throws RuntimeException {
         final Size size = info.getSize();
 
         final String mimeType = info.getMimeType();

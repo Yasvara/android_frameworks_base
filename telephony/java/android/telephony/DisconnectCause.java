@@ -14,19 +14,12 @@
  * limitations under the License.
  */
 
-/*
- * Changes from Qualcomm Technologies, Inc. are provided under the following license:
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
- */
-
 package android.telephony;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.compat.annotation.UnsupportedAppUsage;
-
-import com.android.internal.telephony.flags.Flags;
 
 /**
  * Describes the cause of a disconnected call. Those disconnect causes can be converted into a more
@@ -112,10 +105,11 @@ public final class DisconnectCause {
     public static final int CDMA_ACCESS_BLOCKED            = 35;
     /** Unknown error or not specified */
     public static final int ERROR_UNSPECIFIED              = 36;
+
     /**
      * Only emergency numbers are allowed, but we tried to dial a non-emergency number.
-     * @hide
      */
+    @Hide
     // TODO: This should be the same as NOT_EMERGENCY
     public static final int EMERGENCY_ONLY                 = 37;
     /**
@@ -130,6 +124,7 @@ public final class DisconnectCause {
      * We tried to call a voicemail: URI but the device has no voicemail number configured.
      */
     public static final int VOICEMAIL_NUMBER_MISSING       = 40;
+
     /**
      * This status indicates that InCallScreen should display the
      * CDMA-specific "call lost" dialog.  (If an outgoing call fails,
@@ -140,10 +135,10 @@ public final class DisconnectCause {
      * needs to be triggered by a *disconnect* event, rather than when
      * the InCallScreen first comes to the foreground.  For now we use
      * the needToShowCallLostDialog field for this (see below.)
-     *
-     * @hide
      */
+    @Hide
     public static final int CDMA_CALL_LOST                 = 41;
+
     /**
      * This status indicates that the call was placed successfully,
      * but additionally, the InCallScreen needs to display the
@@ -160,9 +155,8 @@ public final class DisconnectCause {
      * TODO: Rethink where the best place to put this is. It is not a notification
      * of a failure of the connection -- it is an additional message that accompanies
      * a successful connection giving the user important information about what happened.
-     *
-     * @hide
      */
+    @Hide
     public static final int EXITED_ECM                     = 42;
 
     /**
@@ -374,135 +368,17 @@ public final class DisconnectCause {
      */
     public static final int SATELLITE_ENABLED = 82;
 
-    /** @hide */
-    public static final int BEARER_CAPABILITY_UNAVAILABLE = 83;
-    /** @hide */
-    public static final int SERVICE_OPTION_NOT_AVAILABLE = 84;
-    /** @hide */
-    public static final int BEARER_SERVICE_NOT_IMPLEMENTED = 85;
-    /** @hide */
-    public static final int REQUESTED_FACILITY_NOT_IMPLEMENTED = 86;
-    /** @hide */
-    public static final int ONLY_DIGITAL_INFORMATION_BEARER_AVAILABLE = 87;
-    /** @hide */
-    public static final int SERVICE_OR_OPTION_NOT_IMPLEMENTED = 88;
-    /** @hide */
-    public static final int INVALID_TRANSACTION_IDENTIFIER = 89;
-    /** @hide */
-    public static final int USER_NOT_MEMBER_OF_CUG = 90;
-    /** @hide */
-    public static final int INCOMPATIBLE_DESTINATION = 91;
-    /** @hide */
-    public static final int INVALID_TRANSIT_NW_SELECTION = 92;
-    /** @hide */
-    public static final int SEMANTICALLY_INCORRECT_MESSAGE = 93;
-    /** @hide */
-    public static final int INVALID_MANDATORY_INFORMATION = 94;
-    /** @hide */
-    public static final int MESSAGE_TYPE_NON_IMPLEMENTED = 95;
-    /** @hide */
-    public static final int MESSAGE_TYPE_NOT_COMPATIBLE_WITH_PROTOCOL_STATE = 96;
-    /** @hide */
-    public static final int INFORMATION_ELEMENT_NON_EXISTENT = 97;
-    /** @hide */
-    public static final int CONDITIONAL_IE_ERROR = 98;
-    /** @hide */
-    public static final int MESSAGE_NOT_COMPATIBLE_WITH_PROTOCOL_STATE = 99;
-    /** @hide */
-    public static final int RECOVERY_ON_TIMER_EXPIRED = 100;
-    /** @hide */
-    public static final int PROTOCOL_ERROR_UNSPECIFIED = 101;
-    /** @hide */
-    public static final int INTERWORKING_UNSPECIFIED = 102;
-    /** @hide */
-    public static final int LOCAL_LOW_BATTERY = 103;
-    /** @hide */
-    public static final int NO_CIRCUIT_AVAIL = 104;
-    /** @hide */
-    public static final int NO_ROUTE_TO_DESTINATION = 105;
-    /** @hide */
-    public static final int OPERATOR_DETERMINED_BARRING = 106;
-    /** @hide */
-    public static final int CALL_FAIL_NO_USER_RESPONDING = 107;
-    /** @hide */
-    public static final int CALL_FAIL_NO_ANSWER_FROM_USER = 108;
-    /** @hide */
-    public static final int CALL_FAIL_DESTINATION_OUT_OF_ORDER = 109;
-    /** @hide */
-    public static final int BEARER_CAPABILITY_NOT_AUTHORIZED = 110;
-    /** @hide */
-    public static final int CHANNEL_UNACCEPTABLE = 111;
-    /** @hide */
-    public static final int CALL_REJECTED = 112;
-    /** @hide */
-    public static final int NUMBER_CHANGED = 113;
-    /** @hide */
-    public static final int PREEMPTION = 114;
-    /** @hide */
-    public static final int FACILITY_REJECTED = 115;
-    /** @hide */
-    public static final int RESP_TO_STATUS_ENQUIRY = 116;
-    /** @hide */
-    public static final int NETWORK_OUT_OF_ORDER = 117;
-    /** @hide */
-    public static final int TEMPORARY_FAILURE = 118;
-    /** @hide */
-    public static final int SWITCHING_EQUIPMENT_CONGESTION = 119;
-    /** @hide */
-    public static final int ACCESS_INFORMATION_DISCARDED = 120;
-    /** @hide */
-    public static final int REQUESTED_CIRCUIT_OR_CHANNEL_NOT_AVAILABLE = 121;
-    /** @hide */
-    public static final int RESOURCES_UNAVAILABLE_OR_UNSPECIFIED = 122;
-    /** @hide */
-    public static final int QOS_UNAVAILABLE = 123;
-    /** @hide */
-    public static final int REQUESTED_FACILITY_NOT_SUBSCRIBED = 124;
-
     /**
-     * call failed due to LTE to 3G/2G handover not feasible
-     * @hide
+     * The call was missed or rejected because it was marked as unwanted.
      */
-    public static final int HO_NOT_FEASIBLE = 125;
-    /** @hide */
-    public static final int NON_SELECTED_USER_CLEARING = 126;
-    /** @hide */
-    public static final int CONCURRENT_CALLS_NOT_POSSIBLE = 127;
-
-    /**
-     * Call failed due to device being in Secure Mode
-     */
-    /** @hide */
-    public static final int SECURE_MODE = 128;
-
-    /** @hide */
-    public static final int INCOMING_CALLS_BARRED_WITHIN_CUG = 129;
-
-    /** @hide */
-    public static final int NARROWBAND_TERRESTRIAL_NETWORK = 130;
+    @FlaggedApi(com.android.internal.telephony.flags.Flags.FLAG_UNWANTED_CALL_INDICATION)
+    public static final int UNWANTED = 83;
 
     //*********************************************************************************************
     // When adding a disconnect type:
-    // 1) Please assign the new type the next id value below.
-    // 2) Increment the next id value below to a new value.
-    // 3) Update MAXIMUM_VALID_VALUE to the new disconnect type.
-    // 4) Update toString() with the newly added disconnect type.
-    // 5) Update android.telecom.DisconnectCauseUtil with any mappings to a telecom.DisconnectCause.
-    //
-    // NextId: 131
+    // 1) Update toString() with the newly added disconnect type.
+    // 2) Update android.telecom.DisconnectCauseUtil with any mappings to a telecom.DisconnectCause.
     //*********************************************************************************************
-
-    /**
-     * Smallest valid value for call disconnect codes.
-     * @hide
-     */
-    public static final int MINIMUM_VALID_VALUE = NOT_DISCONNECTED;
-
-    /**
-     * Largest valid value for call disconnect codes.
-     * @hide
-     */
-    public static final int MAXIMUM_VALID_VALUE = NARROWBAND_TERRESTRIAL_NETWORK;
 
     /** Private constructor to avoid class instantiation. */
     private DisconnectCause() {
@@ -511,8 +387,8 @@ public final class DisconnectCause {
 
     /**
      * Returns descriptive string for the specified disconnect cause.
-     * @hide
      */
+    @Hide
     @UnsupportedAppUsage
     public static @NonNull String toString(int cause) {
         switch (cause) {
@@ -652,32 +528,6 @@ public final class DisconnectCause {
                 return "EMERGENCY_TEMP_FAILURE";
             case EMERGENCY_PERM_FAILURE:
                 return "EMERGENCY_PERM_FAILURE";
-            case NO_CIRCUIT_AVAIL:
-                return "NO_CIRCUIT_AVAIL";
-            case NO_ROUTE_TO_DESTINATION:
-                return "NO_ROUTE_TO_DESTINATION";
-            case OPERATOR_DETERMINED_BARRING:
-                return "OPERATOR_DETERMINED_BARRING";
-            case CALL_FAIL_NO_USER_RESPONDING:
-                return "CALL_FAIL_NO_USER_RESPONDING";
-            case CALL_FAIL_NO_ANSWER_FROM_USER:
-                return "CALL_FAIL_NO_ANSWER_FROM_USER";
-            case CALL_FAIL_DESTINATION_OUT_OF_ORDER:
-                return "CALL_FAIL_DESTINATION_OUT_OF_ORDER";
-            case BEARER_CAPABILITY_NOT_AUTHORIZED:
-                return "BEARER_CAPABILITY_NOT_AUTHORIZED";
-            case CHANNEL_UNACCEPTABLE:
-                return "CHANNEL_UNACCEPTABLE";
-            case CALL_REJECTED:
-                return "CALL_REJECTED";
-            case NUMBER_CHANGED:
-                return "NUMBER_CHANGED";
-            case PREEMPTION:
-                return "PREEMPTION";
-            case FACILITY_REJECTED:
-                return "FACILITY_REJECTED";
-            case RESP_TO_STATUS_ENQUIRY:
-                return "RESP_TO_STATUS_ENQUIRY";
             case NORMAL_UNSPECIFIED:
                 return "NORMAL_UNSPECIFIED";
             case IMS_SIP_ALTERNATE_EMERGENCY_CALL:
@@ -702,78 +552,10 @@ public final class DisconnectCause {
                 return "OUTGOING_EMERGENCY_CALL_PLACED";
             case INCOMING_AUTO_REJECTED:
                 return "INCOMING_AUTO_REJECTED";
-            case NETWORK_OUT_OF_ORDER:
-                return "NETWORK_OUT_OF_ORDER";
-            case TEMPORARY_FAILURE:
-                return "TEMPORARY_FAILURE";
-            case SWITCHING_EQUIPMENT_CONGESTION:
-                return "SWITCHING_EQUIPMENT_CONGESTION";
-            case ACCESS_INFORMATION_DISCARDED:
-                return "ACCESS_INFORMATION_DISCARDED";
-            case REQUESTED_CIRCUIT_OR_CHANNEL_NOT_AVAILABLE:
-                return "REQUESTED_CIRCUIT_OR_CHANNEL_NOT_AVAILABLE";
-            case RESOURCES_UNAVAILABLE_OR_UNSPECIFIED:
-                return "RESOURCES_UNAVAILABLE_OR_UNSPECIFIED";
-            case QOS_UNAVAILABLE:
-                return "QOS_UNAVAILABLE";
-            case REQUESTED_FACILITY_NOT_SUBSCRIBED:
-                return "REQUESTED_FACILITY_NOT_SUBSCRIBED";
-            case INCOMING_CALLS_BARRED_WITHIN_CUG:
-                return "INCOMING_CALLS_BARRED_WITHIN_CUG";
-            case BEARER_CAPABILITY_UNAVAILABLE:
-                return "BEARER_CAPABILITY_UNAVAILABLE";
-            case SERVICE_OPTION_NOT_AVAILABLE:
-                return "SERVICE_OPTION_NOT_AVAILABLE";
-            case BEARER_SERVICE_NOT_IMPLEMENTED:
-                return "BEARER_SERVICE_NOT_IMPLEMENTED";
-            case REQUESTED_FACILITY_NOT_IMPLEMENTED:
-                return "REQUESTED_FACILITY_NOT_IMPLEMENTED";
-            case ONLY_DIGITAL_INFORMATION_BEARER_AVAILABLE:
-                return "ONLY_DIGITAL_INFORMATION_BEARER_AVAILABLE";
-            case SERVICE_OR_OPTION_NOT_IMPLEMENTED:
-                return "SERVICE_OR_OPTION_NOT_IMPLEMENTED";
-            case INVALID_TRANSACTION_IDENTIFIER:
-                return "INVALID_TRANSACTION_IDENTIFIER";
-            case USER_NOT_MEMBER_OF_CUG:
-                return "USER_NOT_MEMBER_OF_CUG";
-            case INCOMPATIBLE_DESTINATION:
-                return "INCOMPATIBLE_DESTINATION";
-            case INVALID_TRANSIT_NW_SELECTION:
-                return "INVALID_TRANSIT_NW_SELECTION";
-            case SEMANTICALLY_INCORRECT_MESSAGE:
-                return "SEMANTICALLY_INCORRECT_MESSAGE";
-            case INVALID_MANDATORY_INFORMATION:
-                return "INVALID_MANDATORY_INFORMATION";
-            case MESSAGE_TYPE_NON_IMPLEMENTED:
-                return "MESSAGE_TYPE_NON_IMPLEMENTED";
-            case MESSAGE_TYPE_NOT_COMPATIBLE_WITH_PROTOCOL_STATE:
-                return "MESSAGE_TYPE_NOT_COMPATIBLE_WITH_PROTOCOL_STATE";
-            case INFORMATION_ELEMENT_NON_EXISTENT:
-                return "INFORMATION_ELEMENT_NON_EXISTENT";
-            case CONDITIONAL_IE_ERROR:
-                return "CONDITIONAL_IE_ERROR";
-            case MESSAGE_NOT_COMPATIBLE_WITH_PROTOCOL_STATE:
-                return "MESSAGE_NOT_COMPATIBLE_WITH_PROTOCOL_STATE";
-            case RECOVERY_ON_TIMER_EXPIRED:
-                return "RECOVERY_ON_TIMER_EXPIRED";
-            case PROTOCOL_ERROR_UNSPECIFIED:
-                return "PROTOCOL_ERROR_UNSPECIFIED";
-            case INTERWORKING_UNSPECIFIED:
-                return "INTERWORKING_UNSPECIFIED";
-            case LOCAL_LOW_BATTERY:
-                return "LOCAL_LOW_BATTERY";
-            case HO_NOT_FEASIBLE:
-                return "HO_NOT_FEASIBLE";
-            case NON_SELECTED_USER_CLEARING:
-                return "NON_SELECTED_USER_CLEARING";
-            case CONCURRENT_CALLS_NOT_POSSIBLE:
-                return "CONCURRENT_CALLS_NOT_POSSIBLE";
-            case SECURE_MODE:
-                return "SECURE_MODE";
             case SATELLITE_ENABLED:
                 return "SATELLITE_ENABLED";
-            case NARROWBAND_TERRESTRIAL_NETWORK:
-                return "NARROWBAND_TERRESTRIAL_NETWORK";
+            case UNWANTED:
+                return "UNWANTED";
             default:
                 return "INVALID: " + cause;
         }

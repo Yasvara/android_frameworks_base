@@ -16,9 +16,9 @@
 
 package android.util;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
-import android.annotation.SuppressLint;
 import android.annotation.TestApi;
 
 import java.util.function.Consumer;
@@ -29,7 +29,6 @@ import java.util.function.Consumer;
  *
  * @param <K> Any class
  * @param <V> Any class
- * @hide
  */
 @TestApi
 @android.ravenwood.annotation.RavenwoodKeepWholeClass
@@ -71,8 +70,8 @@ public class SparseArrayMap<K, V> {
 
     /**
      * Removes all the data for the keyIndex, if there was any.
-     * @hide
      */
+    @Hide
     public void deleteAt(int keyIndex) {
         mData.removeAt(keyIndex);
     }
@@ -93,8 +92,8 @@ public class SparseArrayMap<K, V> {
 
     /**
      * Removes the data for the keyIndex and mapIndex, if there was any.
-     * @hide
      */
+    @Hide
     public void deleteAt(int keyIndex, int mapIndex) {
         mData.valueAt(keyIndex).removeAt(mapIndex);
     }
@@ -102,7 +101,6 @@ public class SparseArrayMap<K, V> {
     /**
      * Get the value associated with the int-K pair.
      */
-    @SuppressLint("KotlinOperator")
     @Nullable
     public V get(int key, @NonNull K mapKey) {
         ArrayMap<K, V> data = mData.get(key);
@@ -169,8 +167,8 @@ public class SparseArrayMap<K, V> {
 
     /**
      * Returns the number of elements in the map of the given keyIndex.
-     * @hide
      */
+    @Hide
     public int numElementsForKeyAt(int keyIndex) {
         ArrayMap<K, V> data = mData.valueAt(keyIndex);
         return data == null ? 0 : data.size();
@@ -195,8 +193,8 @@ public class SparseArrayMap<K, V> {
     /**
      * @param <K> Any class
      * @param <V> Any class
-     * @hide
      */
+    @Hide
     public interface TriConsumer<K, V> {
         /** Consume the int-K-V tuple. */
         void accept(int key, K mapKey, V value);
@@ -204,8 +202,8 @@ public class SparseArrayMap<K, V> {
 
     /**
      * Iterate through all int-K pairs and operate on all of the values.
-     * @hide
      */
+    @Hide
     public void forEach(@NonNull TriConsumer<K, V> consumer) {
         for (int iIdx = numMaps() - 1; iIdx >= 0; --iIdx) {
             final int i = mData.keyAt(iIdx);

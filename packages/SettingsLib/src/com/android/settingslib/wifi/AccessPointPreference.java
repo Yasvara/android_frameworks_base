@@ -36,6 +36,7 @@ import androidx.annotation.VisibleForTesting;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceViewHolder;
 
+import com.android.settingslib.AccessibilityContentDescriptions;
 import com.android.settingslib.R;
 import com.android.settingslib.TronUtils;
 import com.android.settingslib.Utils;
@@ -55,13 +56,8 @@ public class AccessPointPreference extends Preference {
             R.attr.wifi_friction
     };
 
-    private static final int[] WIFI_CONNECTION_STRENGTH = {
-            R.string.accessibility_no_wifi,
-            R.string.accessibility_wifi_one_bar,
-            R.string.accessibility_wifi_two_bars,
-            R.string.accessibility_wifi_three_bars,
-            R.string.accessibility_wifi_signal_full
-    };
+    private static final int[] WIFI_CONNECTION_STRENGTH =
+            AccessibilityContentDescriptions.WIFI_CONNECTION_STRENGTH;
 
     @Nullable private final StateListDrawable mFrictionSld;
     private final int mBadgePadding;
@@ -74,9 +70,6 @@ public class AccessPointPreference extends Preference {
     private AccessPoint mAccessPoint;
     private Drawable mBadge;
     private int mLevel;
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-    private int mWifiStandard;
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
     private CharSequence mContentDescription;
     private int mDefaultIconResId;
     private int mWifiSpeed = Speed.NONE;
@@ -184,14 +177,14 @@ public class AccessPointPreference extends Preference {
         notifyChanged();
     }
 
-    protected void updateIcon(int level, int standard, Context context) {
+    protected void updateIcon(int level, Context context) {
         if (level == -1) {
             safeSetDefaultIcon();
             return;
         }
         TronUtils.logWifiSettingsSpeed(context, mWifiSpeed);
 
-        Drawable drawable = mIconInjector.getIcon(level, standard);
+        Drawable drawable = mIconInjector.getIcon(level);
         if (!mForSavedNetworks && drawable != null) {
             drawable.setTintList(Utils.getColorAttr(context, android.R.attr.colorControlNormal));
             setIcon(drawable);
@@ -246,40 +239,17 @@ public class AccessPointPreference extends Preference {
         final Context context = getContext();
         int level = mAccessPoint.getLevel();
         int wifiSpeed = mAccessPoint.getSpeed();
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-        int wifiStandard = mAccessPoint.getWifiStandard();
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-
-        if (level != mLevel ||
-            wifiSpeed != mWifiSpeed ||
-            wifiStandard != mWifiStandard) {
+        if (level != mLevel || wifiSpeed != mWifiSpeed) {
             mLevel = level;
             mWifiSpeed = wifiSpeed;
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-            mWifiStandard = wifiStandard;
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-            updateIcon(mLevel, mWifiStandard, context);
+            updateIcon(mLevel, context);
             notifyChanged();
         }
 
         updateBadge(context);
 
-        String summary = mForSavedNetworks ? mAccessPoint.getSavedNetworkSummary()
-                                           : mAccessPoint.getSettingsSummary();
-
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-        if (mAccessPoint.isPskSaeTransitionMode()) {
-           summary = "WPA3(SAE Transition Mode) " + summary;
-        } else if (mAccessPoint.isOweTransitionMode()) {
-           summary = "WPA3(OWE Transition Mode) " + summary;
-        } else if (mAccessPoint.getSecurity() == AccessPoint.SECURITY_SAE) {
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-           summary = "WPA3(SAE) " + summary;
-        } else if (mAccessPoint.getSecurity() == AccessPoint.SECURITY_OWE) {
-           summary = "WPA3(OWE) " + summary;
-        }
-
-        setSummary(summary);
+        setSummary(mForSavedNetworks ? mAccessPoint.getSavedNetworkSummary()
+                : mAccessPoint.getSettingsSummary());
 
         mContentDescription = buildContentDescription(getContext(), this /* pref */, mAccessPoint);
     }
@@ -363,14 +333,8 @@ public class AccessPointPreference extends Preference {
             mContext = context;
         }
 
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
         public Drawable getIcon(int level) {
             return mContext.getDrawable(Utils.getWifiIconResource(level));
-        }
-
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-        public Drawable getIcon(int level, int standard) {
-            return mContext.getDrawable(Utils.getWifiIconResource(level, standard));
         }
     }
 }

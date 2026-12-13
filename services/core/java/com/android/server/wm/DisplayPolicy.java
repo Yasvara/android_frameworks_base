@@ -16,35 +16,7 @@
 
 package com.android.server.wm;
 
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-import static android.app.WindowConfiguration.ACTIVITY_TYPE_RECENTS;
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
 import static android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM;
-import static android.view.Display.INVALID_DISPLAY;
-import static android.internal.perfetto.protos.Windowmanagerservice.DecorInsetsInfoProto.OVERRIDE_CONFIG_FRAME;
-import static android.internal.perfetto.protos.Windowmanagerservice.DecorInsetsInfoProto.OVERRIDE_CONFIG_INSETS;
-import static android.internal.perfetto.protos.Windowmanagerservice.DecorInsetsInfoProto.OVERRIDE_NON_DECOR_FRAME;
-import static android.internal.perfetto.protos.Windowmanagerservice.DecorInsetsInfoProto.OVERRIDE_NON_DECOR_INSETS;
-import static android.internal.perfetto.protos.Windowmanagerservice.DecorInsetsProto.DECOR_INSETS_INFO;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.BOTTOM_GESTURE_HOST_IDENTIFIER;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.CACHED_DECOR_INSETS;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.DECOR_INSETS;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.FORCE_SHOW_NAVIGATION_BAR_ENABLED;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.IME_INSETS_CONSUMED;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.LAST_APPEARANCE;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.LAST_BEHAVIOR;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.LAST_DISABLE_FLAGS;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.LAST_STATUS_BAR_APPEARANCE_REGIONS;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.LEFT_GESTURE_HOST_IDENTIFIER;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.NAV_BAR_BACKGROUND_WINDOW_CANDIDATE_IDENTIFIER;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.RIGHT_GESTURE_HOST_IDENTIFIER;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.SHOWING_TRANSIENT_INSETS_TYPES;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.STATUS_BAR_BACKGROUND_WINDOWS_IDENTIFIER;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.SYSTEM_BAR_VISIBILITY_OVERRIDE;
-import static android.internal.perfetto.protos.Windowmanagerservice.DisplayPolicyProto.TOP_GESTURE_HOST_IDENTIFIER;
-import static android.internal.perfetto.protos.Windowmanagerservice.SystemBarVisibilityOverrideProto.CALLER;
-import static android.internal.perfetto.protos.Windowmanagerservice.SystemBarVisibilityOverrideProto.HIDE;
-import static android.internal.perfetto.protos.Windowmanagerservice.SystemBarVisibilityOverrideProto.SHOW;
 import static android.view.InsetsFrameProvider.SOURCE_ARBITRARY_RECTANGLE;
 import static android.view.InsetsFrameProvider.SOURCE_CONTAINER_BOUNDS;
 import static android.view.InsetsFrameProvider.SOURCE_DISPLAY;
@@ -88,14 +60,41 @@ import static android.view.WindowManager.LayoutParams.TYPE_TOAST;
 import static android.view.WindowManager.LayoutParams.TYPE_VOICE_INTERACTION;
 import static android.view.WindowManager.LayoutParams.TYPE_VOICE_INTERACTION_STARTING;
 import static android.view.WindowManager.LayoutParams.TYPE_WALLPAPER;
+import static android.view.WindowManagerGlobal.ADD_INVALID_TYPE;
 import static android.view.WindowManagerGlobal.ADD_MULTIPLE_SINGLETON;
 import static android.view.WindowManagerGlobal.ADD_OKAY;
+import static android.view.WindowManagerGlobal.ADD_PERMISSION_DENIED;
 import static android.view.WindowManagerPolicyConstants.ACTION_HDMI_PLUGGED;
 import static android.view.WindowManagerPolicyConstants.EXTRA_HDMI_PLUGGED_STATE;
 import static android.window.DisplayAreaOrganizer.FEATURE_UNDEFINED;
 
 import static com.android.internal.protolog.WmProtoLogGroups.WM_DEBUG_ANIM;
 import static com.android.internal.protolog.WmProtoLogGroups.WM_DEBUG_SCREEN_ON;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DecorInsetsInfoProto.OVERRIDE_CONFIG_FRAME;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DecorInsetsInfoProto.OVERRIDE_CONFIG_INSETS;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DecorInsetsInfoProto.OVERRIDE_NON_DECOR_FRAME;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DecorInsetsInfoProto.OVERRIDE_NON_DECOR_INSETS;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DecorInsetsProto.DECOR_INSETS_INFO;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.BOTTOM_GESTURE_HOST_IDENTIFIER;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.CACHED_DECOR_INSETS;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.DECOR_INSETS;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.FORCE_SHOW_NAVIGATION_BAR_ENABLED;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.IME_INSETS_CONSUMED;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.LAST_APPEARANCE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.LAST_BEHAVIOR;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.LAST_DISABLE_FLAGS;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.LAST_STATUS_BAR_APPEARANCE_REGIONS;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.LEFT_GESTURE_HOST_IDENTIFIER;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.NAV_BAR_BACKGROUND_WINDOW_CANDIDATE_IDENTIFIER;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.RIGHT_GESTURE_HOST_IDENTIFIER;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.SHOWING_TRANSIENT_INSETS_TYPES;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.STATUS_BAR_BACKGROUND_WINDOWS_IDENTIFIER;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.SYSTEM_BAR_VISIBILITY_OVERRIDE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.DisplayPolicyProto.TOP_GESTURE_HOST_IDENTIFIER;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.IdentifierProto.HASH_CODE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.SystemBarVisibilityOverrideProto.CALLER;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.SystemBarVisibilityOverrideProto.HIDE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.SystemBarVisibilityOverrideProto.SHOW;
 import static com.android.server.policy.PhoneWindowManager.TOAST_WINDOW_TIMEOUT;
 import static com.android.server.policy.WindowManagerPolicy.TRANSIT_PREVIEW_DONE;
 import static com.android.server.policy.WindowManagerPolicy.WindowManagerFuncs.LID_ABSENT;
@@ -103,22 +102,20 @@ import static com.android.server.wm.WindowManagerDebugConfig.DEBUG_LAYOUT;
 import static com.android.server.wm.WindowManagerDebugConfig.TAG_WITH_CLASS_NAME;
 import static com.android.server.wm.WindowManagerDebugConfig.TAG_WM;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.Px;
 import android.app.ActivityManager;
-import android.app.ActivityTaskManager;
 import android.app.ActivityThread;
 import android.app.LoadedApk;
 import android.app.ResourcesManager;
 import android.app.WindowConfiguration;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.res.Resources;
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-import android.content.pm.ApplicationInfo;
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
 import android.graphics.Insets;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
@@ -135,14 +132,13 @@ import android.provider.Settings;
 import android.os.SystemProperties;
 import android.os.Trace;
 import android.os.UserHandle;
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-import android.util.BoostFramework;
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
+import android.tracing.changelogging.TrackedField;
 import android.util.ArrayMap;
 import android.util.ArraySet;
 import android.util.Slog;
 import android.util.SparseArray;
 import android.util.proto.ProtoOutputStream;
+import android.view.Display;
 import android.view.DisplayInfo;
 import android.view.InsetsFlags;
 import android.view.InsetsFrameProvider;
@@ -236,30 +232,6 @@ public class DisplayPolicy {
     private final boolean mDeskDockEnablesAccelerometer;
     private final AccessibilityManager mAccessibilityManager;
 
-// QTI_BEGIN: 2019-04-15: Core: perf: Use get API for perf Properties.
-    private static boolean SCROLL_BOOST_SS_ENABLE = false;
-// QTI_END: 2019-04-15: Core: perf: Use get API for perf Properties.
-    private static boolean SILKY_SCROLLS_ENABLE = false;
-// QTI_BEGIN: 2024-11-12: Performance: Send drag end event for silkyscrolls lite am: fa1f3be78e am: fa1f3be78e
-    private static boolean SILKY_SCROLLS_LITE_ENABLE = false;
-// QTI_END: 2024-11-12: Performance: Send drag end event for silkyscrolls lite am: fa1f3be78e am: fa1f3be78e
-    private static boolean isLowRAM = false;
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-
-    /*
-     * @hide
-     */
-    BoostFramework mPerfBoostDrag = null;
-    BoostFramework mPerfBoostFling = null;
-    BoostFramework mPerfBoostPrefling = null;
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-// QTI_BEGIN: 2019-04-15: Core: perf: Use get API for perf Properties.
-    BoostFramework mPerf = new BoostFramework();
-// QTI_END: 2019-04-15: Core: perf: Use get API for perf Properties.
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-    private boolean mIsPerfBoostFlingAcquired;
-
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
     private final Object mServiceAcquireLock = new Object();
     private long mPanicTime;
     private final long mPanicThresholdMs;
@@ -301,8 +273,10 @@ public class DisplayPolicy {
     // Will be null in client transient mode.
     private SystemGesturesPointerEventListener mSystemGestures;
 
+    @TrackedField(proto = DECOR_INSETS)
     final DecorInsets mDecorInsets;
     /** Currently it can only be non-null when physical display switch happens. */
+    @TrackedField(proto = CACHED_DECOR_INSETS)
     private DecorInsets.Cache mCachedDecorInsets;
 
     private volatile int mLidState = LID_ABSENT;
@@ -358,6 +332,7 @@ public class DisplayPolicy {
      * Insets types requested to be shown transiently which won't affect the insets visibility
      * received by clients windows, so they don't need to update their layout when this changes.
      */
+    @TrackedField(proto = SHOWING_TRANSIENT_INSETS_TYPES)
     private @InsetsType int mShowingTransientInsetsTypes;
 
     /**
@@ -376,6 +351,7 @@ public class DisplayPolicy {
     private final ArrayMap<IBinder, SystemBarVisibilityOverride> mSystemBarVisibilityOverrideMap =
             new ArrayMap<>();
 
+    @TrackedField(proto = IME_INSETS_CONSUMED)
     private boolean mImeInsetsConsumed;
 
     private boolean mIsImmersiveMode;
@@ -393,6 +369,8 @@ public class DisplayPolicy {
 
     // Candidate window to determine opacity and background of translucent navigation bar.
     // The window frame must intersect the frame of navigation bar.
+    @TrackedField(transform = TrackedField.Transform.IDENTITY_HASH,
+            proto = {NAV_BAR_BACKGROUND_WINDOW_CANDIDATE_IDENTIFIER, HASH_CODE})
     private WindowState mNavBarBackgroundWindowCandidate;
 
     /**
@@ -405,6 +383,8 @@ public class DisplayPolicy {
      * Windows to determine opacity and background of translucent status bar. The window needs to be
      * opaque
      */
+    @TrackedField(transform = TrackedField.Transform.IDENTITY_HASH,
+            proto = {STATUS_BAR_BACKGROUND_WINDOWS_IDENTIFIER, HASH_CODE})
     private final ArrayList<WindowState> mStatusBarBackgroundWindows = new ArrayList<>();
 
     /**
@@ -414,10 +394,14 @@ public class DisplayPolicy {
     private final ArrayList<LetterboxDetails> mLetterboxDetails = new ArrayList<>();
 
     private String mFocusedPackageName;
+    @TrackedField(proto = LAST_DISABLE_FLAGS)
     private int mLastDisableFlags;
+    @TrackedField(proto = LAST_APPEARANCE)
     private int mLastAppearance;
+    @TrackedField(proto = LAST_BEHAVIOR)
     private int mLastBehavior;
     private int mLastRequestedVisibleTypes = Type.defaultVisible();
+    @TrackedField(proto = LAST_STATUS_BAR_APPEARANCE_REGIONS)
     private AppearanceRegion[] mLastStatusBarAppearanceRegions;
     private LetterboxDetails[] mLastLetterboxDetails;
 
@@ -447,9 +431,17 @@ public class DisplayPolicy {
      * Windows that provides gesture insets. If multiple windows provide gesture insets at the same
      * side, the window with the highest z-order wins.
      */
+    @TrackedField(transform = TrackedField.Transform.IDENTITY_HASH,
+            proto = {LEFT_GESTURE_HOST_IDENTIFIER, HASH_CODE})
     private WindowState mLeftGestureHost;
+    @TrackedField(transform = TrackedField.Transform.IDENTITY_HASH,
+            proto = {TOP_GESTURE_HOST_IDENTIFIER, HASH_CODE})
     private WindowState mTopGestureHost;
+    @TrackedField(transform = TrackedField.Transform.IDENTITY_HASH,
+            proto = {RIGHT_GESTURE_HOST_IDENTIFIER, HASH_CODE})
     private WindowState mRightGestureHost;
+    @TrackedField(transform = TrackedField.Transform.IDENTITY_HASH,
+            proto = {BOTTOM_GESTURE_HOST_IDENTIFIER, HASH_CODE})
     private WindowState mBottomGestureHost;
 
     private boolean mShowingDream;
@@ -477,6 +469,7 @@ public class DisplayPolicy {
     private final WindowManagerInternal.AppTransitionListener mAppTransitionListener;
 
     private final ForceShowNavBarSettingsObserver mForceShowNavBarSettingsObserver;
+    @TrackedField(proto = FORCE_SHOW_NAVIGATION_BAR_ENABLED)
     private boolean mForceShowNavigationBarEnabled;
 
     private class PolicyHandler extends Handler {
@@ -498,58 +491,6 @@ public class DisplayPolicy {
         }
     }
 
-    private String getAppPackageName() {
-        String currentPackage;
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-        try {
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-            ActivityManager.RunningTaskInfo rti = ActivityTaskManager.getService().getTasks(
-                1, false /* filterVisibleRecents */, false /*keepIntentExtra */,
-                INVALID_DISPLAY).get(0);
-            currentPackage = rti.topActivity.getPackageName();
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-        } catch (Exception e) {
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-            currentPackage = null;
-        }
-        return currentPackage;
-    }
-
-    private String getActivityName() {
-        String activityName;
-        try {
-            ActivityManager.RunningTaskInfo rti = ActivityTaskManager.getService().getTasks(
-                1, false /* filterVisibleRecents */, false /*keepIntentExtra */,
-                INVALID_DISPLAY).get(0);
-            activityName = rti.topActivity.flattenToShortString();
-        } catch (Exception e) {
-            activityName = null;
-        }
-        return activityName;
-    }
-
-    private boolean isTopAppGame(String currentPackage, BoostFramework BoostType) {
-        boolean isGame = false;
-        if (isLowRAM) {
-            try {
-                ApplicationInfo ai = mContext.getPackageManager().getApplicationInfo(currentPackage, 0);
-                if(ai != null) {
-                    isGame = (ai.category == ApplicationInfo.CATEGORY_GAME) ||
-                            ((ai.flags & ApplicationInfo.FLAG_IS_GAME) ==
-                                ApplicationInfo.FLAG_IS_GAME);
-                }
-            } catch (Exception e) {
-                return false;
-            }
-        } else {
-            isGame = (BoostType.perfGetFeedback(BoostFramework.VENDOR_FEEDBACK_WORKLOAD_TYPE,
-                      currentPackage) == BoostFramework.WorkloadType.GAME);
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-        }
-        return isGame;
-    }
-
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
     DisplayPolicy(WindowManagerService service, DisplayContent displayContent) {
         mService = service;
         mContext = displayContent.isDefaultDisplay ? service.mContext
@@ -579,15 +520,6 @@ public class DisplayPolicy {
             mScreenOnFully = true;
         }
 
-        if (mPerf != null) {
-            SCROLL_BOOST_SS_ENABLE = Boolean.parseBoolean(mPerf.perfGetProp("vendor.perf.gestureflingboost.enable", "false"));
-            SILKY_SCROLLS_ENABLE = Boolean.parseBoolean(mPerf.perfGetProp("ro.vendor.perf.ss", "false"));
-// QTI_BEGIN: 2024-11-12: Performance: Send drag end event for silkyscrolls lite am: fa1f3be78e am: fa1f3be78e
-            SILKY_SCROLLS_LITE_ENABLE = Boolean.parseBoolean(mPerf.perfGetProp("ro.vendor.perf.silkyscrolls_lite", "false"));
-// QTI_END: 2024-11-12: Performance: Send drag end event for silkyscrolls lite am: fa1f3be78e am: fa1f3be78e
-        }
-        isLowRAM = SystemProperties.getBoolean("ro.config.low_ram", false);
-
         final Looper looper = UiThread.getHandler().getLooper();
         mHandler = new PolicyHandler(looper);
         // TODO(b/181821798) Migrate SystemGesturesPointerEventListener to use window context.
@@ -595,329 +527,169 @@ public class DisplayPolicy {
             SystemGesturesPointerEventListener.Callbacks gesturesPointerEventCallbacks =
                     new SystemGesturesPointerEventListener.Callbacks() {
 
-                private static final long MOUSE_GESTURE_DELAY_MS = 500;
-
-                private Runnable mOnSwipeFromLeft = this::onSwipeFromLeft;
-                private Runnable mOnSwipeFromTop = this::onSwipeFromTop;
-                private Runnable mOnSwipeFromRight = this::onSwipeFromRight;
-                private Runnable mOnSwipeFromBottom = this::onSwipeFromBottom;
-
-                private Insets getControllableInsets(WindowState win) {
-                    if (win == null) {
-                        return Insets.NONE;
-                    }
-                    final InsetsSourceProvider provider = win.getControllableInsetProvider();
-                    if (provider == null) {
-                        return Insets.NONE;
-                    }
-                    final Rect bounds = win.getBounds();
-                    return provider.getSource().calculateInsets(bounds, bounds,
-                            true /* ignoreVisibility */);
-                }
-
-                @Override
-                public void onSwipeFromTop() {
-                    synchronized (mLock) {
-                        requestTransientBars(mTopGestureHost,
-                                getControllableInsets(mTopGestureHost).top > 0);
-                    }
-                }
-
-                @Override
-                public void onSwipeFromBottom() {
-                    if (pentasSwallowsBottom()) return;
-                    synchronized (mLock) {
-                        requestTransientBars(mBottomGestureHost,
-                                getControllableInsets(mBottomGestureHost).bottom > 0);
-                    }
-                }
-
-                private boolean allowsSideSwipe(Region excludedRegion) {
-                    return mNavigationBarAlwaysShowOnSideGesture
-                            && !mSystemGestures.currentGestureStartedInRegion(excludedRegion);
-                }
-
-                @Override
-                public void onSwipeFromRight() {
-                    if (pentasGameFocused() || isLayangFocused()) return;
-                    final Region excludedRegion = Region.obtain();
-                    synchronized (mLock) {
-                        mDisplayContent.calculateSystemGestureExclusion(
-                                excludedRegion, null /* outUnrestricted */);
-                        final boolean hasWindow =
-                                getControllableInsets(mRightGestureHost).right > 0;
-                        if (hasWindow || allowsSideSwipe(excludedRegion)) {
-                            requestTransientBars(mRightGestureHost, hasWindow);
+                        private long getMouseGestureDelay() {
+                            return com.android.window.flags.Flags
+                                    .reduceHeaderAndTaskbarRevealDelay()
+                                    ? 200 : 500;
                         }
-                    }
-                    excludedRegion.recycle();
-                }
 
-                @Override
-                public void onSwipeFromLeft() {
-                    if (pentasGameFocused() || isLayangFocused()) return;
-                    final Region excludedRegion = Region.obtain();
-                    synchronized (mLock) {
-                        mDisplayContent.calculateSystemGestureExclusion(
-                                excludedRegion, null /* outUnrestricted */);
-                        final boolean hasWindow =
-                                getControllableInsets(mLeftGestureHost).left > 0;
-                        if (hasWindow || allowsSideSwipe(excludedRegion)) {
-                            requestTransientBars(mLeftGestureHost, hasWindow);
-                        }
-                    }
-                    excludedRegion.recycle();
-                }
+                        private Runnable mOnSwipeFromLeft = this::onSwipeFromLeft;
+                        private Runnable mOnSwipeFromTop = this::onSwipeFromTop;
+                        private Runnable mOnSwipeFromRight = this::onSwipeFromRight;
+                        private Runnable mOnSwipeFromBottom = this::onSwipeFromBottom;
 
-                @Override
-                public void onFling(int duration) {
-                    if (mService.mPowerManagerInternal != null) {
-                        mService.mPowerManagerInternal.setPowerBoost(
-                                Boost.INTERACTION, duration);
-                    }
-                }
-
-                @Override
-                public void onDebug() {
-                    // no-op
-                }
-
-                private WindowOrientationListener getOrientationListener() {
-                    final DisplayRotation rotation = mDisplayContent.getDisplayRotation();
-                    return rotation != null ? rotation.getOrientationListener() : null;
-                }
-
-                @Override
-                public void onDown() {
-                    final WindowOrientationListener listener = getOrientationListener();
-                    if (listener != null) {
-                        listener.onTouchStart();
-                    }
-                }
-
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                    @Override
-                    public void onVerticalFling(int duration) {
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                        String currentPackage = getAppPackageName();
-                        if (currentPackage == null) {
-                            Slog.e(TAG, "Error: package name null");
-                            return;
-                        }
-                        String currentActivity = getActivityName();
-                        if (currentActivity == null) {
-                            Slog.e(TAG, "Error: activity name null");
-                            return;
-                        }
-                        if (SCROLL_BOOST_SS_ENABLE) {
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                            if (mPerfBoostFling == null) {
-                                mPerfBoostFling = new BoostFramework();
-                                mIsPerfBoostFlingAcquired = false;
+                        private Insets getControllableInsets(WindowState win) {
+                            if (win == null) {
+                                return Insets.NONE;
                             }
-                            if (mPerfBoostFling == null) {
-                                Slog.e(TAG, "Error: boost object null");
-                                return;
+                            final InsetsSourceProvider provider =
+                                    win.getControllableInsetProvider();
+                            if (provider == null) {
+                                return Insets.NONE;
                             }
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                            boolean isGame = isTopAppGame(currentPackage, mPerfBoostFling);
-                            if (!isGame) {
-                                if (mPerfBoostFling.board_first_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL &&
-                                    mPerfBoostFling.board_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL) {
-                                        mPerfBoostFling.perfHint(BoostFramework.VENDOR_HINT_SCROLL_BOOST,
-                                         currentPackage, duration + 160, BoostFramework.Scroll.VERTICAL);
-                                        mIsPerfBoostFlingAcquired = true;
-                                } else {
-                                        mPerfBoostFling.perfHint(BoostFramework.VENDOR_HINT_SCROLL_BOOST,
-                                        currentActivity, duration + 160, BoostFramework.Scroll.VERTICAL);
-                                        mIsPerfBoostFlingAcquired = true;
+                            final Rect bounds = win.getBounds();
+                            return provider.getSource().calculateInsets(bounds, bounds,
+                                    true /* ignoreVisibility */);
+                        }
+
+                        @Override
+                        public void onSwipeFromTop() {
+                            synchronized (mLock) {
+                                if (com.android.window.flags.Flags
+                                        .enableSwipeDownToShowFullscreenHeader()
+                                        && mDisplayContent.mRemoteInsetsControlTarget != null) {
+                                    mDisplayContent.mRemoteInsetsControlTarget.onSwipeFromTop();
                                 }
-                           }
+                                requestTransientBars(mTopGestureHost,
+                                        getControllableInsets(mTopGestureHost).top > 0);
+                            }
                         }
-                    }
 
-                    @Override
-                    public void onHorizontalFling(int duration) {
-                        String currentPackage = getAppPackageName();
-                        if (currentPackage == null) {
-                            Slog.e(TAG, "Error: package name null");
-                            return;
-                        }
-                        String currentActivity = getActivityName();
-                        if (currentActivity == null) {
-                            Slog.e(TAG, "Error: activity name null");
-                            return;
-                        }
-                        if (SCROLL_BOOST_SS_ENABLE) {
-                            if (mPerfBoostFling == null) {
-                                mPerfBoostFling = new BoostFramework();
-                                mIsPerfBoostFlingAcquired = false;
+                        @Override
+                        public void onSwipeFromBottom() {
+                            if (pentasSwallowsBottom()) return;
+                            synchronized (mLock) {
+                                requestTransientBars(mBottomGestureHost,
+                                        getControllableInsets(mBottomGestureHost).bottom > 0);
                             }
-                            if (mPerfBoostFling == null) {
-                                Slog.e(TAG, "Error: boost object null");
-                                return;
-                            }
-                            boolean isGame = isTopAppGame(currentPackage, mPerfBoostFling);
-                            if (!isGame) {
-                                if (mPerfBoostFling.board_first_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL &&
-                                    mPerfBoostFling.board_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL) {
-                                        mPerfBoostFling.perfHint(BoostFramework.VENDOR_HINT_SCROLL_BOOST,
-                                         currentPackage, duration + 160, BoostFramework.Scroll.HORIZONTAL);
-                                        mIsPerfBoostFlingAcquired = true;
-                                } else {
-                                        mPerfBoostFling.perfHint(BoostFramework.VENDOR_HINT_SCROLL_BOOST,
-                                        currentActivity, duration + 160, BoostFramework.Scroll.HORIZONTAL);
-                                        mIsPerfBoostFlingAcquired = true;
+                        }
+
+                        private boolean allowsSideSwipe(Region excludedRegion) {
+                            return mNavigationBarAlwaysShowOnSideGesture
+                                    && !mSystemGestures.currentGestureStartedInRegion(
+                                            excludedRegion);
+                        }
+
+                        @Override
+                        public void onSwipeFromRight() {
+                            if (pentasGameFocused() || isLayangFocused()) return;
+                            final Region excludedRegion = Region.obtain();
+                            synchronized (mLock) {
+                                mDisplayContent.calculateSystemGestureExclusion(
+                                        excludedRegion, null /* outUnrestricted */);
+                                final boolean hasWindow =
+                                        getControllableInsets(mRightGestureHost).right > 0;
+                                if (hasWindow || allowsSideSwipe(excludedRegion)) {
+                                    requestTransientBars(mRightGestureHost, hasWindow);
                                 }
                             }
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
+                            excludedRegion.recycle();
                         }
-                    }
 
-                    @Override
-                    public void onScroll(boolean started) {
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                        String currentPackage = getAppPackageName();
-                        if (currentPackage == null) {
-                            Slog.e(TAG, "Error: package name null");
-                            return;
-                        }
-                        String currentActivity = getActivityName();
-                        if (currentActivity == null) {
-                            Slog.e(TAG, "Error: activity name null");
-                            return;
-                        }
-                        boolean isGame;
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                        if (mPerfBoostDrag == null) {
-                            mPerfBoostDrag = new BoostFramework();
-                        }
-                        if (mPerfBoostDrag == null) {
-                            Slog.e(TAG, "Error: boost object null");
-                            return;
-                        }
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                        if (SCROLL_BOOST_SS_ENABLE && started) {
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                            if (mPerfBoostPrefling == null) {
-                                mPerfBoostPrefling = new BoostFramework();
-                            }
-                            if (mPerfBoostPrefling == null) {
-                                Slog.e(TAG, "Error: boost object null");
-                                return;
-                            }
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                            isGame = isTopAppGame(currentPackage, mPerfBoostPrefling);
-                            if (!isGame) {
-                                if (mPerfBoostPrefling.board_first_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL &&
-                                    mPerfBoostPrefling.board_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL) {
-                                        mPerfBoostPrefling.perfHint(BoostFramework.VENDOR_HINT_SCROLL_BOOST,
-                                        currentPackage, -1, BoostFramework.Scroll.PREFILING);
-                                } else {
-                                mPerfBoostPrefling.perfHint(BoostFramework.VENDOR_HINT_SCROLL_BOOST,
-                                        currentActivity, -1, BoostFramework.Scroll.PREFILING);
+                        @Override
+                        public void onSwipeFromLeft() {
+                            if (pentasGameFocused() || isLayangFocused()) return;
+                            final Region excludedRegion = Region.obtain();
+                            synchronized (mLock) {
+                                mDisplayContent.calculateSystemGestureExclusion(
+                                        excludedRegion, null /* outUnrestricted */);
+                                final boolean hasWindow =
+                                        getControllableInsets(mLeftGestureHost).left > 0;
+                                if (hasWindow || allowsSideSwipe(excludedRegion)) {
+                                    requestTransientBars(mLeftGestureHost, hasWindow);
                                 }
                             }
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
+                            excludedRegion.recycle();
                         }
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                        isGame = isTopAppGame(currentPackage, mPerfBoostDrag);
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                        if (!isGame && started) {
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                            if (SILKY_SCROLLS_ENABLE) {
-                                if(mPerfBoostDrag.board_first_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL &&
-                                    mPerfBoostDrag.board_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL) {
-                                        mPerfBoostDrag.perfEvent(BoostFramework.VENDOR_HINT_DRAG_START, currentPackage);
-                                    } else {
-                                        mPerfBoostDrag.perfEvent(BoostFramework.VENDOR_HINT_DRAG_START, currentActivity);
-                                    }
+
+                        @Override
+                        public void onFling(int duration) {
+                            if (mService.mPowerManagerInternal != null) {
+                                mService.mPowerManagerInternal.setPowerBoost(
+                                        Boost.INTERACTION, duration);
                             }
-                            if(mPerfBoostDrag.board_first_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL &&
-                               mPerfBoostDrag.board_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL) {
-                                    mPerfBoostDrag.perfHint(BoostFramework.VENDOR_HINT_DRAG_BOOST,
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                                            currentPackage, -1, 1);
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                            } else {
-                                mPerfBoostDrag.perfHint(BoostFramework.VENDOR_HINT_DRAG_BOOST,
-                                            currentActivity, -1, 1);
-                            }
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                        } else {
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-// QTI_BEGIN: 2024-11-12: Performance: Send drag end event for silkyscrolls lite am: fa1f3be78e am: fa1f3be78e
-                            if (SILKY_SCROLLS_ENABLE || SILKY_SCROLLS_LITE_ENABLE){
-// QTI_END: 2024-11-12: Performance: Send drag end event for silkyscrolls lite am: fa1f3be78e am: fa1f3be78e
-                            if(mPerfBoostDrag.board_first_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL &&
-                               mPerfBoostDrag.board_api_lvl <= BoostFramework.VENDOR_V_API_LEVEL) {
-                                    mPerfBoostDrag.perfEvent(BoostFramework.VENDOR_HINT_DRAG_END, currentPackage);
-                               } else {
-                                   mPerfBoostDrag.perfEvent(BoostFramework.VENDOR_HINT_DRAG_END, currentActivity);
-                               }
-// QTI_BEGIN: 2024-10-24: Performance: Added perf hint release support am: 9f4fce0d31
-                            } else if (mPerfBoostDrag.board_first_api_lvl >= BoostFramework.VENDOR_V_API_LEVEL) {
-                               mPerfBoostDrag.perfHintRelease();
-// QTI_END: 2024-10-24: Performance: Added perf hint release support am: 9f4fce0d31
-                            }
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                            mPerfBoostDrag.perfLockRelease();
                         }
-                    }
 
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-                @Override
-                public void onUpOrCancel() {
-                    final WindowOrientationListener listener = getOrientationListener();
-                    if (listener != null) {
-                        listener.onTouchEnd();
-                    }
-                }
+                        @Override
+                        public void onDebug() {
+                            // no-op
+                        }
 
-                @Override
-                public void onMouseHoverAtLeft() {
-                    mHandler.removeCallbacks(mOnSwipeFromLeft);
-                    mHandler.postDelayed(mOnSwipeFromLeft, MOUSE_GESTURE_DELAY_MS);
-                }
+                        private WindowOrientationListener getOrientationListener() {
+                            final DisplayRotation rotation = mDisplayContent.getDisplayRotation();
+                            return rotation != null ? rotation.getOrientationListener() : null;
+                        }
 
-                @Override
-                public void onMouseHoverAtTop() {
-                    mHandler.removeCallbacks(mOnSwipeFromTop);
-                    mHandler.postDelayed(mOnSwipeFromTop, MOUSE_GESTURE_DELAY_MS);
-                }
+                        @Override
+                        public void onDown() {
+                            final WindowOrientationListener listener = getOrientationListener();
+                            if (listener != null) {
+                                listener.onTouchStart();
+                            }
+                        }
 
-                @Override
-                public void onMouseHoverAtRight() {
-                    mHandler.removeCallbacks(mOnSwipeFromRight);
-                    mHandler.postDelayed(mOnSwipeFromRight, MOUSE_GESTURE_DELAY_MS);
-                }
+                        @Override
+                        public void onUpOrCancel() {
+                            final WindowOrientationListener listener = getOrientationListener();
+                            if (listener != null) {
+                                listener.onTouchEnd();
+                            }
+                        }
 
-                @Override
-                public void onMouseHoverAtBottom() {
-                    mHandler.removeCallbacks(mOnSwipeFromBottom);
-                    mHandler.postDelayed(mOnSwipeFromBottom, MOUSE_GESTURE_DELAY_MS);
-                }
+                        @Override
+                        public void onMouseHoverAtLeft() {
+                            mHandler.removeCallbacks(mOnSwipeFromLeft);
+                            mHandler.postDelayed(mOnSwipeFromLeft, getMouseGestureDelay());
+                        }
 
-                @Override
-                public void onMouseLeaveFromLeft() {
-                    mHandler.removeCallbacks(mOnSwipeFromLeft);
-                }
+                        @Override
+                        public void onMouseHoverAtTop() {
+                            mHandler.removeCallbacks(mOnSwipeFromTop);
+                            mHandler.postDelayed(mOnSwipeFromTop, getMouseGestureDelay());
+                        }
 
-                @Override
-                public void onMouseLeaveFromTop() {
-                    mHandler.removeCallbacks(mOnSwipeFromTop);
-                }
+                        @Override
+                        public void onMouseHoverAtRight() {
+                            mHandler.removeCallbacks(mOnSwipeFromRight);
+                            mHandler.postDelayed(mOnSwipeFromRight, getMouseGestureDelay());
+                        }
 
-                @Override
-                public void onMouseLeaveFromRight() {
-                    mHandler.removeCallbacks(mOnSwipeFromRight);
-                }
+                        @Override
+                        public void onMouseHoverAtBottom() {
+                            mHandler.removeCallbacks(mOnSwipeFromBottom);
+                            mHandler.postDelayed(mOnSwipeFromBottom, getMouseGestureDelay());
+                        }
 
-                @Override
-                public void onMouseLeaveFromBottom() {
-                    mHandler.removeCallbacks(mOnSwipeFromBottom);
-                }
-            };
+                        @Override
+                        public void onMouseLeaveFromLeft() {
+                            mHandler.removeCallbacks(mOnSwipeFromLeft);
+                        }
+
+                        @Override
+                        public void onMouseLeaveFromTop() {
+                            mHandler.removeCallbacks(mOnSwipeFromTop);
+                        }
+
+                        @Override
+                        public void onMouseLeaveFromRight() {
+                            mHandler.removeCallbacks(mOnSwipeFromRight);
+                        }
+
+                        @Override
+                        public void onMouseLeaveFromBottom() {
+                            mHandler.removeCallbacks(mOnSwipeFromBottom);
+                        }
+                    };
             mSystemGestures = new SystemGesturesPointerEventListener(mUiContext, mHandler,
                     gesturesPointerEventCallbacks);
             displayContent.registerPointerEventListener(mSystemGestures);
@@ -1119,7 +891,7 @@ public class DisplayPolicy {
     }
 
     private void onDisplaySwitchFinished() {
-        if (com.android.window.flags.Flags.syncedDisplayModeUpdates()) {
+        if (com.android.graphics.surfaceflinger.flags.Flags.modesetMultiDisplay()) {
             mService.mRoot.mDisplayUnblocker.onDefaultDisplaySwitching(false);
         } else {
             mDisplayContent.mDisplayUpdater.onDisplaySwitching(false);
@@ -1410,19 +1182,32 @@ public class DisplayPolicy {
      *
      * @param attrs Information about the window to be added.
      *
-     * @return If ok, WindowManagerImpl.ADD_OKAY.  If too many singletons,
-     * WindowManagerImpl.ADD_MULTIPLE_SINGLETON
+     * @return {@link WindowManagerGlobal#ADD_OKAY} if the window can be added. Otherwise, a
+     * negative error code (e.g. {@link WindowManagerGlobal#ADD_PERMISSION_DENIED}).
      */
     int validateAddingWindowLw(WindowManager.LayoutParams attrs, int callingPid, int callingUid) {
-        if ((attrs.privateFlags & PRIVATE_FLAG_TRUSTED_OVERLAY) != 0) {
-            mContext.enforcePermission(
-                    android.Manifest.permission.INTERNAL_SYSTEM_WINDOW, callingPid, callingUid,
-                    "DisplayPolicy");
-        }
-        if ((attrs.privateFlags & PRIVATE_FLAG_INTERCEPT_GLOBAL_DRAG_AND_DROP) != 0) {
-            mContext.enforcePermission(
-                    android.Manifest.permission.MANAGE_ACTIVITY_TASKS, callingPid, callingUid,
-                    "DisplayPolicy");
+        if (com.android.window.flags.Flags.addWindowReturnPermissionDenied()) {
+            if ((attrs.privateFlags & PRIVATE_FLAG_TRUSTED_OVERLAY) != 0
+                    && mContext.checkPermission(android.Manifest.permission.INTERNAL_SYSTEM_WINDOW,
+                    callingPid, callingUid) != PackageManager.PERMISSION_GRANTED) {
+                return ADD_PERMISSION_DENIED;
+            }
+            if ((attrs.privateFlags & PRIVATE_FLAG_INTERCEPT_GLOBAL_DRAG_AND_DROP) != 0
+                    && mContext.checkPermission(android.Manifest.permission.MANAGE_ACTIVITY_TASKS,
+                    callingPid, callingUid) != PackageManager.PERMISSION_GRANTED) {
+                return ADD_PERMISSION_DENIED;
+            }
+        } else {
+            if ((attrs.privateFlags & PRIVATE_FLAG_TRUSTED_OVERLAY) != 0) {
+                mContext.enforcePermission(
+                        android.Manifest.permission.INTERNAL_SYSTEM_WINDOW, callingPid, callingUid,
+                        "DisplayPolicy");
+            }
+            if ((attrs.privateFlags & PRIVATE_FLAG_INTERCEPT_GLOBAL_DRAG_AND_DROP) != 0) {
+                mContext.enforcePermission(
+                        android.Manifest.permission.MANAGE_ACTIVITY_TASKS, callingPid, callingUid,
+                        "DisplayPolicy");
+            }
         }
 
         final String systemUiPermission =
@@ -1434,8 +1219,10 @@ public class DisplayPolicy {
 
         final int windowType = attrs.type;
 
-        if (assertDisplaySingletonPolicy(windowType, systemUiPermission, callingPid, callingUid)) {
-            return ADD_MULTIPLE_SINGLETON;
+        final int singletonRes = checkDisplaySingletonPolicy(windowType, systemUiPermission,
+                callingPid, callingUid);
+        if (singletonRes < ADD_OKAY) {
+            return singletonRes;
         }
 
         switch (windowType) {
@@ -1443,16 +1230,28 @@ public class DisplayPolicy {
             case TYPE_STATUS_BAR_ADDITIONAL:
             case TYPE_STATUS_BAR_SUB_PANEL:
             case TYPE_VOICE_INTERACTION_STARTING:
-                mContext.enforcePermission(systemUiPermission, callingPid, callingUid,
-                        "DisplayPolicy");
+                if (com.android.window.flags.Flags.addWindowReturnPermissionDenied()) {
+                    if (mContext.checkPermission(systemUiPermission, callingPid, callingUid)
+                            != PackageManager.PERMISSION_GRANTED) {
+                        return ADD_PERMISSION_DENIED;
+                    }
+                } else {
+                    mContext.enforcePermission(systemUiPermission, callingPid, callingUid,
+                            "DisplayPolicy");
+                }
                 break;
             case TYPE_STATUS_BAR_PANEL:
-                return WindowManagerGlobal.ADD_INVALID_TYPE;
+                return ADD_INVALID_TYPE;
         }
 
-        if (attrs.providedInsets != null) {
+        if (attrs.providedInsets != null && !mService.mAtmService.isCallerRecents(callingUid)) {
             // Recents component is allowed to add inset types.
-            if (!mService.mAtmService.isCallerRecents(callingUid)) {
+            if (com.android.window.flags.Flags.addWindowReturnPermissionDenied()) {
+                if (mContext.checkPermission(systemUiPermission, callingPid, callingUid)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    return ADD_PERMISSION_DENIED;
+                }
+            } else {
                 mContext.enforcePermission(systemUiPermission, callingPid, callingUid,
                         "DisplayPolicy");
             }
@@ -1461,45 +1260,50 @@ public class DisplayPolicy {
     }
 
     /**
-     * Returns {@code true} if the given {@code windowType} violates the display singleton policy,
-     * which means there has been an existing window with {@code windowType} attached to
-     * this display.
+     * Returns the result code for checking whether adding a window with {@code windowType} violates
+     * the display singleton policy, which means there is an existing window with {@code windowType}
+     * attached to this display.
      *
      * @param windowType the window type to check
+     * @param systemUiPermission the SystemUI permission to check
      * @param callingPid the caller PID
      * @param callingUid the caller UID
-     * @return {@code true} if there has been an existing window with {@code windowType} attached
-     * to this display
+     * @return {@link WindowManagerGlobal#ADD_OKAY} if the window respects the singleton policy.
+     * Otherwise, a negative error code (e.g. {@link WindowManagerGlobal#ADD_PERMISSION_DENIED}).
      */
-    boolean assertDisplaySingletonPolicy(
-            @LayoutParams.WindowType int windowType,
-            @NonNull String systemUiPermission,
-            int callingPid,
-            int callingUid) {
+    private int checkDisplaySingletonPolicy(@LayoutParams.WindowType int windowType,
+            @NonNull String systemUiPermission, int callingPid, int callingUid) {
         if (!isSingletonPerDisplay(windowType)) {
-            return false;
+            return ADD_OKAY;
         }
-        mContext.enforcePermission(systemUiPermission, callingPid, callingUid,
-                "DisplayPolicy");
+        if (com.android.window.flags.Flags.addWindowReturnPermissionDenied()) {
+            if (mContext.checkPermission(systemUiPermission,
+                    callingPid, callingUid) != PackageManager.PERMISSION_GRANTED) {
+                return ADD_PERMISSION_DENIED;
+            }
+        } else {
+            mContext.enforcePermission(systemUiPermission, callingPid, callingUid,
+                    "DisplayPolicy");
+        }
 
         switch (windowType) {
             case TYPE_STATUS_BAR:
                 if (mStatusBar != null && mStatusBar.isAlive()) {
-                    return true;
+                    return ADD_MULTIPLE_SINGLETON;
                 }
                 break;
             case TYPE_NOTIFICATION_SHADE:
                 if (mNotificationShade != null && mNotificationShade.isAlive()) {
-                    return true;
+                    return ADD_MULTIPLE_SINGLETON;
                 }
                 break;
             case TYPE_NAVIGATION_BAR:
                 if (mNavigationBar != null && mNavigationBar.isAlive()) {
-                    return true;
+                    return ADD_MULTIPLE_SINGLETON;
                 }
                 break;
         }
-        return false;
+        return ADD_OKAY;
     }
 
     private boolean isSingletonPerDisplay(@LayoutParams.WindowType int windowType) {
@@ -2099,35 +1903,49 @@ public class DisplayPolicy {
      * @param win The window to apply the keyguard policy.
      * @param imeLayeringTarget The current IME layering target, if any.
      */
-    private void applyKeyguardPolicy(WindowState win, @Nullable WindowState imeLayeringTarget) {
-        if (win.canBeHiddenByKeyguard()) {
-            final boolean shouldBeHiddenByKeyguard = shouldBeHiddenByKeyguard(win,
-                    imeLayeringTarget);
-            if (win.mIsImWindow) {
-                // Notify IME insets provider to freeze the IME insets. In case when turning off
-                // the screen, the IME insets source window will be hidden because of keyguard
-                // policy change and affects the system to freeze the last insets state. (And
-                // unfreeze when the IME is going to show)
-                mDisplayContent.getInsetsStateController().getImeSourceProvider().setFrozen(
-                        shouldBeHiddenByKeyguard);
-            }
-            if (shouldBeHiddenByKeyguard) {
-                win.hide(false /* doAnimation */, true /* requestAnim */);
-            } else {
-                win.show(false /* doAnimation */, true /* requestAnim */);
-            }
+    private void applyKeyguardPolicy(@NonNull WindowState win,
+            @Nullable WindowState imeLayeringTarget) {
+        if (!win.canBeHiddenByKeyguard()) {
+            return;
+        }
+        final boolean shouldBeHiddenByKeyguard;
+        if (win.mIsImWindow) {
+            shouldBeHiddenByKeyguard = shouldImeBeHiddenByKeyguard(win, imeLayeringTarget);
+            // Notify IME insets provider to freeze the IME insets. In case when turning off
+            // the screen, the IME insets source window will be hidden because of keyguard
+            // policy change and affects the system to freeze the last insets state. (And
+            // unfreeze when the IME is going to show)
+            mDisplayContent.getInsetsStateController().getImeSourceProvider().setFrozen(
+                    shouldBeHiddenByKeyguard);
+        } else {
+            shouldBeHiddenByKeyguard = shouldWindowBeHiddenByKeyguard(win);
+        }
+
+        if (shouldBeHiddenByKeyguard) {
+            win.hide(false /* doAnimation */, true /* requestAnim */);
+        } else {
+            win.show(false /* doAnimation */, true /* requestAnim */);
         }
     }
 
     @VisibleForTesting
-    boolean shouldBeHiddenByKeyguard(WindowState win,
+    boolean shouldImeBeHiddenByKeyguard(@NonNull WindowState imeWin,
             @Nullable WindowState imeLayeringTarget) {
-        if (!mDisplayContent.isDefaultDisplay || !isKeyguardShowing()) {
+        if (!isKeyguardShowing()) {
+            return false;
+        }
+
+        // isKeyguardShowing() returns a global state. On non-default displays, only hide the IME
+        // if it belongs to the default display user, avoiding hiding IMEs for visible background
+        // users (e.g. MUMD passenger displays).
+        if (!mDisplayContent.isDefaultDisplay
+                && mService.mUmInternal.getMainDisplayAssignedToUser(imeWin.mShowUserId)
+                        != Display.DEFAULT_DISPLAY) {
             return false;
         }
 
         // Show IME over the keyguard if the target allows it.
-        if (win.mIsImWindow && imeLayeringTarget != null && imeLayeringTarget.isDisplayed()) {
+        if (imeLayeringTarget != null && imeLayeringTarget.isDisplayed()) {
             final boolean isActivity = imeLayeringTarget.mActivityRecord != null;
             final boolean showImeOverKeyguard = imeLayeringTarget.canShowWhenLocked()
                     || (!isActivity && !imeLayeringTarget.canBeHiddenByKeyguard());
@@ -2135,6 +1953,15 @@ public class DisplayPolicy {
             if (showImeOverKeyguard) {
                 return false;
             }
+        }
+
+        return true;
+    }
+
+    @VisibleForTesting
+    boolean shouldWindowBeHiddenByKeyguard(@NonNull WindowState win) {
+        if (!mDisplayContent.isDefaultDisplay || !isKeyguardShowing()) {
+            return false;
         }
 
         // Show SHOW_WHEN_LOCKED windows if keyguard is occluded.
@@ -2367,12 +2194,14 @@ public class DisplayPolicy {
              * Override value of stable insets (display cutout, navigation bar, and status bar)
              * that can affect configuration for app compatibility purpose.
              */
+            @TrackedField(proto = OVERRIDE_CONFIG_INSETS)
             final Rect mOverrideConfigInsets = new Rect();
 
             /**
              * Override value of decor insets (display cutout and navigation bar) for
              * app compatibility purpose.
              */
+            @TrackedField(proto = OVERRIDE_NON_DECOR_INSETS)
             final Rect mOverrideNonDecorInsets = new Rect();
 
             /**
@@ -2380,12 +2209,14 @@ public class DisplayPolicy {
              * This must be no larger than {@link #mOverrideNonDecorFrame}; it may be smaller than
              * that to account for more transient decoration like a status bar.
              */
+            @TrackedField(proto = OVERRIDE_CONFIG_FRAME)
             final Rect mOverrideConfigFrame = new Rect();
 
             /**
              * Override display frame which excludes {@link #mOverrideNonDecorInsets} for app
              * compatibility purpose.
              */
+            @TrackedField(proto = OVERRIDE_NON_DECOR_FRAME)
             final Rect mOverrideNonDecorFrame = new Rect();
 
             private boolean mNeedUpdate = true;
@@ -2438,8 +2269,8 @@ public class DisplayPolicy {
              * @param proto      Stream to write the Info object to.
              * @param fieldId    Field Id of the Info as defined in the parent message
              * @param rotation   Rotation index of the Info object in the DecorInsets object
-             * @hide
              */
+            @Hide
             public void dumpDebug(@NonNull ProtoOutputStream proto, long fieldId,
                     int rotation) {
                 final long token = proto.start(fieldId);
@@ -2453,6 +2284,7 @@ public class DisplayPolicy {
         }
 
         private final DisplayContent mDisplayContent;
+        @TrackedField(proto = DECOR_INSETS_INFO)
         private final Info[] mInfoForRotation = new Info[4];
         final Info mTmpInfo = new Info();
 
@@ -2497,8 +2329,8 @@ public class DisplayPolicy {
          *
          * @param proto      Stream to write the DecorInsets object to.
          * @param fieldId    Field Id of the DecorInsets as defined in the parent message
-         * @hide
          */
+        @Hide
         public void dumpDebug(@NonNull ProtoOutputStream proto, long fieldId) {
             final long token = proto.start(fieldId);
             for (int rotation = 0; rotation < mInfoForRotation.length; rotation++) {
@@ -2515,6 +2347,7 @@ public class DisplayPolicy {
              * configuration before a transition is started. Then the active cache should be used.
              */
             static final int ID_UPDATING_CONFIG = -1;
+            @TrackedField(isProtoInlined = true)
             final DecorInsets mDecorInsets;
             int mPreserveId;
             boolean mActive;
@@ -2680,7 +2513,7 @@ public class DisplayPolicy {
 
     /** If this is called, expect that there will be an onDisplayChanged about unique id. */
     public void onDisplaySwitchStart() {
-        if (com.android.window.flags.Flags.syncedDisplayModeUpdates()) {
+        if (com.android.graphics.surfaceflinger.flags.Flags.modesetMultiDisplay()) {
             mService.mRoot.mDisplayUnblocker.onDefaultDisplaySwitching(true);
         } else {
             mDisplayContent.mDisplayUpdater.onDisplaySwitching(true);
@@ -2695,7 +2528,7 @@ public class DisplayPolicy {
      * to this display switch from the DisplayManager like onScreenTurningOn or onDisplayChanged.
      */
     public boolean isDisplaySwitching() {
-        if (com.android.window.flags.Flags.syncedDisplayModeUpdates()) {
+        if (com.android.graphics.surfaceflinger.flags.Flags.modesetMultiDisplay()) {
             return mService.mRoot.mDisplayUnblocker.isDefaultDisplaySwitching();
         } else {
             return mDisplayContent.mDisplayUpdater.isDisplaySwitching();
@@ -2785,21 +2618,24 @@ public class DisplayPolicy {
                     + "request");
             return;
         }
+        final InsetsPolicy insetsPolicy = mDisplayContent.getInsetsPolicy();
         final InsetsSourceProvider provider = swipeTarget.getControllableInsetProvider();
         final InsetsControlTarget controlTarget = provider != null
-                ? provider.getControlTarget() : null;
+                // The requested visibility of the transient target is a constant, which shouldn't
+                // be changed by showInsets.
+                ? insetsPolicy.isTransientTarget(provider.getControlTarget())
+                        ? provider.getFakeControlTarget()
+                        : provider.getControlTarget()
+                : null;
 
         if (controlTarget == null || controlTarget == getNotificationShade()) {
             // No transient mode on lockscreen (in notification shade window).
             return;
         }
 
-        if (controlTarget != null) {
-            final WindowState win = controlTarget.getWindow();
-
-            if (win != null && win.isActivityTypeDream()) {
-                return;
-            }
+        final WindowState win = controlTarget.getWindow();
+        if (win != null && win.isActivityTypeDream()) {
+            return;
         }
 
         final @InsetsType int restorePositionTypes = (Type.statusBars() | Type.navigationBars())
@@ -2817,8 +2653,7 @@ public class DisplayPolicy {
 
         if (controlTarget.canShowTransient()) {
             // Show transient bars if they are hidden; restore position if they are visible.
-            mDisplayContent.getInsetsPolicy().showTransient(SHOW_TYPES_FOR_SWIPE,
-                    isGestureOnSystemBar);
+            insetsPolicy.showTransient(SHOW_TYPES_FOR_SWIPE, isGestureOnSystemBar);
             controlTarget.showInsets(restorePositionTypes, null /* statsToken */);
         } else {
             // Restore visibilities and positions of system bars.
@@ -2870,8 +2705,11 @@ public class DisplayPolicy {
 
     private class SystemBarVisibilityOverride implements IBinder.DeathRecipient {
 
+        @TrackedField(proto = CALLER, transform = TrackedField.Transform.IDENTITY_HASH)
         private final IBinder mCaller;
+        @TrackedField(proto = SHOW)
         private @InsetsType int mForciblyShowingInsetsTypes;
+        @TrackedField(proto = HIDE)
         private @InsetsType int mForciblyHidingInsetsTypes;
 
         SystemBarVisibilityOverride(@NonNull IBinder caller) throws RemoteException {
@@ -2923,8 +2761,8 @@ public class DisplayPolicy {
          * @param proto   Stream to write the SystemBarVisibilityOverride object to.
          * @param fieldId Field Id of the SystemBarVisibilityOverride as defined in the
          *                parent message
-         * @hide
          */
+        @Hide
         public void dumpDebug(@NonNull ProtoOutputStream proto, long fieldId) {
             final long token = proto.start(fieldId);
             proto.write(CALLER, mCaller.hashCode());
@@ -3088,9 +2926,9 @@ public class DisplayPolicy {
                 && Arrays.equals(mLastLetterboxDetails, letterboxDetails)) {
             return;
         }
-        if (mDisplayContent.isDefaultDisplay && (mLastFocusIsFullscreen != isFullscreen
-                || ((mLastAppearance ^ appearance) & APPEARANCE_LOW_PROFILE_BARS) != 0)) {
-            mService.mInputManager.setSystemUiLightsOut(
+        if (mLastFocusIsFullscreen != isFullscreen
+                || ((mLastAppearance ^ appearance) & APPEARANCE_LOW_PROFILE_BARS) != 0) {
+            mService.mInputManager.setSystemUiLightsOut(displayId,
                     isFullscreen || (appearance & APPEARANCE_LOW_PROFILE_BARS) != 0);
         }
         mLastAppearance = appearance;
@@ -3619,8 +3457,8 @@ public class DisplayPolicy {
      *
      * @param proto Stream to write the DisplayPolicy object to.
      * @param fieldId Field Id of the DisplayPolicy as defined in the parent message
-     * @hide
      */
+    @Hide
     public void dumpDebug(@NonNull ProtoOutputStream proto, long fieldId) {
         final long token = proto.start(fieldId);
         mDecorInsets.dumpDebug(proto, DECOR_INSETS);

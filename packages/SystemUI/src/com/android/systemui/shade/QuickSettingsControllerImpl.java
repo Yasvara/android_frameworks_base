@@ -21,6 +21,7 @@ import static android.view.WindowInsets.Type.ime;
 
 import static com.android.systemui.Flags.shadeQsvisibleLogic;
 import static com.android.systemui.classifier.Classifier.QS_COLLAPSE;
+import static com.android.systemui.dump.util.DumpUtilsKt.asIndenting;
 import static com.android.systemui.navigationbar.gestural.Utilities.isTrackpadThreeFingerSwipe;
 import static com.android.systemui.shade.NotificationPanelViewController.COUNTER_PANEL_OPEN_QS;
 import static com.android.systemui.shade.NotificationPanelViewController.FLING_COLLAPSE;
@@ -29,7 +30,6 @@ import static com.android.systemui.shade.NotificationPanelViewController.FLING_H
 import static com.android.systemui.shade.NotificationPanelViewController.QS_PARALLAX_AMOUNT;
 import static com.android.systemui.statusbar.StatusBarState.KEYGUARD;
 import static com.android.systemui.statusbar.StatusBarState.SHADE;
-import static com.android.systemui.util.DumpUtilsKt.asIndenting;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
@@ -1001,6 +1001,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
             mSizeChangeAnimator.cancel();
         }
         mSizeChangeAnimator = ValueAnimator.ofInt(oldHeight, newHeight);
+        mSizeChangeAnimator.setTraceName("QuickSettingsController#qsSizeChange");
         mSizeChangeAnimator.setDuration(300);
         mSizeChangeAnimator.setInterpolator(Interpolators.FAST_OUT_SLOW_IN);
         mSizeChangeAnimator.addUpdateListener(animation -> {
@@ -1420,6 +1421,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                 mClippingAnimator.cancel();
             }
             mClippingAnimator = ValueAnimator.ofFloat(0.0f, 1.0f);
+            mClippingAnimator.setTraceName("QuickSettingsController#qsClipping");
             mClippingAnimator.setInterpolator(Interpolators.FAST_OUT_SLOW_IN);
             mClippingAnimator.setDuration(mNotificationBoundsAnimationDuration);
             mClippingAnimator.setStartDelay(mNotificationBoundsAnimationDelay);
@@ -2202,6 +2204,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         }
         ValueAnimator animator = ValueAnimator.ofFloat(
                 mExpansionHeight, target);
+        animator.setTraceName("QuickSettingsController#qsFling");
         if (YasKacaState.isHorizontalSwitching) {
             final float span = Math.max(1f, getMaxExpansionHeight() - getMinExpansionHeight());
             final float rem = Math.abs(target - mExpansionHeight) / span;

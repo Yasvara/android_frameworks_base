@@ -12,11 +12,11 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
  */
 
 package com.android.systemui.keyguard.ui.preview
 
+import android.app.ThemeManager
 import android.app.WallpaperColors
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -30,8 +30,12 @@ import android.graphics.Color
 import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.gui.EarlyWakeupInfo
 import android.hardware.display.DisplayManager
 import android.net.Uri
+import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Message
@@ -43,6 +47,7 @@ import android.view.Display.DEFAULT_DISPLAY
 import android.view.DisplayInfo
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.SurfaceControl
 import android.view.SurfaceControlViewHost
 import android.view.View
 import android.view.ViewGroup
@@ -58,8 +63,10 @@ import androidx.constraintlayout.widget.ConstraintSet
 import androidx.constraintlayout.widget.ConstraintSet.PARENT_ID
 import androidx.constraintlayout.widget.ConstraintSet.START
 import androidx.constraintlayout.widget.ConstraintSet.TOP
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.android.app.tracing.coroutines.runBlockingTraced as runBlocking
+import com.android.internal.graphics.drawable.BackgroundBlurDrawable
 import com.android.keyguard.ClockEventController
 import com.android.keyguard.KeyguardSliceView
 import com.android.systemui.Flags
@@ -70,7 +77,6 @@ import com.android.systemui.compose.ComposeInitializer
 import com.android.systemui.customization.clocks.R as clocksR
 import com.android.systemui.dagger.qualifiers.Application
 import com.android.systemui.dagger.qualifiers.Background
-import com.android.systemui.lifecycle.repeatWhenAttached
 import com.android.systemui.dagger.qualifiers.Main
 import com.android.systemui.dagger.qualifiers.MainImmediate
 import com.android.systemui.keyguard.shared.model.ClockSizeSetting
@@ -83,6 +89,7 @@ import com.android.systemui.keyguard.ui.viewmodel.KeyguardPreviewClockViewModel
 import com.android.systemui.keyguard.ui.viewmodel.KeyguardPreviewSmartspaceViewModel
 import com.android.systemui.keyguard.ui.viewmodel.KeyguardPreviewViewModel
 import com.android.systemui.keyguard.ui.viewmodel.KeyguardQuickAffordancesCombinedViewModel
+import com.android.systemui.lifecycle.repeatWhenAttached
 import com.android.systemui.monet.ColorScheme
 import com.android.systemui.plugins.keyguard.data.model.WeatherData
 import com.android.systemui.plugins.keyguard.ui.clocks.ClockAxisStyle
@@ -91,12 +98,13 @@ import com.android.systemui.plugins.keyguard.ui.clocks.ThemeConfig
 import com.android.systemui.res.R
 import com.android.systemui.shared.clocks.ClockRegistry
 import com.android.systemui.shared.keyguard.shared.model.KeyguardQuickAffordanceSlots
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_CLOCK_ID
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_FULL_LOCK_SCREEN
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_HOST_CALLBACK
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_INITIALLY_SELECTED_SLOT_ID
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_NOTIFICATION_TOP
-import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.MESSAGE_ID_LAYOUT
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.KEY_YAS_BOUNDS
+import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.MESSAGE_ID_LAYOUT
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.MESSAGE_ID_YAS_BOUNDS
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_AOD_NOTIFS
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_CHARGING
@@ -105,30 +113,35 @@ import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewC
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_END_SHORTCUT
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_START_SHORTCUT
 import com.android.systemui.shared.quickaffordance.shared.model.KeyguardPreviewConstants.YAS_ELEMENT_UDFPS
+import com.android.systemui.shared.system.BlurUtils.isLockscreenBlurEnabled
 import com.android.systemui.statusbar.KeyguardIndicationController
 import com.android.systemui.statusbar.lockscreen.LockscreenSmartspaceController
 import com.android.systemui.statusbar.phone.KeyguardStatusBarPreviewBinder
 import com.android.systemui.util.kotlin.DisposableHandles
 import com.android.systemui.util.settings.SecureSettings
+import com.android.systemui.utils.lifecycle.repeatOnLifecycle
 import com.android.systemui.yasvara.ClockPlacement
 import com.android.systemui.yasvara.ClockTransform
 import com.android.systemui.yasvara.DepthRepository
 import com.android.systemui.yasvara.DepthSubjectView
-import com.android.systemui.yasvara.WallpaperParallax
-import com.android.systemui.yasvara.WallpaperPlacement
 import com.android.systemui.yasvara.LockLayout
 import com.android.systemui.yasvara.LockLayout.Companion.largeClockBias
+import com.android.systemui.yasvara.WallpaperParallax
+import com.android.systemui.yasvara.WallpaperPlacement
 import com.android.systemui.wallpapers.domain.interactor.WallpaperFocalAreaInteractor
+import com.android.systemui.window.domain.interactor.WindowRootViewBlurInteractor
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import java.io.File
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -175,6 +188,8 @@ constructor(
     private val parallax: WallpaperParallax,
     private val wallpaperPlacement: WallpaperPlacement,
     @Application private val applicationScope: CoroutineScope,
+    private val windowRootViewBlurInteractor: WindowRootViewBlurInteractor,
+    private val themeManager: ThemeManager?,
 ) {
     /** A clock placement the host is trying out, or null for the saved one. */
     private val draftClockPlacement = MutableStateFlow<ClockPlacement?>(null)
@@ -220,6 +235,34 @@ constructor(
 
     @ThemeStyle.Type private var themeStyle: Int? = null
 
+    /**
+     * Transaction to send early wakeup requests to SurfaceFlinger so that GPU can be ready for
+     * heavy rendering.
+     */
+    private val transaction = SurfaceControl.Transaction()
+    private var isInEarlyWakeUp = false
+    /** Token for early wakeup requests to SurfaceFlinger. */
+    private val earlyWakeupInfo =
+        EarlyWakeupInfo().apply {
+            token = Binder()
+            trace = TAG
+        }
+
+    private val onAttachStateChangeListener =
+        object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                if (windowRootViewBlurInteractor.isBlurCurrentlySupported.value) {
+                    startEarlyWakeup()
+                }
+            }
+
+            override fun onViewDetachedFromWindow(view: View) {
+                if (windowRootViewBlurInteractor.isBlurCurrentlySupported.value) {
+                    endEarlyWakeup()
+                }
+            }
+        }
+
     init {
         clockController.isPreview = true
         clockController.registerListeners()
@@ -237,6 +280,22 @@ constructor(
             mainHandler.post { provideSurfaceControlViewHost(displayManager) }
         } else {
             runBlocking(context = mainDispatcher) { provideSurfaceControlViewHost(displayManager) }
+        }
+    }
+
+    private fun startEarlyWakeup() {
+        if (!isInEarlyWakeUp) {
+            transaction.setEarlyWakeupStart(earlyWakeupInfo)
+            transaction.apply()
+            isInEarlyWakeUp = true
+        }
+    }
+
+    private fun endEarlyWakeup() {
+        if (isInEarlyWakeUp) {
+            transaction.setEarlyWakeupEnd(earlyWakeupInfo)
+            transaction.apply()
+            isInEarlyWakeUp = false
         }
     }
 
@@ -1380,6 +1439,62 @@ constructor(
             applyTo(parentView)
         }
         LockLayout.applyUdfpsTransform(finger, draftClockTransform.value ?: lockLayout.clockTransform.value)
+
+        if (isLockscreenBlurEnabled()) {
+            finger.repeatWhenAttached {
+                if (finger.background is GradientDrawable) {
+                    val blurDrawable =
+                        finger.viewRootImpl.createBackgroundBlurDrawable().apply {
+                            setCornerRadius(min(sensorBounds.width(), sensorBounds.height()) / 2.0f)
+                            setBlurRadius(
+                                context.resources.getDimensionPixelSize(
+                                    R.dimen.fingerprint_icon_blur_radius
+                                )
+                            )
+                            setVisible(/* visible */ false, /* restart */ false)
+                        }
+                    val surfaceDrawable = finger.background as GradientDrawable
+                    finger.background = LayerDrawable(arrayOf(blurDrawable, surfaceDrawable))
+                }
+
+                repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    launch {
+                        windowRootViewBlurInteractor.isBlurCurrentlySupported.collect { isSupported
+                            ->
+                            if (finger.isAttachedToWindow) {
+                                if (isSupported) {
+                                    startEarlyWakeup()
+                                } else {
+                                    endEarlyWakeup()
+                                }
+                            }
+
+                            if (finger.background is LayerDrawable) {
+                                val blurDrawable =
+                                    (finger.background as LayerDrawable).getDrawable(0)
+                                        as BackgroundBlurDrawable
+                                blurDrawable.setVisible(isSupported, /* restart */ false)
+
+                                val surfaceDrawable =
+                                    (finger.background as LayerDrawable).getDrawable(1)
+                                        as GradientDrawable
+                                surfaceDrawable.setColor(
+                                    context.getColor(
+                                        if (isSupported)
+                                            com.android.internal.R.color.customColorSurfaceEffect1
+                                        else
+                                            com.android.internal.R.color
+                                                .materialColorSurfaceContainer
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    finger.addOnAttachStateChangeListener(onAttachStateChangeListener)
+                }
+            }
+        }
     }
 
     /** Realistic Lock Screen charging indication directly above UDFPS (matches real Lock Screen 1:1). */
@@ -1472,27 +1587,35 @@ constructor(
     }
 
     private suspend fun updateClockAppearance(clock: ClockController, resources: Resources) {
-        val colors = previewViewModel.wallpaperColors
-        if (clockRegistry.seedColor == null && colors != null) {
-            // Seed color null means users do not override any color on the clock. The default
-            // color will need to use wallpaper's extracted color and consider if the
-            // wallpaper's color is dark or light.
-            @ThemeStyle.Type
-            val style = themeStyle ?: fetchThemeStyleFromSetting().also { themeStyle = it }
-            val wallpaperColorScheme = ColorScheme(colors, false, style)
-            val lightClockColor = wallpaperColorScheme.accent1.s100
-            val darkClockColor = wallpaperColorScheme.accent2.s600
-
+        val hasClockOverride = previewViewModel.request.getString(KEY_CLOCK_ID) != null
+        if (hasClockOverride || clockRegistry.seedColor == null) {
+            val seedColor = previewViewModel.seedColor
+            val colors = previewViewModel.wallpaperColors
             // Note that when [wallpaperColors] is null, isWallpaperDark is true.
             val isWallpaperDark: Boolean =
-                (colors.colorHints.and(WallpaperColors.HINT_SUPPORTS_DARK_TEXT)) == 0
-            val theme =
-                ThemeConfig(
-                    isWallpaperDark,
-                    if (isWallpaperDark) lightClockColor else darkClockColor,
-                )
-            clock.smallClock.events.onThemeChanged(theme)
-            clock.largeClock.events.onThemeChanged(theme)
+                (colors?.colorHints?.and(WallpaperColors.HINT_SUPPORTS_DARK_TEXT)) == 0
+            if (seedColor != null) {
+                val theme = ThemeConfig(isWallpaperDark, seedColor)
+                clock.smallClock.events.onThemeChanged(theme)
+                clock.largeClock.events.onThemeChanged(theme)
+            } else if (colors != null) {
+                // Seed color null means users do not override any color on the clock. The default
+                // color will need to use wallpaper's extracted color and consider if the
+                // wallpaper's color is dark or light.
+                @ThemeStyle.Type
+                val style = themeStyle ?: fetchThemeStyleFromSetting().also { themeStyle = it }
+                val wallpaperColorScheme = ColorScheme(colors, false, style)
+                val lightClockColor = wallpaperColorScheme.accent1.s100
+                val darkClockColor = wallpaperColorScheme.accent2.s600
+
+                val theme =
+                    ThemeConfig(
+                        isWallpaperDark,
+                        if (isWallpaperDark) lightClockColor else darkClockColor,
+                    )
+                clock.smallClock.events.onThemeChanged(theme)
+                clock.largeClock.events.onThemeChanged(theme)
+            }
         }
         // In clock preview, we should have a seed color for clock
         // before setting clock to clockEventController to avoid updateColor with seedColor == null
@@ -1510,23 +1633,32 @@ constructor(
 
     @ThemeStyle.Type
     private suspend fun fetchThemeStyleFromSetting(): Int {
-        val overlayPackageJson =
-            withContext(backgroundDispatcher) {
-                secureSettings.getString(Settings.Secure.THEME_CUSTOMIZATION_OVERLAY_PACKAGES)
+        if (android.content.res.Flags.migrateToThemeService()) {
+            if (themeManager == null) {
+                return ThemeStyle.TONAL_SPOT
             }
-        return if (!overlayPackageJson.isNullOrEmpty()) {
-            try {
-                val jsonObject = JSONObject(overlayPackageJson)
-                ThemeStyle.valueOf(jsonObject.getString(OVERLAY_CATEGORY_THEME_STYLE))
-            } catch (e: (JSONException)) {
-                Log.i(TAG, "Failed to parse THEME_CUSTOMIZATION_OVERLAY_PACKAGES.", e)
-                ThemeStyle.TONAL_SPOT
-            } catch (e: IllegalArgumentException) {
-                Log.i(TAG, "Failed to parse THEME_CUSTOMIZATION_OVERLAY_PACKAGES.", e)
-                ThemeStyle.TONAL_SPOT
-            }
+            val themeSettings =
+                withContext(backgroundDispatcher) { themeManager.themeSettingsOrDefault }
+            return themeSettings.themeStyle()
         } else {
-            ThemeStyle.TONAL_SPOT
+            val overlayPackageJson =
+                withContext(backgroundDispatcher) {
+                    secureSettings.getString(Settings.Secure.THEME_CUSTOMIZATION_OVERLAY_PACKAGES)
+                }
+            return if (!overlayPackageJson.isNullOrEmpty()) {
+                try {
+                    val jsonObject = JSONObject(overlayPackageJson)
+                    ThemeStyle.valueOf(jsonObject.getString(OVERLAY_CATEGORY_THEME_STYLE))
+                } catch (e: JSONException) {
+                    Log.i(TAG, "Failed to parse THEME_CUSTOMIZATION_OVERLAY_PACKAGES.", e)
+                    ThemeStyle.TONAL_SPOT
+                } catch (e: IllegalArgumentException) {
+                    Log.i(TAG, "Failed to parse THEME_CUSTOMIZATION_OVERLAY_PACKAGES.", e)
+                    ThemeStyle.TONAL_SPOT
+                }
+            } else {
+                ThemeStyle.TONAL_SPOT
+            }
         }
     }
 

@@ -30,6 +30,7 @@ import android.telephony.TelephonyManager
 import android.telephony.TelephonyManager.DATA_ACTIVITY_INOUT
 import android.telephony.TelephonyManager.NETWORK_TYPE_LTE
 import android.telephony.TelephonyManager.NETWORK_TYPE_UNKNOWN
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
 import com.android.systemui.SysuiTestCase
 import com.android.systemui.flags.FakeFeatureFlagsClassic
@@ -47,8 +48,6 @@ import com.android.systemui.statusbar.pipeline.mobile.data.repository.prod.Mobil
 import com.android.systemui.statusbar.pipeline.mobile.data.repository.prod.MobileTelephonyHelpers.signalStrength
 import com.android.systemui.statusbar.pipeline.mobile.util.FakeMobileMappingsProxy
 import com.android.systemui.statusbar.pipeline.shared.data.model.DataActivityModel
-import com.android.systemui.statusbar.policy.FiveGServiceClient
-import com.android.systemui.statusbar.policy.FiveGServiceClient.FiveGServiceState
 import com.android.systemui.util.mockito.mock
 import com.android.systemui.util.mockito.whenever
 import com.google.common.truth.Truth.assertThat
@@ -60,6 +59,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
 import org.mockito.Mock
 import org.mockito.MockitoAnnotations
 
@@ -113,10 +113,10 @@ class MobileConnectionTelephonySmokeTests : MobileConnectionTelephonySmokeTestsB
             tableLogger,
             flags,
             testScope.backgroundScope,
-            fiveGServiceClient,
         )
 }
 
+@RunWith(AndroidJUnit4::class)
 abstract class MobileConnectionTelephonySmokeTestsBase : SysuiTestCase() {
     protected lateinit var underTest: MobileConnectionRepository
 
@@ -131,7 +131,6 @@ abstract class MobileConnectionTelephonySmokeTestsBase : SysuiTestCase() {
 
     protected val mobileMappings = FakeMobileMappingsProxy()
     protected val systemUiCarrierConfig = SystemUiCarrierConfig(SUB_1_ID, testCarrierConfig())
-    protected val fiveGServiceClient = FiveGServiceClient(mContext)
 
     protected val testDispatcher = UnconfinedTestDispatcher()
     protected val testScope = TestScope(testDispatcher)

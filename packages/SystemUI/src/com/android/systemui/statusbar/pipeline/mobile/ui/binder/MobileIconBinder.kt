@@ -14,13 +14,8 @@
  * limitations under the License.
  */
 
-/*
- * Changes from Qualcomm Innovation Center are provided under the following license:
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
- */
-
 package com.android.systemui.statusbar.pipeline.mobile.ui.binder
+
 import android.annotation.ColorInt
 import android.content.res.ColorStateList
 import android.view.View
@@ -32,8 +27,6 @@ import android.widget.ImageView
 import android.widget.Space
 import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
 import com.android.app.tracing.coroutines.launchTraced as launch
 import com.android.settingslib.graph.SignalDrawable
 import com.android.systemui.common.ui.binder.IconViewBinder
@@ -43,23 +36,27 @@ import com.android.systemui.res.R
 import com.android.systemui.statusbar.StatusBarIconView
 import com.android.systemui.statusbar.StatusBarIconView.STATE_HIDDEN
 import com.android.systemui.statusbar.core.NewStatusBarIcons
-import com.android.systemui.statusbar.phone.StatusBarLocation
 import com.android.systemui.statusbar.pipeline.mobile.domain.model.SignalIconModel
 import com.android.systemui.statusbar.pipeline.mobile.ui.MobileViewLogger
+import com.android.systemui.statusbar.pipeline.mobile.ui.model.NetworkType
 import com.android.systemui.statusbar.pipeline.mobile.ui.viewmodel.LocationBasedMobileViewModel
 import com.android.systemui.statusbar.pipeline.shared.ui.binder.ModernStatusBarViewBinding
 import com.android.systemui.statusbar.pipeline.shared.ui.binder.ModernStatusBarViewVisibilityHelper
 import com.android.systemui.util.kotlin.pairwiseBy
+import com.android.systemui.utils.lifecycle.repeatOnLifecycle
+import com.android.systemui.utils.lifecycle.sysuiLifecycleScope
 import com.android.systemui.yasvara.preview.StatusBarPreviews
 import com.android.systemui.yasvara.statusbar.StatusIconSets
 import com.android.systemui.yasvara.statusbar.YasSignalIcon
 import com.android.systemui.yasvara.statusbar.YasStatusBarPolicy
-import com.android.systemui.yasvara.statusbar.YasVolteDrawable
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
 data class MobileIconColors(@ColorInt val tint: Int, @ColorInt val contrast: Int)
+
 object MobileIconBinder {
     /** Binds the view to the view-model, continuing to update the former based on the latter */
     @JvmStatic
@@ -83,12 +80,14 @@ object MobileIconBinder {
         val roamingSpace = view.requireViewById<Space>(R.id.mobile_roaming_space)
         val endSideRoamingView = view.requireViewById<ImageView>(R.id.mobile_roaming_updated)
         val dotView = view.requireViewById<StatusBarIconView>(R.id.status_bar_dot)
-        val volteView = view.requireViewById<ImageView>(R.id.mobile_volte)
+
         view.isVisible = viewModel.isVisible.value
         iconView.isVisible = true
+
         // TODO(b/238425913): We should log this visibility state.
         @StatusBarIconView.VisibleState
         val visibilityState: MutableStateFlow<Int> = MutableStateFlow(initialVisibilityState)
+
         val iconTint: MutableStateFlow<MobileIconColors> =
             MutableStateFlow(
                 MobileIconColors(
@@ -97,9 +96,11 @@ object MobileIconBinder {
                 )
             )
         val decorTint: MutableStateFlow<Int> = MutableStateFlow(viewModel.defaultColor)
+
         var isCollecting = false
+
         view.repeatWhenAttached {
-            lifecycleScope.launch {
+            sysuiLifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.CREATED) {
                     // isVisible controls the visibility state of the outer group, and thus it needs
                     // to run in the CREATED lifecycle so it can continue to watch while invisible
@@ -119,10 +120,12 @@ object MobileIconBinder {
                     }
                 }
             }
-            lifecycleScope.launch {
+
+            sysuiLifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.STARTED) {
                     logger.logCollectionStarted(view, viewModel)
                     isCollecting = true
+
                     launch {
                         visibilityState.collect { state ->
                             ModernStatusBarViewVisibilityHelper.setVisibilityState(
@@ -130,6 +133,7 @@ object MobileIconBinder {
                                 mobileGroupView,
                                 dotView,
                             )
+
                             view.requestLayout()
                         }
                     }
@@ -137,7 +141,6 @@ object MobileIconBinder {
                     // Yasvara: the icon set (with per-icon signal override), and in a preview the signal its host simulates
                     val preview = StatusBarPreviews.of(view)
                     launch { StatusIconSets.forSignalView(view).collect(yasSignal::setIconSet) }
-
                     // Set the icon for the triangle
                     launch {
                         (preview?.mobileIcon(viewModel.icon) ?: viewModel.icon)
@@ -182,11 +185,13 @@ object MobileIconBinder {
                                     )
                                     IconViewBinder.bind(newIcon.icon, iconView)
                                 }
+
                                 if (shouldRequestLayout) {
                                     iconView.requestLayout()
                                 }
                             }
                     }
+
                     launch {
                         viewModel.contentDescription.distinctUntilChanged().collect {
                             MobileContentDescriptionViewBinder.bind(it, view)
@@ -194,9 +199,12 @@ object MobileIconBinder {
                     }
                     // Set the network type icon (respects Yasvara hideNetworkType live toggle)
                     launch {
+                        val liveNetworkType =
+                            viewModel.networkTypeIcon.map {
+                                (it as? NetworkType.Drawable)?.wrapped
+                            }
                         combine(
-                                (preview?.networkType(viewModel.networkTypeIcon)
-                                    ?: viewModel.networkTypeIcon),
+                                (preview?.networkType(liveNetworkType) ?: liveNetworkType),
                                 YasStatusBarPolicy.state,
                             ) { dataTypeId, sbPro ->
                                 if (sbPro.hideNetworkType) null else dataTypeId
@@ -206,24 +214,24 @@ object MobileIconBinder {
                                 viewModel.verboseLogger?.logBinderReceivedNetworkTypeIcon(
                                     view,
                                     viewModel.subscriptionId,
-                                    dataTypeId,
+                                    dataTypeId?.let { NetworkType.Drawable(it) },
                                 )
                                 dataTypeId?.let { IconViewBinder.bind(dataTypeId, networkTypeView) }
                                 val prevVis = networkTypeContainer.visibility
                                 networkTypeContainer.visibility =
-                                    if (dataTypeId != null
-                                        && viewModel.location != StatusBarLocation.SHADE_CARRIER_GROUP)
-                                        VISIBLE else GONE
+                                    if (dataTypeId != null) VISIBLE else GONE
 
                                 if (prevVis != networkTypeContainer.visibility) {
                                     view.requestLayout()
                                 }
                             }
                     }
+
                     // Set the network type background
                     launch {
                         viewModel.networkTypeBackground.collect { background ->
                             networkTypeContainer.setBackgroundResource(background?.resId ?: 0)
+
                             // Tint will invert when this bit changes
                             if (background?.resId != null) {
                                 networkTypeContainer.backgroundTintList =
@@ -236,6 +244,7 @@ object MobileIconBinder {
                             }
                         }
                     }
+
                     // Set the roaming indicator
                     launch {
                         (preview?.roaming(viewModel.roaming) ?: viewModel.roaming)
@@ -260,12 +269,15 @@ object MobileIconBinder {
                             activityContainer.isVisible = it
                         }
                     }
+
                     // Set the tint
                     launch {
                         iconTint.collect { colors ->
                             val tint = ColorStateList.valueOf(colors.tint)
                             val contrast = ColorStateList.valueOf(colors.contrast)
+
                             iconView.imageTintList = tint
+
                             // If the bg is visible, tint it and use the contrast for the fg
                             if (viewModel.networkTypeBackground.value != null) {
                                 networkTypeContainer.backgroundTintList = tint
@@ -273,45 +285,17 @@ object MobileIconBinder {
                             } else {
                                 networkTypeView.imageTintList = tint
                             }
+
                             roamingView.imageTintList = tint
                             endSideRoamingView.imageTintList = tint
                             activityIn.imageTintList = tint
                             activityOut.imageTintList = tint
                             dotView.setDecorColor(colors.tint)
-                            volteView.imageTintList = tint
                         }
                     }
 
-                    launch {
-                        combine(viewModel.volteId.distinctUntilChanged(), YasStatusBarPolicy.state) {
-                                volteId,
-                                sbPro ->
-                                volteId to sbPro.volteStyle
-                            }
-                            .distinctUntilChanged()
-                            .collect { (volteId, volteStyle) ->
-                                val prevVisibility = volteView.visibility
-                                if (
-                                    volteId != 0 &&
-                                        volteStyle != "hidden" &&
-                                        viewModel.location != StatusBarLocation.SHADE_CARRIER_GROUP
-                                ) {
-                                    volteView.visibility = VISIBLE
-                                    volteView.setImageDrawable(
-                                        YasVolteDrawable(view.context, volteStyle)
-                                    )
-                                } else {
-                                    volteView.visibility = GONE
-                                }
-                                if (prevVisibility != volteView.visibility) {
-                                    view.requestLayout()
-                                }
-                            }
-                    }
-
-                    launch { viewModel.showSignalStrengthIcon.collect { iconView.isVisible = it } }
-
                     launch { decorTint.collect { tint -> dotView.setDecorColor(tint) } }
+
                     try {
                         awaitCancellation()
                     } finally {
@@ -321,19 +305,24 @@ object MobileIconBinder {
                 }
             }
         }
+
         return object : ModernStatusBarViewBinding {
             override fun getShouldIconBeVisible(): Boolean {
                 return viewModel.isVisible.value
             }
+
             override fun onVisibilityStateChanged(@StatusBarIconView.VisibleState state: Int) {
                 visibilityState.value = state
             }
+
             override fun onIconTintChanged(newTint: Int, contrastTint: Int) {
                 iconTint.value = MobileIconColors(tint = newTint, contrast = contrastTint)
             }
+
             override fun onDecorTintChanged(newTint: Int) {
                 decorTint.value = newTint
             }
+
             override fun isCollecting(): Boolean {
                 return isCollecting
             }

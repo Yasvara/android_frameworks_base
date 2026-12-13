@@ -14,19 +14,12 @@
  * limitations under the License.
  */
 
-// QTI_BEGIN: 2022-09-11: Telephony: CAG and SNPN feature
-/*
- * Changes from Qualcomm Innovation Center are provided under the following license:
- *
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
- */
-
-// QTI_END: 2022-09-11: Telephony: CAG and SNPN feature
 package android.telephony;
 
 import static android.text.TextUtils.formatSimple;
 
+import android.annotation.Hide;
+import android.annotation.SystemApi;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -57,15 +50,11 @@ public final class CellIdentityNr extends CellIdentity {
     private final int mTac;
     private final long mNci;
     private final int[] mBands;
-// QTI_BEGIN: 2022-09-11: Telephony: CAG and SNPN feature
-    private SnpnInfo mSnpnInfo;
-    private CagInfo mCagInfo;
-// QTI_END: 2022-09-11: Telephony: CAG and SNPN feature
 
     // a list of additional PLMN-IDs reported for this cell
     private final ArraySet<String> mAdditionalPlmns;
 
-    /** @hide */
+    @Hide
     public CellIdentityNr() {
         super(TAG, CellInfo.TYPE_NR, null, null, null, null);
         mNrArfcn = CellInfo.UNAVAILABLE;
@@ -75,10 +64,6 @@ public final class CellIdentityNr extends CellIdentity {
         mBands = new int[] {};
         mAdditionalPlmns = new ArraySet();
         mGlobalCellId = null;
-// QTI_BEGIN: 2022-09-11: Telephony: CAG and SNPN feature
-        mSnpnInfo = new SnpnInfo();
-        mCagInfo = new CagInfo();
-// QTI_END: 2022-09-11: Telephony: CAG and SNPN feature
     }
 
     /**
@@ -92,9 +77,8 @@ public final class CellIdentityNr extends CellIdentity {
      * @param alphal long alpha Operator Name String or Enhanced Operator Name String.
      * @param alphas short alpha Operator Name String or Enhanced Operator Name String.
      * @param additionalPlmns a list of additional PLMN IDs broadcast by the cell
-     *
-     * @hide
      */
+    @Hide
     public CellIdentityNr(int pci, int tac, int nrArfcn, @NonNull @NgranBand int[] bands,
                           @Nullable String mccStr, @Nullable String mncStr, long nci,
                           @Nullable String alphal, @Nullable String alphas,
@@ -115,30 +99,15 @@ public final class CellIdentityNr extends CellIdentity {
         updateGlobalCellId();
     }
 
-// QTI_BEGIN: 2022-09-11: Telephony: CAG and SNPN feature
-    /** @hide */
-    public CellIdentityNr(int pci, int tac, int nrArfcn, @NonNull @NgranBand int[] bands,
-                          @Nullable String mccStr, @Nullable String mncStr, long nci,
-                          @Nullable String alphal, @Nullable String alphas,
-                          @NonNull Collection<String> additionalPlmns,
-                          SnpnInfo snpnInfo,CagInfo cagInfo) {
-        this(pci, tac, nrArfcn, bands, mccStr, mncStr, nci, alphal, alphas, additionalPlmns);
-        mSnpnInfo = snpnInfo;
-        mCagInfo = cagInfo;
-    }
-
-// QTI_END: 2022-09-11: Telephony: CAG and SNPN feature
-    /** @hide */
+    @SystemApi
     @Override
     public @NonNull CellIdentityNr sanitizeLocationInfo() {
         return new CellIdentityNr(CellInfo.UNAVAILABLE, CellInfo.UNAVAILABLE, mNrArfcn,
                 mBands, mMccStr, mMncStr, CellInfo.UNAVAILABLE_LONG, mAlphaLong, mAlphaShort,
-// QTI_BEGIN: 2022-09-11: Telephony: CAG and SNPN feature
-                mAdditionalPlmns, mSnpnInfo, mCagInfo);
-// QTI_END: 2022-09-11: Telephony: CAG and SNPN feature
+                mAdditionalPlmns);
     }
 
-    /** @hide */
+    @Hide
     protected void updateGlobalCellId() {
         mGlobalCellId = null;
         String plmn = getPlmn();
@@ -151,8 +120,8 @@ public final class CellIdentityNr extends CellIdentity {
 
     /**
      * @return a CellLocation object for this CellIdentity.
-     * @hide
      */
+    @SystemApi
     @NonNull
     @Override
     public CellLocation asCellLocation() {
@@ -166,10 +135,7 @@ public final class CellIdentityNr extends CellIdentity {
     @Override
     public int hashCode() {
         return Objects.hash(super.hashCode(), mPci, mTac,
-// QTI_BEGIN: 2022-09-11: Telephony: CAG and SNPN feature
-                mNrArfcn, Arrays.hashCode(mBands), mNci, mAdditionalPlmns.hashCode(),
-                mSnpnInfo, mCagInfo);
-// QTI_END: 2022-09-11: Telephony: CAG and SNPN feature
+                mNrArfcn, Arrays.hashCode(mBands), mNci, mAdditionalPlmns.hashCode());
     }
 
     @Override
@@ -185,22 +151,7 @@ public final class CellIdentityNr extends CellIdentity {
         CellIdentityNr o = (CellIdentityNr) other;
         return super.equals(o) && mPci == o.mPci && mTac == o.mTac && mNrArfcn == o.mNrArfcn
                 && Arrays.equals(mBands, o.mBands) && mNci == o.mNci
-// QTI_BEGIN: 2022-09-11: Telephony: CAG and SNPN feature
-                && mAdditionalPlmns.equals(o.mAdditionalPlmns)
-// QTI_END: 2022-09-11: Telephony: CAG and SNPN feature
-                && equalsHandlesNulls(mSnpnInfo, o.mSnpnInfo)
-                && equalsHandlesNulls(mCagInfo, o.mCagInfo);
-    }
-
-    /**
-     * Test whether two objects hold the same data values or both are null.
-     *
-     * @param a first obj
-     * @param b second obj
-     * @return true if two objects equal or both are null
-     */
-    private static boolean equalsHandlesNulls (Object a, Object b) {
-        return (a == null) ? (b == null) : a.equals (b);
+                && mAdditionalPlmns.equals(o.mAdditionalPlmns);
     }
 
     /**
@@ -274,7 +225,7 @@ public final class CellIdentityNr extends CellIdentity {
         return mMncStr;
     }
 
-    /** @hide */
+    @Hide
     @Override
     public int getChannelNumber() {
         return mNrArfcn;
@@ -288,24 +239,6 @@ public final class CellIdentityNr extends CellIdentity {
         return Collections.unmodifiableSet(mAdditionalPlmns);
     }
 
-// QTI_BEGIN: 2022-09-11: Telephony: CAG and SNPN feature
-    /**
-     * Returns the SNPN information.
-     * @hide
-     */
-    public SnpnInfo getSnpnInfo() {
-        return mSnpnInfo;
-    }
-
-    /**
-     * Returns the CAG information.
-     * @hide
-     */
-    public CagInfo getCagInfo() {
-        return mCagInfo;
-    }
-
-// QTI_END: 2022-09-11: Telephony: CAG and SNPN feature
     @Override
     public String toString() {
         return new StringBuilder(TAG + ":{")
@@ -319,10 +252,6 @@ public final class CellIdentityNr extends CellIdentity {
                 .append(" mAlphaLong = ").append(mAlphaLong)
                 .append(" mAlphaShort = ").append(mAlphaShort)
                 .append(" mAdditionalPlmns = ").append(mAdditionalPlmns)
-// QTI_BEGIN: 2022-09-11: Telephony: CAG and SNPN feature
-                .append(" mSnpnInfo = ").append(mSnpnInfo)
-                .append(" mCagInfo = ").append(mCagInfo)
-// QTI_END: 2022-09-11: Telephony: CAG and SNPN feature
                 .append(" }")
                 .toString();
     }
@@ -336,10 +265,6 @@ public final class CellIdentityNr extends CellIdentity {
         dest.writeIntArray(mBands);
         dest.writeLong(mNci);
         dest.writeArraySet(mAdditionalPlmns);
-// QTI_BEGIN: 2022-09-11: Telephony: CAG and SNPN feature
-        dest.writeParcelable(mSnpnInfo, 0);
-        dest.writeParcelable(mCagInfo, 0);
-// QTI_END: 2022-09-11: Telephony: CAG and SNPN feature
     }
 
     /** Construct from Parcel, type has already been processed */
@@ -351,10 +276,7 @@ public final class CellIdentityNr extends CellIdentity {
         mBands = in.createIntArray();
         mNci = in.readLong();
         mAdditionalPlmns = (ArraySet<String>) in.readArraySet(null);
-// QTI_BEGIN: 2022-09-11: Telephony: CAG and SNPN feature
-        mSnpnInfo = in.readParcelable(SnpnInfo.class.getClassLoader(), SnpnInfo.class);
-        mCagInfo = in.readParcelable(CagInfo.class.getClassLoader(), CagInfo.class);
-// QTI_END: 2022-09-11: Telephony: CAG and SNPN feature
+
         updateGlobalCellId();
     }
 
@@ -374,7 +296,7 @@ public final class CellIdentityNr extends CellIdentity {
                 }
             };
 
-    /** @hide */
+    @Hide
     protected static CellIdentityNr createFromParcelBody(Parcel in) {
         return new CellIdentityNr(in);
     }

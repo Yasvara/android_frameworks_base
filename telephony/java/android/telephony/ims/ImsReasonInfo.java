@@ -16,6 +16,7 @@
 
 package android.telephony.ims;
 
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -148,10 +149,11 @@ public final class ImsReasonInfo implements Parcelable {
      * Call was disconnected because a handover is not feasible due to network conditions.
      */
     public static final int CODE_LOCAL_HO_NOT_FEASIBLE = 149;
+
     /**
      * This device does not support IMS.
-     * @hide
      */
+    @Hide
     public static final int CODE_LOCAL_IMS_NOT_SUPPORTED_ON_DEVICE = 150;
 
     /*
@@ -182,68 +184,48 @@ public final class ImsReasonInfo implements Parcelable {
     /**
      * The operation is restricted to fixed dialing numbers only.
      */
-// QTI_BEGIN: 2015-07-06: Telephony: MWI,phantom call,Suppl services, error codes
     public static final int CODE_FDN_BLOCKED = 241;
 
-// QTI_END: 2015-07-06: Telephony: MWI,phantom call,Suppl services, error codes
     /**
      * Network rejected the emergency call request because IMEI was used as identification
      * and this capability is not supported by the network.
      */
     public static final int CODE_IMEI_NOT_ACCEPTED = 243;
 
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     //STK CC errors
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /**
      * Stk Call Control modified DIAL request to USSD request.
      */
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     public static final int CODE_DIAL_MODIFIED_TO_USSD = 244;
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /**
      * Stk Call Control modified DIAL request to SS request.
      */
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     public static final int CODE_DIAL_MODIFIED_TO_SS = 245;
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /**
      * Stk Call Control modified DIAL request to DIAL with modified data.
      */
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     public static final int CODE_DIAL_MODIFIED_TO_DIAL = 246;
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /**
      * Stk Call Control modified DIAL request to Video DIAL request.
      */
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     public static final int CODE_DIAL_MODIFIED_TO_DIAL_VIDEO = 247;
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /**
      * Stk Call Control modified Video DIAL request to DIAL request.
      */
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     public static final int CODE_DIAL_VIDEO_MODIFIED_TO_DIAL = 248;
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /**
      * Stk Call Control modified Video DIAL request to Video DIAL request.
      */
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     public static final int CODE_DIAL_VIDEO_MODIFIED_TO_DIAL_VIDEO = 249;
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /**
      * Stk Call Control modified Video DIAL request to SS request.
      */
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     public static final int CODE_DIAL_VIDEO_MODIFIED_TO_SS = 250;
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /**
      * Stk Call Control modified Video DIAL request to USSD request.
      */
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     public static final int CODE_DIAL_VIDEO_MODIFIED_TO_USSD = 251;
 
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /*
      * STATUSCODE (SIP response code) (IMS -> Telephony)
      */
@@ -530,35 +512,25 @@ public final class ImsReasonInfo implements Parcelable {
      * The password entered for UT operations does not match the stored password.
      */
     public static final int CODE_UT_CB_PASSWORD_MISMATCH = 821;
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     //STK CC errors
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /**
      * Sim Toolkit Call Control modified the UT operation to a dial command.
      */
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     public static final int CODE_UT_SS_MODIFIED_TO_DIAL = 822;
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /**
      * Sim Toolkit Call Control modified the UT operation to a USSD command.
      */
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     public static final int CODE_UT_SS_MODIFIED_TO_USSD = 823;
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /**
      * Sim Toolkit Call Control modified the UT operation to another supplementary service command.
      */
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     public static final int CODE_UT_SS_MODIFIED_TO_SS = 824;
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
     /**
      * Sim Toolkit Call Control modified the UT operation to a video call dial command.
      */
-// QTI_BEGIN: 2017-12-06: Video: IMS: Add support for STK CC feature
     public static final int CODE_UT_SS_MODIFIED_TO_DIAL_VIDEO = 825;
-// QTI_END: 2017-12-06: Video: IMS: Add support for STK CC feature
 
-    /**@hide*/
+    @Hide
     @IntDef(value = {
             CODE_UT_NOT_SUPPORTED,
             CODE_UT_SERVICE_UNAVAILABLE,
@@ -594,11 +566,9 @@ public final class ImsReasonInfo implements Parcelable {
      */
     /**
      * MT call has ended due to a release from the network because the call was answered elsewhere.
-// QTI_BEGIN: 2015-07-06: Telephony: MWI,phantom call,Suppl services, error codes
      */
     public static final int CODE_ANSWERED_ELSEWHERE = 1014;
 
-// QTI_END: 2015-07-06: Telephony: MWI,phantom call,Suppl services, error codes
     /**
      * For MultiEndpoint - Call Pull request has failed.
      */
@@ -745,8 +715,8 @@ public final class ImsReasonInfo implements Parcelable {
 
     /**
      * Call failed because of unobtainable number
-     * @hide
      */
+    @Hide
     public static final int CODE_UNOBTAINABLE_NUMBER = 1515;
 
     /**
@@ -912,14 +882,14 @@ public final class ImsReasonInfo implements Parcelable {
     /**
      * An attempt was made to place an emergency call over WFC when emergency services is not
      * currently available in the current location.
-     * @hide
      */
+    @Hide
     public static final int CODE_EMERGENCY_CALL_OVER_WFC_NOT_AVAILABLE = 1622;
 
     /**
      * Indicates that WiFi calling service is not available in the current location.
-     * @hide
      */
+    @Hide
     public static final int CODE_WFC_SERVICE_NOT_AVAILABLE_IN_THIS_LOCATION = 1623;
 
     /**
@@ -930,20 +900,10 @@ public final class ImsReasonInfo implements Parcelable {
 
     /**
      * The dialed RTT call should be retried without RTT
-     * @hide
      */
+    @Hide
     public static final int CODE_RETRY_ON_IMS_WITHOUT_RTT = 3001;
 
-// QTI_BEGIN: 2021-08-12: Telephony: IMS: Add support for additional call information
-    /**
-     * Call failed due to concurrent calls not possible, this value should be in sync with {link@
-     * QtiCallConstants.CODE_CONCURRENT_CALLS_NOT_POSSIBLE}.
-     *
-     * @hide
-     */
-    public static final int CODE_CONCURRENT_CALLS_NOT_POSSIBLE = 3002;
-
-// QTI_END: 2021-08-12: Telephony: IMS: Add support for additional call information
     /*
      * OEM specific error codes. To be used by OEMs when they don't want to reveal error code which
      * would be replaced by ERROR_UNSPECIFIED.
@@ -964,9 +924,7 @@ public final class ImsReasonInfo implements Parcelable {
     public static final int CODE_OEM_CAUSE_14 = 0xf00e;
     public static final int CODE_OEM_CAUSE_15 = 0xf00f;
 
-    /**
-     * @hide
-     */
+    @Hide
     @IntDef(value = {
             CODE_UNSPECIFIED,
             CODE_LOCAL_ILLEGAL_ARGUMENT,
@@ -1126,9 +1084,6 @@ public final class ImsReasonInfo implements Parcelable {
             CODE_REJECT_ONGOING_CS_CALL,
             CODE_NETWORK_CONGESTION,
             CODE_RETRY_ON_IMS_WITHOUT_RTT,
-// QTI_BEGIN: 2021-08-12: Telephony: IMS: Add support for additional call information
-            CODE_CONCURRENT_CALLS_NOT_POSSIBLE,
-// QTI_END: 2021-08-12: Telephony: IMS: Add support for additional call information
             CODE_OEM_CAUSE_1,
             CODE_OEM_CAUSE_2,
             CODE_OEM_CAUSE_3,
@@ -1322,9 +1277,6 @@ public final class ImsReasonInfo implements Parcelable {
         sImsCodeMap.put(CODE_REJECT_ONGOING_CS_CALL, "CODE_REJECT_ONGOING_CS_CALL");
         sImsCodeMap.put(CODE_NETWORK_CONGESTION, "CODE_NETWORK_CONGESTION");
         sImsCodeMap.put(CODE_RETRY_ON_IMS_WITHOUT_RTT, "CODE_RETRY_ON_IMS_WITHOUT_RTT");
-// QTI_BEGIN: 2021-08-12: Telephony: IMS: Add support for additional call information
-        sImsCodeMap.put(CODE_CONCURRENT_CALLS_NOT_POSSIBLE, "CODE_CONCURRENT_CALLS_NOT_POSSIBLE");
-// QTI_END: 2021-08-12: Telephony: IMS: Add support for additional call information
         sImsCodeMap.put(CODE_OEM_CAUSE_1, "CODE_OEM_CAUSE_1");
         sImsCodeMap.put(CODE_OEM_CAUSE_2, "CODE_OEM_CAUSE_2");
         sImsCodeMap.put(CODE_OEM_CAUSE_3, "CODE_OEM_CAUSE_3");
@@ -1345,7 +1297,6 @@ public final class ImsReasonInfo implements Parcelable {
     /**
      * Network string error messages.
      * mExtraMessage may have these values.
-     * @hide
      */
     @SystemApi
     public static final String EXTRA_MSG_SERVICE_NOT_AUTHORIZED =
@@ -1387,22 +1338,25 @@ public final class ImsReasonInfo implements Parcelable {
     public static final int EXTRA_CODE_CALL_RETRY_EMERGENCY = 4;
 
     // For main reason code
-    /** @hide */
+
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.Q, publicAlternatives = "{@code "
             + "#getCode()}")
     public int mCode;
     // For the extra code value; it depends on the code value.
-    /** @hide */
+
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.Q, publicAlternatives = "{@code "
             + "#getExtraCode()}")
     public int mExtraCode;
     // For the additional message of the reason info.
-    /** @hide */
+
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.Q, publicAlternatives = "{@code "
             + "#getExtraMessage()}")
     public String mExtraMessage;
 
-    /** @hide */
+    @Hide
     public ImsReasonInfo() {
         mCode = CODE_UNSPECIFIED;
         mExtraCode = CODE_UNSPECIFIED;
@@ -1415,7 +1369,7 @@ public final class ImsReasonInfo implements Parcelable {
         mExtraMessage = in.readString();
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public ImsReasonInfo(int code, int extraCode) {
         mCode = code;

@@ -22,7 +22,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.android.systemui.Prefs
 import com.android.systemui.dagger.qualifiers.Application
+import com.android.systemui.screencapture.common.ScreenCapture
 import com.android.systemui.screencapture.common.ScreenCaptureScope
+import com.android.systemui.screencapture.common.shared.model.ScreenCaptureUiParameters
+import com.android.systemui.screencapture.record.control.shared.model.RecordingUiParameters
 import com.android.systemui.screenrecord.ScreenRecordingAudioSource
 import com.android.systemui.settings.UserTracker
 import javax.inject.Inject
@@ -30,12 +33,18 @@ import javax.inject.Inject
 @ScreenCaptureScope
 class ScreenCaptureRecordParametersRepository
 @Inject
-constructor(@Application private val context: Context, private val userTracker: UserTracker) {
+constructor(
+    @Application private val context: Context,
+    private val userTracker: UserTracker,
+    @ScreenCapture parameters: ScreenCaptureUiParameters.Record,
+) {
+
+    private val recordingUiParameters: RecordingUiParameters = parameters.recordingUiParameters
 
     private val userContext: Context
         get() = context.createContextAsUser(userTracker.userHandle, 0)
 
-    private val audioSourceState = mutableStateOf(loadAudioSource())
+    private val audioSourceState = mutableStateOf(loadInitialAudioSource())
     var audioSource: ScreenRecordingAudioSource
         get() = audioSourceState.value
         set(value) {
@@ -43,7 +52,12 @@ constructor(@Application private val context: Context, private val userTracker: 
             saveAudioSource(value)
         }
 
-    private val shouldShowTapsState = mutableStateOf(Prefs.getInt(userContext, PREF_TAPS, 0) == 1)
+    private val shouldShowTapsState =
+        mutableStateOf(
+            recordingUiParameters.touches.isEnabled ||
+                (recordingUiParameters.touches.isAllowed &&
+                    Prefs.getInt(userContext, PREF_TAPS, 0) == 1)
+        )
     var shouldShowTaps: Boolean
         get() = shouldShowTapsState.value
         set(value) {
@@ -51,7 +65,7 @@ constructor(@Application private val context: Context, private val userTracker: 
             Prefs.putInt(userContext, PREF_TAPS, if (value) 1 else 0)
         }
 
-    var shouldShowFrontCamera: Boolean by mutableStateOf(false)
+    var shouldShowFrontCamera: Boolean by mutableStateOf(recordingUiParameters.selfie.isEnabled)
 
     private val lowQualityState = mutableStateOf(Prefs.getInt(userContext, PREF_LOW, 0) == 1)
     var lowQuality: Boolean
@@ -76,6 +90,35 @@ constructor(@Application private val context: Context, private val userTracker: 
             hevcState.value = value
             Prefs.putInt(userContext, PREF_HEVC, if (value) 1 else 0)
         }
+
+    private fun loadInitialAudioSource(): ScreenRecordingAudioSource {
+        return when {
+            recordingUiParameters.micAudio.isEnabled &&
+                recordingUiParameters.deviceAudio.isEnabled ->
+                ScreenRecordingAudioSource.MIC_AND_INTERNAL
+            recordingUiParameters.micAudio.isEnabled -> ScreenRecordingAudioSource.MIC
+            recordingUiParameters.deviceAudio.isEnabled -> ScreenRecordingAudioSource.INTERNAL
+            else -> {
+                val saved = loadAudioSource()
+                val allowMic = recordingUiParameters.micAudio.isAllowed
+                val allowDev = recordingUiParameters.deviceAudio.isAllowed
+                when (saved) {
+                    ScreenRecordingAudioSource.MIC_AND_INTERNAL ->
+                        when {
+                            allowMic && allowDev -> ScreenRecordingAudioSource.MIC_AND_INTERNAL
+                            allowMic -> ScreenRecordingAudioSource.MIC
+                            allowDev -> ScreenRecordingAudioSource.INTERNAL
+                            else -> ScreenRecordingAudioSource.NONE
+                        }
+                    ScreenRecordingAudioSource.MIC ->
+                        if (allowMic) ScreenRecordingAudioSource.MIC else ScreenRecordingAudioSource.NONE
+                    ScreenRecordingAudioSource.INTERNAL ->
+                        if (allowDev) ScreenRecordingAudioSource.INTERNAL else ScreenRecordingAudioSource.NONE
+                    ScreenRecordingAudioSource.NONE -> ScreenRecordingAudioSource.NONE
+                }
+            }
+        }
+    }
 
     private fun loadAudioSource(): ScreenRecordingAudioSource {
         val useAudio = Prefs.getInt(userContext, PREF_AUDIO, 0) == 1

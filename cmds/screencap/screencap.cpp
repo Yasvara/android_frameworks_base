@@ -124,10 +124,9 @@ static uint32_t dataSpaceToInt(ui::Dataspace d) {
 static status_t notifyMediaScanner(const char* fileName) {
     std::string filePath("file://");
     filePath.append(fileName);
-    char *cmd[] = {(char*)"am", (char*)"broadcast",
+    char* cmd[] = {(char*)"am", (char*)"broadcast",
                    (char*)"-a", (char*)"android.intent.action.MEDIA_SCANNER_SCAN_FILE",
                    (char*)"-d", &filePath[0],
-                   (char*) "--async",
                    nullptr};
 
     int status;
@@ -417,7 +416,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < numDisplays; i++) {
         // 1. Capture the screen
         auto captureResult = screencap::capture(displaysToCapture[i], captureArgs);
-        if (!captureResult.ok()) {
+        if (!captureResult.has_value()) {
             fprintf(stderr, "%sCapturing failed.\n", captureResult.error().message().c_str());
             return 1;
         }

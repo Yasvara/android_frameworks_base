@@ -80,7 +80,6 @@ import com.android.wm.shell.common.pip.PipBoundsState;
 import com.android.wm.shell.common.pip.PipDisplayLayoutState;
 import com.android.wm.shell.common.split.SplitState;
 import com.android.wm.shell.common.suppliers.TransactionSupplier;
-import com.android.wm.shell.common.transition.TransitionStateHolder;
 import com.android.wm.shell.compatui.api.CompatUIHandler;
 import com.android.wm.shell.compatui.api.CompatUISharedRepositoryCleanUp;
 import com.android.wm.shell.compatui.letterbox.DelegateLetterboxTransitionObserver;
@@ -99,7 +98,6 @@ import com.android.wm.shell.dagger.pinnedlayer.PinnedLayerModule;
 import com.android.wm.shell.dagger.pip.PipModule;
 import com.android.wm.shell.desktopmode.CloseDesktopTaskTransitionHandler;
 import com.android.wm.shell.desktopmode.DesktopActivityOrientationChangeHandler;
-import com.android.wm.shell.desktopmode.DesktopAnimationConfiguration;
 import com.android.wm.shell.desktopmode.DesktopBackNavTransitionObserver;
 import com.android.wm.shell.desktopmode.DesktopDisplayEventHandler;
 import com.android.wm.shell.desktopmode.DesktopImeHandler;
@@ -116,10 +114,14 @@ import com.android.wm.shell.desktopmode.DesktopModeMoveToDisplayTransitionHandle
 import com.android.wm.shell.desktopmode.DesktopModeShellCommandHandler;
 import com.android.wm.shell.desktopmode.DesktopModeUiEventLogger;
 import com.android.wm.shell.desktopmode.DesktopRemoteListener;
+import com.android.wm.shell.desktopmode.DesktopScrimController;
 import com.android.wm.shell.desktopmode.DesktopTaskChangeListener;
+import com.android.wm.shell.desktopmode.DesktopTaskFocusSnapshotHandler;
 import com.android.wm.shell.desktopmode.DesktopTasksController;
 import com.android.wm.shell.desktopmode.DesktopTasksLimiter;
 import com.android.wm.shell.desktopmode.DesktopTasksTransitionObserver;
+import com.android.wm.shell.desktopmode.DesktopToHomeAnimation;
+import com.android.wm.shell.desktopmode.DesktopTransitionPlanner;
 import com.android.wm.shell.desktopmode.DesktopUserRepositories;
 import com.android.wm.shell.desktopmode.DisplayDisconnectTransitionHandler;
 import com.android.wm.shell.desktopmode.DragToDesktopTransitionHandler;
@@ -127,6 +129,7 @@ import com.android.wm.shell.desktopmode.EnterDesktopTaskTransitionHandler;
 import com.android.wm.shell.desktopmode.ExitDesktopTaskTransitionHandler;
 import com.android.wm.shell.desktopmode.FreeformFallbackTransitionHandler;
 import com.android.wm.shell.desktopmode.FreeformFallbackTransitionObserver;
+import com.android.wm.shell.desktopmode.MoveTaskFromDeskToDeskTransitionHandler;
 import com.android.wm.shell.desktopmode.NormalAppLayerController;
 import com.android.wm.shell.desktopmode.NormalAppLayerHandler;
 import com.android.wm.shell.desktopmode.OverviewToDesktopTransitionObserver;
@@ -135,16 +138,20 @@ import com.android.wm.shell.desktopmode.PipDisplayReconnectHandler;
 import com.android.wm.shell.desktopmode.ReturnToDragStartAnimator;
 import com.android.wm.shell.desktopmode.ShellDesktopState;
 import com.android.wm.shell.desktopmode.ShellDesktopStateImpl;
+import com.android.wm.shell.desktopmode.SlideInFromDeskToFullscreenHandler;
+import com.android.wm.shell.desktopmode.SlideToDeskFromFullscreenTransitionHandler;
 import com.android.wm.shell.desktopmode.SnapController;
 import com.android.wm.shell.desktopmode.SpringDragToDesktopTransitionHandler;
 import com.android.wm.shell.desktopmode.ToggleResizeDesktopTaskTransitionHandler;
 import com.android.wm.shell.desktopmode.VisualIndicatorUpdateScheduler;
 import com.android.wm.shell.desktopmode.WindowDecorCaptionRepository;
 import com.android.wm.shell.desktopmode.WindowDragTransitionHandler;
+import com.android.wm.shell.desktopmode.animation.DesktopModeAnimationConfig;
 import com.android.wm.shell.desktopmode.api.DesktopMode;
 import com.android.wm.shell.desktopmode.api.impl.DesktopModeAidlProvider;
 import com.android.wm.shell.desktopmode.api.impl.DesktopModeImpl;
 import com.android.wm.shell.desktopmode.clientfullscreenrequest.DesktopFullscreenRequestHandler;
+import com.android.wm.shell.desktopmode.compatui.DesktopTaskExemptionChangeHandler;
 import com.android.wm.shell.desktopmode.compatui.SystemModalsTransitionHandler;
 import com.android.wm.shell.desktopmode.data.DesktopRepositoryInitializer;
 import com.android.wm.shell.desktopmode.data.DesktopRepositoryInitializerImpl;
@@ -153,7 +160,6 @@ import com.android.wm.shell.desktopmode.desktopfirst.DesktopDisplayModeControlle
 import com.android.wm.shell.desktopmode.desktopfirst.DesktopFirstListenerManager;
 import com.android.wm.shell.desktopmode.desktoptaskshandlers.DesktopTasksTransitionHandler;
 import com.android.wm.shell.desktopmode.desktopwallpaperactivity.DesktopWallpaperActivityTokenProvider;
-import com.android.wm.shell.desktopmode.desktopwallpaperactivity.DesktopWallpaperActivityUtils;
 import com.android.wm.shell.desktopmode.education.AppHandleEducationController;
 import com.android.wm.shell.desktopmode.education.AppHandleEducationFilter;
 import com.android.wm.shell.desktopmode.education.AppToWebEducationController;
@@ -161,11 +167,16 @@ import com.android.wm.shell.desktopmode.education.AppToWebEducationFilter;
 import com.android.wm.shell.desktopmode.education.data.AppHandleEducationDatastoreRepository;
 import com.android.wm.shell.desktopmode.education.data.AppToWebEducationDatastoreRepository;
 import com.android.wm.shell.desktopmode.homescreenpeeking.DesktopHomeScreenPeekController;
+import com.android.wm.shell.desktopmode.homescreenpeeking.DesktopHomeScreenPeekState;
+import com.android.wm.shell.desktopmode.homescreenpeeking.DesktopHomeScreenPeekTouchMonitorManager;
+import com.android.wm.shell.desktopmode.homescreenpeeking.DesktopHomeScreenPeekTransitionHandler;
+import com.android.wm.shell.desktopmode.multidesks.DeskExitPolicy;
 import com.android.wm.shell.desktopmode.multidesks.DeskSwitchTransitionHandler;
 import com.android.wm.shell.desktopmode.multidesks.DesksController;
 import com.android.wm.shell.desktopmode.multidesks.DesksOrganizer;
 import com.android.wm.shell.desktopmode.multidesks.DesksTransitionObserver;
 import com.android.wm.shell.desktopmode.multidesks.RootTaskDesksOrganizer;
+import com.android.wm.shell.desktopmode.trampolines.TrampolineLaunchTransitionObserver;
 import com.android.wm.shell.draganddrop.DragAndDropController;
 import com.android.wm.shell.draganddrop.GlobalDragListener;
 import com.android.wm.shell.freeform.FreeformComponents;
@@ -177,8 +188,11 @@ import com.android.wm.shell.freeform.FreeformTaskTransitionStarter;
 import com.android.wm.shell.freeform.FreeformTaskTransitionStarterInitializer;
 import com.android.wm.shell.freeform.TaskChangeListener;
 import com.android.wm.shell.fullscreen.FullscreenDisconnectHandler;
+import com.android.wm.shell.fullscreen.FullscreenHideAndRemoveTransitionHandler;
 import com.android.wm.shell.fullscreen.FullscreenReconnectHandler;
+import com.android.wm.shell.hierarchy.modes.FormFactorCapabilities;
 import com.android.wm.shell.keyguard.KeyguardTransitionHandler;
+import com.android.wm.shell.mixed.DragAppHandleTransition;
 import com.android.wm.shell.onehanded.OneHandedController;
 import com.android.wm.shell.packageupdate.PackageUpdateController;
 import com.android.wm.shell.packageupdate.PackageUpdateTransitionHandler;
@@ -190,9 +204,9 @@ import com.android.wm.shell.pip.PipTransitionController;
 import com.android.wm.shell.pip2.phone.PipDisplayTransferHandler;
 import com.android.wm.shell.pip2.phone.PipScheduler;
 import com.android.wm.shell.pip2.phone.PipTransitionState;
-import com.android.wm.shell.recents.PerDisplayRecentsTransitionStateListener;
 import com.android.wm.shell.recents.RecentTasksController;
 import com.android.wm.shell.recents.RecentsTransitionHandler;
+import com.android.wm.shell.recents.RecentsTransitionStateTracker;
 import com.android.wm.shell.scrolltotop.ScrollToTopController;
 import com.android.wm.shell.shared.TransactionPool;
 import com.android.wm.shell.shared.annotations.ShellAnimationThread;
@@ -208,9 +222,9 @@ import com.android.wm.shell.splitscreen.SplitScreenController;
 import com.android.wm.shell.sysui.ShellCommandHandler;
 import com.android.wm.shell.sysui.ShellController;
 import com.android.wm.shell.sysui.ShellInit;
+import com.android.wm.shell.taskview.TaskViewTransitions;
 import com.android.wm.shell.transition.DefaultMixedHandler;
 import com.android.wm.shell.transition.FocusTransitionObserver;
-import com.android.wm.shell.transition.HomeTransitionObserver;
 import com.android.wm.shell.transition.InteractiveTasksTransitionObserver;
 import com.android.wm.shell.transition.MixedTransitionHandler;
 import com.android.wm.shell.transition.Transitions;
@@ -225,11 +239,9 @@ import com.android.wm.shell.unfold.qualifier.UnfoldShellTransition;
 import com.android.wm.shell.unfold.qualifier.UnfoldTransition;
 import com.android.wm.shell.windowdecor.CaptionWindowDecorViewModel;
 import com.android.wm.shell.windowdecor.DesktopModeWindowDecorViewModel;
-import com.android.wm.shell.windowdecor.FluidTaskResizer;
-import com.android.wm.shell.windowdecor.MultiDisplayTaskMover;
-import com.android.wm.shell.windowdecor.VeiledTaskResizer;
 import com.android.wm.shell.windowdecor.WindowDecorViewModel;
 import com.android.wm.shell.windowdecor.additionalviewcontainer.AdditionalSystemViewContainer;
+import com.android.wm.shell.windowdecor.caption.apphandle.AppHandleNotifier;
 import com.android.wm.shell.windowdecor.common.CaptionVisibilityHelper;
 import com.android.wm.shell.windowdecor.common.DecorThemeUtil;
 import com.android.wm.shell.windowdecor.common.WindowDecorTaskResourceLoader;
@@ -238,10 +250,12 @@ import com.android.wm.shell.windowdecor.common.viewhost.DefaultWindowDecorViewHo
 import com.android.wm.shell.windowdecor.common.viewhost.PooledWindowDecorViewHostSupplier;
 import com.android.wm.shell.windowdecor.common.viewhost.WindowDecorViewHost;
 import com.android.wm.shell.windowdecor.common.viewhost.WindowDecorViewHostSupplier;
+import com.android.wm.shell.windowdecor.dragresize.FluidTaskResizer;
+import com.android.wm.shell.windowdecor.dragresize.MultiDisplayTaskMover;
+import com.android.wm.shell.windowdecor.dragresize.VeiledTaskResizer;
 import com.android.wm.shell.windowdecor.education.DesktopWindowingEducationPromoController;
 import com.android.wm.shell.windowdecor.education.DesktopWindowingEducationTooltipController;
 import com.android.wm.shell.windowdecor.tiling.DesktopTilingDecorViewModel;
-import com.android.wm.shell.windowdecor.viewholder.AppHandleNotifier;
 
 import com.google.android.msdl.domain.MSDLPlayer;
 
@@ -497,7 +511,8 @@ public abstract class WMShellModule {
             @DynamicOverride DesksOrganizer desksOrganizer,
             DesktopState desktopState,
             Optional<DesktopInOrderTransitionObserver> desktopInOrderTransitionObserver,
-            Optional<FreeformFallbackTransitionObserver> freeformFallbackTransitionObserver) {
+            Optional<FreeformFallbackTransitionObserver> freeformFallbackTransitionObserver,
+            Optional<BubbleController> bubbleController) {
         return new FreeformTaskTransitionObserver(
                 shellInit,
                 transitions,
@@ -613,9 +628,13 @@ public abstract class WMShellModule {
             DesktopState desktopState,
             IActivityTaskManager activityTaskManager,
             MSDLPlayer msdlPlayer,
-            Optional<BubbleController> bubbleController,
+            Optional<BubbleHelper> bubbleHelper,
             Optional<ClientFullscreenRequestController> clientFullscreenRequestController,
-            Optional<PackageUpdateController> packageUpdateController) {
+            Optional<PackageUpdateController> packageUpdateController,
+            FocusTransitionObserver focusTransitionObserver,
+            InputManager inputManager,
+            Optional<DesksController> desksController,
+            Lazy<FormFactorCapabilities> formFactorCapabilitiesLazy) {
         return new SplitScreenController(
                 context,
                 shellInit,
@@ -645,9 +664,13 @@ public abstract class WMShellModule {
                 desktopState,
                 activityTaskManager,
                 msdlPlayer,
-                bubbleController,
+                bubbleHelper,
                 clientFullscreenRequestController,
-                packageUpdateController);
+                packageUpdateController,
+                focusTransitionObserver,
+                inputManager,
+                desksController,
+                formFactorCapabilitiesLazy);
     }
 
     //
@@ -670,8 +693,11 @@ public abstract class WMShellModule {
             DesktopTasksTransitionHandler desktopTasksTransitionHandler,
             Optional<UnfoldTransitionHandler> unfoldHandler,
             Optional<ActivityEmbeddingController> activityEmbeddingController,
+            Optional<DisplayDisconnectTransitionHandler> displayDisconnectHandler,
             BubbleTransitions bubbleTransitions,
             BubbleHelper bubbleHelper,
+            BubbleFeatureConfig bubbleFeatureConfig,
+            @Bubbles TaskViewTransitions bubbleTaskViewTransitions,
             Transitions transitions) {
         return new DefaultMixedHandler(
                 shellInit,
@@ -687,8 +713,11 @@ public abstract class WMShellModule {
                 desktopTasksTransitionHandler,
                 unfoldHandler,
                 activityEmbeddingController,
+                displayDisconnectHandler,
                 bubbleTransitions,
-                bubbleHelper);
+                bubbleHelper,
+                bubbleFeatureConfig,
+                bubbleTaskViewTransitions);
     }
 
     @WMSingleton
@@ -698,19 +727,19 @@ public abstract class WMShellModule {
             ShellTaskOrganizer shellTaskOrganizer,
             Transitions transitions,
             Optional<RecentTasksController> recentTasksController,
-            HomeTransitionObserver homeTransitionObserver,
             DisplayController displayController,
             @DynamicOverride DesksOrganizer desksOrganizer,
-            BubbleHelper bubbleHelper) {
+            BubbleHelper bubbleHelper,
+            DesktopState desktopState) {
         return new RecentsTransitionHandler(
                 shellInit,
                 shellTaskOrganizer,
                 transitions,
                 recentTasksController.orElse(null),
-                homeTransitionObserver,
                 displayController,
                 desksOrganizer,
-                bubbleHelper);
+                bubbleHelper,
+                desktopState);
     }
 
     //
@@ -831,8 +860,8 @@ public abstract class WMShellModule {
             @NonNull ShellTaskOrganizer shellTaskOrganizer,
             @NonNull LaunchAdjacentController launchAdjacentController,
             @NonNull RootTaskDisplayAreaOrganizer rootTaskDisplayAreaOrganizer) {
-        return new RootTaskDesksOrganizer(shellInit, shellCommandHandler, shellTaskOrganizer,
-                launchAdjacentController, rootTaskDisplayAreaOrganizer);
+        return new RootTaskDesksOrganizer(shellInit, shellCommandHandler,
+                shellTaskOrganizer, launchAdjacentController, rootTaskDisplayAreaOrganizer);
     }
 
     @WMSingleton
@@ -842,12 +871,35 @@ public abstract class WMShellModule {
             Optional<DesktopTasksController> desktopTasksController,
             Optional<DesktopFirstListenerManager> desktopFirstListenerManager,
             DesktopHomeScreenPeekController desktopHomeScreenPeekController,
+            DesktopHomeScreenPeekState desktopHomeScreenPeekState,
             @ShellMainThread ShellExecutor mainExecutor) {
         return new DesktopModeImpl(
                 desktopTasksController,
                 desktopFirstListenerManager,
                 desktopHomeScreenPeekController,
+                desktopHomeScreenPeekState,
                 mainExecutor);
+    }
+
+    @WMSingleton
+    @Provides
+    static DesktopScrimController provideDesktopScrimController(
+            DesktopRemoteListener desktopRemoteListener,
+            ShellController shellController,
+            RootTaskDisplayAreaOrganizer rootTaskDisplayAreaOrganizer,
+            KeyguardManager keyguardManager,
+            DisplayController displayController,
+            @DynamicOverride DesktopUserRepositories desktopUserRepositories,
+            ShellTaskOrganizer shellTaskOrganizer,
+            @ShellMainThread ShellExecutor mainExecutor,
+            ShellInit shellInit,
+            DesktopHomeScreenPeekState desktopHomeScreenPeekState,
+            Transitions transitions) {
+        return new DesktopScrimController(
+                desktopRemoteListener, shellController, rootTaskDisplayAreaOrganizer,
+                keyguardManager, displayController, desktopUserRepositories,
+                shellTaskOrganizer, mainExecutor, shellInit, desktopHomeScreenPeekState,
+                transitions);
     }
 
     @WMSingleton
@@ -855,7 +907,7 @@ public abstract class WMShellModule {
     @DynamicOverride
     static DesktopTasksController provideDesktopTasksController(
             Context context,
-            DesktopAnimationConfiguration desktopAnimationConfiguration,
+            DesktopModeAnimationConfig desktopAnimationConfiguration,
             ShellInit shellInit,
             ShellCommandHandler shellCommandHandler,
             ShellController shellController,
@@ -869,14 +921,18 @@ public abstract class WMShellModule {
             ReturnToDragStartAnimator returnToDragStartAnimator,
             Optional<DesktopMixedTransitionHandler> desktopMixedTransitionHandler,
             EnterDesktopTaskTransitionHandler enterDesktopTransitionHandler,
+            MoveTaskFromDeskToDeskTransitionHandler moveTaskFromDeskToDeskTransitionHandler,
             ExitDesktopTaskTransitionHandler exitDesktopTransitionHandler,
             DesktopModeDragAndDropTransitionHandler desktopModeDragAndDropTransitionHandler,
             ToggleResizeDesktopTaskTransitionHandler toggleResizeDesktopTaskTransitionHandler,
             DragToDesktopTransitionHandler dragToDesktopTransitionHandler,
+            DragAppHandleTransition dragAppHandleTransition,
+            DesktopTransitionPlanner desktopTransitionPlanner,
             @DynamicOverride DesktopUserRepositories desktopUserRepositories,
             DesktopRepositoryInitializer desktopRepositoryInitializer,
             Optional<DesktopImmersiveController> desktopImmersiveController,
             DesktopFullscreenRequestHandler desktopFullscreenRequestHandler,
+            Optional<DesktopTaskExemptionChangeHandler> taskExemptionChangeHandler,
             DesktopModeLoggerTransitionObserver desktopModeLoggerTransitionObserver,
             LaunchAdjacentController launchAdjacentController,
             RecentsTransitionHandler recentsTransitionHandler,
@@ -895,6 +951,7 @@ public abstract class WMShellModule {
             DesktopModeUiEventLogger desktopModeUiEventLogger,
             DesktopWallpaperActivityTokenProvider desktopWallpaperActivityTokenProvider,
             Optional<BubbleController> bubbleController,
+            BubbleFeatureConfig bubbleFeatureConfig,
             OverviewToDesktopTransitionObserver overviewToDesktopTransitionObserver,
             @DynamicOverride DesksOrganizer desksOrganizer,
             Optional<DesksTransitionObserver> desksTransitionObserver,
@@ -912,12 +969,21 @@ public abstract class WMShellModule {
             PipTransitionState pipTransitionState,
             LockTaskChangeListener lockTaskChangeListener,
             LauncherApps launcherApps,
-            TransitionStateHolder transitionStateHolder,
+            RecentsTransitionStateTracker recentsTransitionStateTracker,
             DesksController desksController,
+            @DynamicOverride DeskExitPolicy deskExitPolicy,
             Optional<DesktopTasksTransitionObserver> desktopTasksTransitionObserver,
             SnapController snapController,
             DesktopRemoteListener desktopRemoteListener,
-            DesktopWallpaperActivityUtils desktopWallpaperActivityUtils) {
+            DesktopHomeScreenPeekController desktopHomeScreenPeekController,
+            DesktopHomeScreenPeekState desktopHomeScreenPeekState,
+            DesktopHomeScreenPeekTransitionHandler desktopHomeScreenPeekTransitionHandler,
+            DesktopScrimController desktopScrimController,
+            MultiDisplayDragMoveIndicatorController multiDisplayDragMoveIndicatorController,
+            Optional<PinnedLayerController> pinnedLayerController,
+            IActivityTaskManager activityTaskManager,
+            Optional<FullscreenHideAndRemoveTransitionHandler>
+                    fullscreenHideAndRemoveTransitionHandler) {
         return new DesktopTasksController(
                 context,
                 desktopAnimationConfiguration,
@@ -934,11 +1000,14 @@ public abstract class WMShellModule {
                 returnToDragStartAnimator,
                 desktopMixedTransitionHandler.get(),
                 enterDesktopTransitionHandler,
+                moveTaskFromDeskToDeskTransitionHandler,
                 exitDesktopTransitionHandler,
                 desktopModeDragAndDropTransitionHandler,
                 toggleResizeDesktopTaskTransitionHandler,
                 dragToDesktopTransitionHandler,
-                desktopImmersiveController.get(),
+                dragAppHandleTransition,
+                desktopTransitionPlanner,
+                desktopImmersiveController,
                 desktopFullscreenRequestHandler,
                 desktopUserRepositories,
                 desktopRepositoryInitializer,
@@ -957,6 +1026,7 @@ public abstract class WMShellModule {
                 desktopModeUiEventLogger,
                 desktopWallpaperActivityTokenProvider,
                 bubbleController,
+                bubbleFeatureConfig,
                 overviewToDesktopTransitionObserver,
                 desksOrganizer,
                 desksTransitionObserver.get(),
@@ -975,12 +1045,21 @@ public abstract class WMShellModule {
                         : Optional.empty(),
                 lockTaskChangeListener,
                 launcherApps,
-                transitionStateHolder,
+                recentsTransitionStateTracker,
                 desksController,
+                deskExitPolicy,
                 desktopTasksTransitionObserver.get(),
                 snapController,
                 desktopRemoteListener,
-                desktopWallpaperActivityUtils);
+                desktopHomeScreenPeekController,
+                desktopHomeScreenPeekState,
+                desktopHomeScreenPeekTransitionHandler,
+                desktopScrimController,
+                multiDisplayDragMoveIndicatorController,
+                pinnedLayerController,
+                taskExemptionChangeHandler,
+                activityTaskManager,
+                fullscreenHideAndRemoveTransitionHandler.get());
     }
 
     @WMSingleton
@@ -1004,7 +1083,11 @@ public abstract class WMShellModule {
             DesktopState desktopState,
             ShellInit shellInit,
             ShellController shellController,
-            InteractionJankMonitor interactionJankMonitor
+            InteractionJankMonitor interactionJankMonitor,
+            DecorThemeUtil.Factory decorThemeUtilFactory,
+            @DynamicOverride DesksOrganizer desksOrganizer,
+            DesktopHomeScreenPeekState desktopHomeScreenPeekState,
+            DesktopScrimController desktopScrimController
     ) {
         return new DesktopTilingDecorViewModel(
                 context,
@@ -1026,7 +1109,11 @@ public abstract class WMShellModule {
                 desktopState,
                 shellInit,
                 shellController,
-                interactionJankMonitor
+                interactionJankMonitor,
+                decorThemeUtilFactory,
+                desksOrganizer,
+                desktopHomeScreenPeekState,
+                desktopScrimController
         );
     }
 
@@ -1037,7 +1124,9 @@ public abstract class WMShellModule {
             DesktopState desktopState,
             ShellController shellController,
             Optional<PinnedLayerController> pinnedLayerController,
-            @DynamicOverride DesksOrganizer desksOrganizer) {
+            @DynamicOverride DesksOrganizer desksOrganizer,
+            Lazy<DesktopScrimController> desktopScrimController,
+            Lazy<Optional<FreeformFallbackTransitionObserver>> freeformFallbackTransitionObserver) {
         if (desktopState.canEnterDesktopMode()) {
             return Optional.of(
                     new DesktopTaskChangeListener(
@@ -1045,7 +1134,33 @@ public abstract class WMShellModule {
                             desktopState,
                             shellController,
                             pinnedLayerController.orElse(null),
-                            desksOrganizer));
+                            desksOrganizer,
+                            desktopScrimController,
+                            freeformFallbackTransitionObserver));
+        }
+        return Optional.empty();
+    }
+
+    @WMSingleton
+    @Provides
+    static Optional<DesktopTaskExemptionChangeHandler> provideTaskExemptionHandler(
+            Context context,
+            ShellInit shellInit,
+            @DynamicOverride DesksOrganizer desksOrganizer,
+            Lazy<Optional<DesktopTasksController>> desktopTasksControllerLazy,
+            @DynamicOverride DesktopUserRepositories desktopUserRepositories,
+            DesktopModeCompatPolicy desktopModeCompatPolicy,
+            DesktopState desktopState) {
+        if (desktopState.canEnterDesktopMode()) {
+            return Optional.of(
+                    new DesktopTaskExemptionChangeHandler(
+                            context,
+                            shellInit,
+                            desksOrganizer,
+                            desktopTasksControllerLazy,
+                            desktopUserRepositories,
+                            desktopModeCompatPolicy,
+                            desktopState));
         }
         return Optional.empty();
     }
@@ -1060,7 +1175,9 @@ public abstract class WMShellModule {
             DesktopState desktopState,
             Optional<DesktopImeHandler> desktopImeHandler,
             Optional<DesktopBackNavTransitionObserver> desktopBackNavTransitionObserver,
-            DesktopModeLoggerTransitionObserver desktopModeLoggerTransitionObserver) {
+            DesktopModeLoggerTransitionObserver desktopModeLoggerTransitionObserver,
+            TrampolineLaunchTransitionObserver trampolineLaunchTransitionObserver,
+            Optional<DesktopTasksTransitionObserver> desktopTasksTransitionObserver) {
         if (desktopState.canEnterDesktopMode()) {
             return Optional.of(new DesktopInOrderTransitionObserver(
                     desktopImmersiveController,
@@ -1068,7 +1185,9 @@ public abstract class WMShellModule {
                     desksTransitionObserver,
                     desktopImeHandler,
                     desktopBackNavTransitionObserver,
-                    desktopModeLoggerTransitionObserver));
+                    desktopModeLoggerTransitionObserver,
+                    trampolineLaunchTransitionObserver,
+                    desktopTasksTransitionObserver));
         }
         return Optional.empty();
     }
@@ -1109,6 +1228,9 @@ public abstract class WMShellModule {
             ShellTaskOrganizer shellTaskOrganizer,
             ShellCommandHandler shellCommandHandler,
             DesktopState desktopState) {
+        if (com.android.window.flags.Flags.disableDesktopWindowingFullImmersive()) {
+            return Optional.empty();
+        }
         if (desktopState.canEnterDesktopModeOrShowAppHandle()) {
             return Optional.of(
                     new DesktopImmersiveController(
@@ -1141,11 +1263,26 @@ public abstract class WMShellModule {
             Optional<BubbleController> bubbleController,
             DesktopState desktopState,
             DesktopConfig desktopConfig,
-            DisplayController displayController) {
+            DisplayController displayController,
+            DesktopModeAnimationConfig animationConfig) {
         return new SpringDragToDesktopTransitionHandler(
                 context, transitions, rootTaskDisplayAreaOrganizer, desksOrganizer,
                 desktopUserRepositories, interactionJankMonitor, bubbleController, desktopState,
-                desktopConfig, displayController);
+                desktopConfig, displayController, animationConfig);
+    }
+
+    @WMSingleton
+    @Provides
+    static DragAppHandleTransition provideDragAppHandleTransition(
+            Context context,
+            Transitions transitions,
+            @DynamicOverride DesktopUserRepositories desktopUserRepositories,
+            @ShellMainThread Handler mainHandler,
+            InteractionJankMonitor interactionJankMonitor,
+            DesktopTransitionPlanner desktopTransitionPlanner) {
+        return new DragAppHandleTransition(
+                context, transitions, desktopUserRepositories, mainHandler,
+                interactionJankMonitor, desktopTransitionPlanner);
     }
 
     @WMSingleton
@@ -1174,7 +1311,10 @@ public abstract class WMShellModule {
             Optional<DesktopTasksController> desktopTasksController,
             Optional<FullscreenDisconnectHandler> fullscreenDisconnectHandler,
             Optional<PinnedLayerController> pinnedLayerController,
-            Optional<PipDisplayDisconnectHandler> pipDisplayDisconnectHandler) {
+            Optional<PipDisplayDisconnectHandler> pipDisplayDisconnectHandler,
+            DisplayController displayController,
+            FocusTransitionObserver focusTransitionObserver,
+            Optional<DesktopDisplayModeController> desktopDisplayModeController) {
         if (!DesktopExperienceFlags.ENABLE_DISPLAY_DISCONNECT_INTERACTION.isTrue()) {
             return Optional.empty();
         } else {
@@ -1182,9 +1322,8 @@ public abstract class WMShellModule {
                     new DisplayDisconnectTransitionHandler(transitions, shellInit,
                             splitScreenOptional, desktopTasksController,
                             fullscreenDisconnectHandler, pinnedLayerController,
-                            pipDisplayDisconnectHandler
-                    )
-            );
+                            pipDisplayDisconnectHandler, displayController,
+                            focusTransitionObserver, desktopDisplayModeController));
         }
     }
 
@@ -1200,8 +1339,7 @@ public abstract class WMShellModule {
             PipDisplayTransferHandler pipDisplayTransferHandler,
             PipDisplayReconnectHandler pipDisplayReconnectHandler
     ) {
-        if (!com.android.window.flags.Flags.enableDisplayDisconnectPip()
-                || !PipFlags.isPip2ExperimentEnabled()) {
+        if (!PipFlags.isPip2ExperimentEnabled()) {
             return Optional.empty();
         } else {
             return Optional.of(
@@ -1243,17 +1381,39 @@ public abstract class WMShellModule {
 
     @WMSingleton
     @Provides
+    static Optional<FullscreenHideAndRemoveTransitionHandler>
+            provideFullscreenHideAndRemoveTransitionHandler(
+                    DesktopState desktopState,
+                    ShellInit shellInit,
+                    Transitions transitions
+    ) {
+        // This class provides a special type of closing that's initiated from desktop mode specific
+        // logic. Therefore, it isn't necessary if desktop mode is not available.
+        if (desktopState.canEnterDesktopModeOrShowAppHandle()) {
+            return Optional.of(
+                    new FullscreenHideAndRemoveTransitionHandler(
+                            transitions,
+                            shellInit
+                    ));
+        }
+        return Optional.empty();
+    }
+
+    @WMSingleton
+    @Provides
     static Optional<FullscreenDisconnectHandler> provideFullscreenDisconnectHandler(
             ShellTaskOrganizer shellTaskOrganizer,
             RootTaskDisplayAreaOrganizer rootTaskDisplayAreaOrganizer,
-            FullscreenReconnectHandler fullscreenReconnectHandler
+            FullscreenReconnectHandler fullscreenReconnectHandler,
+            Optional<SplitScreenController> splitScreenController
     ) {
         if (!com.android.window.flags.Flags.enableDisplayDisconnectFullscreen()) {
             return Optional.empty();
         } else {
             return Optional.of(
                     new FullscreenDisconnectHandler(shellTaskOrganizer,
-                            rootTaskDisplayAreaOrganizer, fullscreenReconnectHandler));
+                            rootTaskDisplayAreaOrganizer, fullscreenReconnectHandler,
+                            splitScreenController));
         }
     }
 
@@ -1269,12 +1429,13 @@ public abstract class WMShellModule {
             DesktopState desktopState,
             Optional<SplitScreenController> splitScreenController,
             ShellController shellController,
+            Optional<DesktopDisplayModeController> desktopDisplayModeController,
             ShellInit shellInit
     ) {
         return new FullscreenReconnectHandler(keyguardManager, displayController, transitions,
                 shellTaskOrganizer, recentTasksController.orElse(null),
                 rootTaskDisplayAreaOrganizer, desktopState, splitScreenController, shellController,
-                shellInit);
+                desktopDisplayModeController, shellInit);
     }
 
     @WMSingleton
@@ -1286,9 +1447,11 @@ public abstract class WMShellModule {
     @WMSingleton
     @Provides
     static WindowDragTransitionHandler provideWindowDragTransitionHandler(
+            Transitions transitions,
             MultiDisplayDragMoveIndicatorController multiDisplayDragMoveIndicatorController,
             InteractionJankMonitor interactionJankMonitor) {
-        return new WindowDragTransitionHandler(multiDisplayDragMoveIndicatorController,
+        return new WindowDragTransitionHandler(transitions,
+                multiDisplayDragMoveIndicatorController,
                 interactionJankMonitor);
     }
 
@@ -1320,13 +1483,15 @@ public abstract class WMShellModule {
             DesktopState desktopState,
             AccessibilityManager accessibilityManager,
             ShellController shellController,
-            KeyguardManager keyguardManager) {
+            KeyguardManager keyguardManager,
+            DesktopHomeScreenPeekController desktopHomeScreenPeekController) {
         if (desktopState.canEnterDesktopMode()) {
             return Optional.of(new DesktopModeKeyGestureHandler(context,
                     desktopModeWindowDecorViewModel, desktopTasksController,
                     desktopUserRepositories, inputManager, shellTaskOrganizer,
                     focusTransitionObserver, mainExecutor, displayController, desktopState,
-                    accessibilityManager, shellController, keyguardManager));
+                    accessibilityManager, shellController, keyguardManager,
+                    desktopHomeScreenPeekController));
         }
         return Optional.empty();
     }
@@ -1366,10 +1531,12 @@ public abstract class WMShellModule {
             @DynamicOverride DesktopUserRepositories desktopUserRepositories,
             DisplayController displayController,
             ShellController shellController,
+            AppHandleNotifier appHandleNotifier,
             DisplayInsetsController displayInsetsController,
             SyncTransactionQueue syncQueue,
             Transitions transitions,
             Optional<DesktopTasksController> desktopTasksController,
+            DesktopTransitionPlanner desktopTransitionPlanner,
             Optional<DesktopImmersiveController> desktopImmersiveController,
             RootTaskDisplayAreaOrganizer rootTaskDisplayAreaOrganizer,
             InteractionJankMonitor interactionJankMonitor,
@@ -1386,7 +1553,8 @@ public abstract class WMShellModule {
             DesktopModeEventLogger desktopModeEventLogger,
             DesktopModeUiEventLogger desktopModeUiEventLogger,
             WindowDecorTaskResourceLoader taskResourceLoader,
-            PerDisplayRecentsTransitionStateListener perDisplayRecentsTransitionStateListener,
+            Optional<RecentTasksController> recentTasksController,
+            RecentsTransitionStateTracker recentsTransitionStateTracker,
             DesktopModeCompatPolicy desktopModeCompatPolicy,
             DesktopTilingDecorViewModel desktopTilingDecorViewModel,
             MultiDisplayDragMoveIndicatorController multiDisplayDragMoveIndicatorController,
@@ -1402,7 +1570,10 @@ public abstract class WMShellModule {
             VeiledTaskResizer veiledTaskResizer,
             MultiDisplayTaskMover multiDisplayTaskMover,
             SnapController snapController,
-            DecorThemeUtil.Factory decorThemeUtilFactory
+            DecorThemeUtil.Factory decorThemeUtilFactory,
+            Optional<BubbleController> bubbleController,
+            BubbleFeatureConfig bubbleFeatureConfig,
+            Optional<DesktopFirstListenerManager> desktopFirstListenerManager
     ) {
         if (!shelldesktopState.canEnterDesktopModeOrShowAppHandle()) {
             return Optional.empty();
@@ -1411,21 +1582,24 @@ public abstract class WMShellModule {
                 mainChoreographer, mainDispatcher, mainScope, mainImmediateScope, bgScope,
                 bgExecutor, shellInit, shellCommandHandler, windowManager,
                 taskOrganizer, desktopUserRepositories, displayController, shellController,
+                appHandleNotifier,
                 displayInsetsController, syncQueue, transitions, desktopTasksController,
-                desktopImmersiveController.get(),
+                desktopTransitionPlanner,
+                desktopImmersiveController,
                 rootTaskDisplayAreaOrganizer, interactionJankMonitor, genericLinksParser,
                 appToWebRepository, assistContentRequester, windowDecorViewHostSupplier,
                 multiInstanceHelper, appHandleEducationController,
                 captionVisibilityHelper, windowDecorCaptionRepository,
-                activityOrientationChangeHandler, focusTransitionObserver, desktopModeEventLogger,
-                desktopModeUiEventLogger, taskResourceLoader,
-                perDisplayRecentsTransitionStateListener,
+                activityOrientationChangeHandler,
+                focusTransitionObserver, desktopModeEventLogger, desktopModeUiEventLogger,
+                taskResourceLoader, recentTasksController, recentsTransitionStateTracker,
                 desktopModeCompatPolicy, desktopTilingDecorViewModel,
                 multiDisplayDragMoveIndicatorController, compatUI.orElse(null),
                 desksOrganizer, shelldesktopState, desktopConfig, userProfileContexts,
                 lockTaskChangeListener, pinnedLayerController.orElse(null),
                 pinnedLayerUiState.orElse(null), fluidTaskResizer, veiledTaskResizer,
-                multiDisplayTaskMover, snapController, decorThemeUtilFactory));
+                multiDisplayTaskMover, snapController, decorThemeUtilFactory, bubbleController,
+                bubbleFeatureConfig, desktopFirstListenerManager));
     }
 
     @WMSingleton
@@ -1453,11 +1627,11 @@ public abstract class WMShellModule {
     @Provides
     static MultiDisplayTaskMover provideMultiDisplayTaskMover(
             DisplayController displayController,
-            MultiDisplayDragMoveIndicatorController indicatorController) {
-        return new MultiDisplayTaskMover(
-                displayController,
-                SurfaceControl.Transaction::new,
-                indicatorController);
+            MultiDisplayDragMoveIndicatorController indicatorController,
+            InteractionJankMonitor interactionJankMonitor,
+            @ShellMainThread Handler mainHandler) {
+        return new MultiDisplayTaskMover(displayController, indicatorController,
+                interactionJankMonitor, mainHandler);
     }
 
     @WMSingleton
@@ -1467,10 +1641,13 @@ public abstract class WMShellModule {
             RootTaskDisplayAreaOrganizer rootTaskDisplayAreaOrganizer,
             MultiDisplayDragMoveIndicatorSurface.Factory
                     multiDisplayDragMoveIndicatorSurfaceFactory,
-            ShellDesktopState shellDesktopState) {
+            ShellDesktopState shellDesktopState,
+            DesksController desksController,
+            Lazy<Optional<PinnedLayerController>> pinnedLayerController) {
         return new MultiDisplayDragMoveIndicatorController(
                 displayController, rootTaskDisplayAreaOrganizer,
-                multiDisplayDragMoveIndicatorSurfaceFactory, shellDesktopState);
+                multiDisplayDragMoveIndicatorSurfaceFactory, shellDesktopState,
+                desksController, pinnedLayerController);
     }
 
     @WMSingleton
@@ -1487,9 +1664,11 @@ public abstract class WMShellModule {
             @DynamicOverride DesktopUserRepositories desktopUserRepositories,
             FocusTransitionObserver focusTransitionObserver,
             ShellController shellController,
-            ShellTaskOrganizer shellTaskOrganizer) {
+            ShellTaskOrganizer shellTaskOrganizer,
+            Lazy<Optional<PinnedLayerController>> pinnedLayerController) {
         return new ShellDesktopStateImpl(desktopState, desktopUserRepositories,
-                focusTransitionObserver, shellController, shellTaskOrganizer);
+                focusTransitionObserver, shellController, shellTaskOrganizer,
+                pinnedLayerController);
     }
 
     @WMSingleton
@@ -1529,6 +1708,7 @@ public abstract class WMShellModule {
             ShellInit shellInit,
             Transitions transitions,
             @DynamicOverride DesktopUserRepositories desktopUserRepositories,
+            @DynamicOverride DesksOrganizer desksOrganizer,
             DesktopModeCompatPolicy desktopModeCompatPolicy,
             DesktopState desktopState) {
         if (!desktopState.canEnterDesktopMode()) {
@@ -1537,7 +1717,7 @@ public abstract class WMShellModule {
         return Optional.of(
                 new SystemModalsTransitionHandler(
                         context, mainExecutor, animExecutor, shellInit, transitions,
-                        desktopUserRepositories, desktopModeCompatPolicy));
+                        desktopUserRepositories, desksOrganizer, desktopModeCompatPolicy));
     }
 
     @WMSingleton
@@ -1559,18 +1739,33 @@ public abstract class WMShellModule {
             Context context,
             Optional<DesktopTasksLimiter> desktopTasksLimiter,
             InteractionJankMonitor interactionJankMonitor,
-            LatencyTracker latencyTracker) {
+            LatencyTracker latencyTracker,
+            DesktopModeAnimationConfig animationConfig,
+            DesktopConfig desktopConfig) {
         return new EnterDesktopTaskTransitionHandler(
-                transitions, context, interactionJankMonitor, latencyTracker);
+                transitions, context, interactionJankMonitor, latencyTracker, animationConfig,
+                desktopConfig);
+    }
+
+    @WMSingleton
+    @Provides
+    static MoveTaskFromDeskToDeskTransitionHandler provideMoveTaskFromDeskToDeskTransitionHandler(
+            Transitions transitions) {
+        return new MoveTaskFromDeskToDeskTransitionHandler(transitions);
     }
 
     @WMSingleton
     @Provides
     static ToggleResizeDesktopTaskTransitionHandler provideToggleResizeDesktopTaskTransitionHandler(
-            Transitions transitions, InteractionJankMonitor interactionJankMonitor,
-            Optional<DesktopTasksTransitionObserver> desktopTasksTransitionObserver) {
-        return new ToggleResizeDesktopTaskTransitionHandler(transitions, interactionJankMonitor,
-                desktopTasksTransitionObserver);
+            Context context,
+            DesktopModeAnimationConfig animationConfig, Transitions transitions,
+            InteractionJankMonitor interactionJankMonitor,
+            Optional<DesktopTasksTransitionObserver> desktopTasksTransitionObserver,
+            DesktopConfig desktopConfig) {
+        return new ToggleResizeDesktopTaskTransitionHandler(context, animationConfig, transitions,
+                interactionJankMonitor,
+                desktopTasksTransitionObserver,
+                desktopConfig);
     }
 
     @WMSingleton
@@ -1580,20 +1775,12 @@ public abstract class WMShellModule {
             Context context,
             InteractionJankMonitor interactionJankMonitor,
             @ShellMainThread Handler handler,
-            DisplayController displayController) {
+            DisplayController displayController,
+            DesktopModeAnimationConfig animationConfig,
+            DesktopConfig desktopConfig) {
         return new ExitDesktopTaskTransitionHandler(
-                transitions, context, interactionJankMonitor, handler, displayController);
-    }
-
-    @WMSingleton
-    @Provides
-    static CloseDesktopTaskTransitionHandler provideCloseDesktopTaskTransitionHandler(
-            Context context,
-            @ShellMainThread ShellExecutor mainExecutor,
-            @ShellAnimationThread ShellExecutor animExecutor,
-            @ShellAnimationThread Handler animHandler) {
-        return new CloseDesktopTaskTransitionHandler(context, mainExecutor, animExecutor,
-                animHandler);
+                transitions, context, interactionJankMonitor, handler, displayController,
+                animationConfig, desktopConfig);
     }
 
     @WMSingleton
@@ -1602,9 +1789,10 @@ public abstract class WMShellModule {
             @ShellMainThread ShellExecutor mainExecutor,
             @ShellAnimationThread ShellExecutor animExecutor,
             DisplayController displayController,
-            @ShellAnimationThread Handler mainHandler) {
+            @ShellAnimationThread Handler mainHandler,
+            DesktopModeAnimationConfig animationConfig) {
         return new DesktopMinimizationTransitionHandler(mainExecutor, animExecutor,
-                displayController, mainHandler);
+                displayController, mainHandler, animationConfig);
     }
 
     @WMSingleton
@@ -1670,6 +1858,7 @@ public abstract class WMShellModule {
     @WMSingleton
     @Provides
     static Optional<DesktopTasksTransitionObserver> provideDesktopTasksTransitionObserver(
+            Context context,
             Optional<DesktopUserRepositories> desktopUserRepositories,
             Transitions transitions,
             ShellTaskOrganizer shellTaskOrganizer,
@@ -1677,12 +1866,12 @@ public abstract class WMShellModule {
             DesktopWallpaperActivityTokenProvider desktopWallpaperActivityTokenProvider,
             DisplayController displayController,
             Optional<PinnedLayerController> pinnedLayerController,
-            DesktopState desktopState,
-            ShellInit shellInit) {
+            IActivityTaskManager activityTaskManager) {
         return desktopUserRepositories.flatMap(
                 repository ->
                         Optional.of(
                                 new DesktopTasksTransitionObserver(
+                                        context,
                                         repository,
                                         transitions,
                                         shellTaskOrganizer,
@@ -1690,8 +1879,7 @@ public abstract class WMShellModule {
                                         desktopWallpaperActivityTokenProvider,
                                         displayController,
                                         pinnedLayerController.orElse(null),
-                                        desktopState,
-                                        shellInit)));
+                                        activityTaskManager)));
     }
     @WMSingleton
     @Provides
@@ -1735,7 +1923,7 @@ public abstract class WMShellModule {
                     new DesksTransitionObserver(desktopUserRepositories, desksOrganizer,
                             transitions, desktopWallpaperActivityTokenProvider, mainScope,
                             desktopModeEventLogger, shellController, displayController,
-                            desktopHomeScreenPeekController));
+                            desktopHomeScreenPeekController, desktopState));
         }
         return Optional.empty();
     }
@@ -1752,8 +1940,10 @@ public abstract class WMShellModule {
             DesksController desksController,
             DesktopConfig desktopConfig,
             Optional<FreeformFallbackTransitionHandler> freeformFallbackTransitionHandler,
-            DesktopState desktopState
-    ) {
+            DisplayController displayController,
+            DesktopState desktopState,
+            Optional<DesktopMixedTransitionHandler> desktopMixedTransitionHandler,
+            ShellTaskOrganizer shellTaskOrganizer) {
         if (desktopState.canEnterDesktopModeOrShowAppHandle()) {
             return Optional.of(
                     new FreeformFallbackTransitionObserver(
@@ -1765,9 +1955,10 @@ public abstract class WMShellModule {
                             desksOrganizer,
                             desksController,
                             desktopConfig,
-                            freeformFallbackTransitionHandler
-                    )
-            );
+                            freeformFallbackTransitionHandler,
+                            displayController,
+                            desktopMixedTransitionHandler,
+                            shellTaskOrganizer));
         }
         return Optional.empty();
     }
@@ -1775,19 +1966,22 @@ public abstract class WMShellModule {
     @WMSingleton
     @Provides
     static DesktopFullscreenRequestHandler provideDesktopFullscreenRequestHandler(
-            ShellInit shellInit,
             Context context,
+            ShellInit shellInit,
+            DesktopModeAnimationConfig animationConfig,
             @DynamicOverride DesktopUserRepositories desktopUserRepositories,
             @DynamicOverride DesksOrganizer desksOrganizer,
             DesksController desksController,
+            @DynamicOverride DeskExitPolicy deskExitPolicy,
             DesktopWallpaperActivityTokenProvider desktopWallpaperActivityTokenProvider,
             DisplayController displayController,
-            Optional<ClientFullscreenRequestController> clientFullscreenRequestController
+            Optional<ClientFullscreenRequestController> clientFullscreenRequestController,
+            DesktopConfig desktopConfig
     ) {
-        return new DesktopFullscreenRequestHandler(shellInit, context,
-                desktopUserRepositories, desksOrganizer, desksController,
+        return new DesktopFullscreenRequestHandler(context, shellInit, animationConfig,
+                desktopUserRepositories, desksOrganizer, desksController, deskExitPolicy,
                 desktopWallpaperActivityTokenProvider, displayController,
-                clientFullscreenRequestController);
+                clientFullscreenRequestController, desktopConfig);
     }
 
     @WMSingleton
@@ -1803,13 +1997,20 @@ public abstract class WMShellModule {
             DesktopMinimizationTransitionHandler desktopMinimizationTransitionHandler,
             DesktopModeDragAndDropTransitionHandler desktopModeDragAndDropTransitionHandler,
             Optional<SystemModalsTransitionHandler> systemModalsTransitionHandler,
+            DesktopHomeScreenPeekTransitionHandler desktopHomeScreenPeekTransitionHandler,
             InteractionJankMonitor interactionJankMonitor,
             @ShellMainThread Handler handler,
             ShellInit shellInit,
             RootTaskDisplayAreaOrganizer rootTaskDisplayAreaOrganizer,
             DesktopState desktopState,
             Optional<DesksTransitionObserver> desksTransitionObserver,
-            DeskSwitchTransitionHandler deskSwitchTransitionHandler
+            DeskSwitchTransitionHandler deskSwitchTransitionHandler,
+            SlideToDeskFromFullscreenTransitionHandler slideToDeskFromFullscreenTransitionHandler,
+            SlideInFromDeskToFullscreenHandler slideInFromDeskToFullscreenHandler,
+            @DynamicOverride DesksOrganizer desksOrganizer,
+            DesktopToHomeAnimation desktopToHomeAnimation,
+            Optional<RecentTasksController> recentTasksController,
+            TransactionSupplier transactionSupplier
     ) {
         if (!desktopState.canEnterDesktopMode()
                 && !desktopState.overridesShowAppHandle()) {
@@ -1822,30 +2023,41 @@ public abstract class WMShellModule {
                         desktopUserRepositories,
                         freeformTaskTransitionHandler,
                         closeDesktopTaskTransitionHandler,
-                        desktopImmersiveController.get(),
+                        desktopImmersiveController,
                         desktopFullscreenRequestHandler,
                         desktopMinimizationTransitionHandler,
                         desktopModeDragAndDropTransitionHandler,
                         systemModalsTransitionHandler,
+                        desktopHomeScreenPeekTransitionHandler,
                         interactionJankMonitor,
                         handler,
                         shellInit,
                         rootTaskDisplayAreaOrganizer,
                         desksTransitionObserver.get(),
-                        deskSwitchTransitionHandler));
+                        deskSwitchTransitionHandler,
+                        slideToDeskFromFullscreenTransitionHandler,
+                        slideInFromDeskToFullscreenHandler,
+                        desksOrganizer,
+                        desktopToHomeAnimation,
+                        recentTasksController.orElse(null),
+                        transactionSupplier));
     }
 
     @WMSingleton
     @Provides
     static DesktopModeLoggerTransitionObserver provideDesktopModeLoggerTransitionObserver(
+            Context context,
             ShellInit shellInit,
             DesktopModeEventLogger desktopModeEventLogger,
             Optional<DesktopTasksLimiter> desktopTasksLimiter,
             DesktopState desktopState,
-            @DynamicOverride DesksOrganizer desksOrganizer) {
+            @DynamicOverride DesksOrganizer desksOrganizer,
+            @ShellMainThread Handler mainHandler,
+            InteractionJankMonitor interactionJankMonitor) {
         return new DesktopModeLoggerTransitionObserver(
-                shellInit, desktopModeEventLogger,
-                desktopTasksLimiter, desktopState, desksOrganizer);
+                context, shellInit, desktopModeEventLogger,
+                desktopTasksLimiter, desktopState, desksOrganizer, mainHandler,
+                interactionJankMonitor);
     }
 
     @WMSingleton
@@ -1863,6 +2075,7 @@ public abstract class WMShellModule {
             DisplayController displayController,
             RootTaskDisplayAreaOrganizer rootTaskDisplayAreaOrganizer,
             @DynamicOverride DesksOrganizer desksOrganizer,
+            DesksController desksController,
             Optional<DesktopUserRepositories> desktopUserRepositories,
             Optional<DesktopTasksController> desktopTasksController,
             Optional<DesktopDisplayModeController> desktopDisplayModeController,
@@ -1870,7 +2083,9 @@ public abstract class WMShellModule {
             Optional<DesksTransitionObserver> desksTransitionObserver,
             DesktopState desktopState,
             Transitions transitions,
-            KeyguardManager keyguardManager
+            KeyguardManager keyguardManager,
+            Optional<DisplayDisconnectTransitionHandler> displayDisconnectTransitionHandler,
+            FullscreenReconnectHandler fullscreenReconnectHandler
     ) {
         if (!desktopState.canEnterDesktopMode()) {
             return Optional.empty();
@@ -1883,6 +2098,7 @@ public abstract class WMShellModule {
                         displayController,
                         rootTaskDisplayAreaOrganizer,
                         desksOrganizer,
+                        desksController,
                         desktopRepositoryInitializer,
                         desktopUserRepositories.get(),
                         desktopTasksController.get(),
@@ -1890,7 +2106,9 @@ public abstract class WMShellModule {
                         desksTransitionObserver.get(),
                         desktopState,
                         transitions,
-                        keyguardManager));
+                        keyguardManager,
+                        displayDisconnectTransitionHandler.orElse(null),
+                        fullscreenReconnectHandler));
     }
 
     @WMSingleton
@@ -1901,7 +2119,7 @@ public abstract class WMShellModule {
             @NonNull RootTaskDisplayAreaOrganizer rootTaskDisplayAreaOrganizer,
             @NonNull DisplayController displayController
     ) {
-        if (desktopState.canEnterDesktopMode()) {
+        if (desktopState.canEnterDesktopModeOrShowAppHandle()) {
             return Optional.of(
                     new DesktopFirstListenerManager(shellInit, rootTaskDisplayAreaOrganizer,
                             displayController));
@@ -1912,11 +2130,10 @@ public abstract class WMShellModule {
     @WMSingleton
     @Provides
     static AppHandleNotifier provideAppHandleNotifier(
-            @ShellMainThread ShellExecutor shellExecutor,
             WindowDecorCaptionRepository windowDecorCaptionRepository,
             @ShellMainThread CoroutineScope mainScope) {
         return new AppHandleNotifier(
-                shellExecutor, windowDecorCaptionRepository, mainScope);
+                windowDecorCaptionRepository, mainScope);
     }
 
     @WMSingleton
@@ -1943,30 +2160,38 @@ public abstract class WMShellModule {
     @WMSingleton
     @Provides
     static DesktopWindowingEducationTooltipController
-    provideDesktopWindowingEducationTooltipController(
-            Context context,
-            AdditionalSystemViewContainer.Factory additionalSystemViewContainerFactory,
-            DisplayController displayController) {
+            provideDesktopWindowingEducationTooltipController(
+                    Context context,
+                    @ShellMainThread ShellExecutor mainExecutor,
+                    AdditionalSystemViewContainer.Factory additionalSystemViewContainerFactory,
+                    DisplayController displayController,
+                    ShellController shellController) {
         return new DesktopWindowingEducationTooltipController(
-                context, additionalSystemViewContainerFactory, displayController);
+                context,
+                mainExecutor,
+                additionalSystemViewContainerFactory,
+                displayController,
+                shellController);
     }
 
     @WMSingleton
     @Provides
     static DesktopWindowingEducationPromoController provideDesktopWindowingEducationPromoController(
             Context context,
+            @ShellMainThread ShellExecutor mainExecutor,
             AdditionalSystemViewContainer.Factory additionalSystemViewContainerFactory,
             DisplayController displayController,
             ShellController shellController,
-            @ShellBackgroundThread MainCoroutineDispatcher bgDispatcher
-    ) {
+            @ShellBackgroundThread MainCoroutineDispatcher bgDispatcher,
+            DecorThemeUtil.Factory decorThemeUtilFactory) {
         return new DesktopWindowingEducationPromoController(
                 context,
+                mainExecutor,
                 additionalSystemViewContainerFactory,
                 displayController,
                 shellController,
-                bgDispatcher
-        );
+                bgDispatcher,
+                decorThemeUtilFactory);
     }
 
     @OptIn(markerClass = ExperimentalCoroutinesApi.class)
@@ -2025,11 +2250,12 @@ public abstract class WMShellModule {
             DesktopWindowingEducationPromoController desktopWindowingEducationPromoController,
             @ShellMainThread CoroutineScope applicationScope,
             @ShellBackgroundThread MainCoroutineDispatcher backgroundDispatcher,
-            DesktopState desktopState) {
+            DesktopState desktopState,
+            DecorThemeUtil.Factory decorThemeUtilFactory) {
         return new AppToWebEducationController(context, appToWebEducationFilter,
                 appToWebEducationDatastoreRepository, windowDecorCaptionRepository,
                 desktopWindowingEducationPromoController, applicationScope,
-                backgroundDispatcher, desktopState);
+                backgroundDispatcher, desktopState, decorThemeUtilFactory);
     }
 
     @WMSingleton
@@ -2071,6 +2297,7 @@ public abstract class WMShellModule {
             Transitions transitions,
             RootTaskDisplayAreaOrganizer rootTaskDisplayAreaOrganizer,
             IWindowManager windowManager,
+            AccessibilityManager accessibilityManager,
             ShellTaskOrganizer shellTaskOrganizer,
             DesktopWallpaperActivityTokenProvider desktopWallpaperActivityTokenProvider,
             InputManager inputManager,
@@ -2092,6 +2319,7 @@ public abstract class WMShellModule {
                         transitions,
                         rootTaskDisplayAreaOrganizer,
                         windowManager,
+                        accessibilityManager,
                         shellTaskOrganizer,
                         desktopWallpaperActivityTokenProvider,
                         inputManager,
@@ -2162,13 +2390,14 @@ public abstract class WMShellModule {
             Optional<DesktopTasksController> desktopTasksController,
             Optional<DesktopUserRepositories> desktopUserRepositoriesOptional,
             Optional<PinnedLayerController> pinnedLayerController,
-            DesktopState desktopState) {
+            ShellDesktopState desktopState,
+            RootTaskDisplayAreaOrganizer rootTaskDisplayAreaOrganizer) {
         if (PinnedLayerFlags.isPinnedLayerEnabled()) {
             return Optional.of(
                     new NormalAppLayerController(
                             shellInit, transitions, desktopUserRepositoriesOptional.orElse(null),
                             desktopTasksController.orElse(null), pinnedLayerController.get(),
-                            desktopState));
+                            desktopState, rootTaskDisplayAreaOrganizer));
         }
         return Optional.empty();
     }
@@ -2269,7 +2498,8 @@ public abstract class WMShellModule {
             @ShellMainThread ShellExecutor mainExecutor,
             DesktopState desktopState,
             BubbleFeatureConfig bubbleFeatureConfig,
-            Optional<ContainerHierarchyDependency> containerHierarchyDependency) {
+            Optional<ContainerHierarchyDependency> containerHierarchyDependency,
+            ActivityTaskManager activityTaskManager) {
         return new DragAndDropController(
                 context,
                 shellInit,
@@ -2284,7 +2514,8 @@ public abstract class WMShellModule {
                 dragToBubbleControllerLazy,
                 mainExecutor,
                 desktopState,
-                bubbleFeatureConfig);
+                bubbleFeatureConfig,
+                activityTaskManager);
     }
 
     @WMSingleton
@@ -2303,6 +2534,7 @@ public abstract class WMShellModule {
     @WMSingleton
     @ShellCreateTriggerOverride
     @Provides
+    @SuppressWarnings("UnusedVariable")
     static Object provideIndependentShellComponentsToCreate(
             DragAndDropController dragAndDropController,
             @NonNull DelegateLetterboxTransitionObserver letterboxTransitionObserver,
@@ -2323,6 +2555,8 @@ public abstract class WMShellModule {
             DesktopModeAidlProvider desktopModeAidlProvider,
             DesktopTasksTransitionHandler desktopTasksTransitionHandler,
             DesktopModeShellCommandHandler desktopModeShellCommandHandler,
+            DesktopHomeScreenPeekTouchMonitorManager desktopHomeScreenPeekTouchMonitorManager,
+            Optional<DesktopTaskFocusSnapshotHandler> desktopTaskFocusSnapshotHandler,
             LayangController layangController) {
         return new Object();
     }

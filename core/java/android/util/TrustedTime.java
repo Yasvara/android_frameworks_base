@@ -16,33 +16,25 @@
 
 package android.util;
 
+import android.annotation.Hide;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.os.Build;
 
 /**
  * Interface that provides trusted time information, possibly coming from an NTP
  * server.
- *
- * @hide
  * @deprecated Only kept for UnsupportedAppUsage. Do not use. See {@link NtpTrustedTime}
  */
+@android.ravenwood.annotation.RavenwoodKeepWholeClass
+@Deprecated
+@Hide
 public interface TrustedTime {
     /**
      * Force update with an external trusted time source, returning {@code true}
      * when successful.
-     */
-// QTI_BEGIN: 2018-04-13: Core: NtpTrustedTime:Abstract forceSync and forceRefresh
-    public boolean forceSync();
-
-    /**
-     * Force update the cached time with an external trusted time source,
-     * returning {@code true} when successful.
-// QTI_END: 2018-04-13: Core: NtpTrustedTime:Abstract forceSync and forceRefresh
      *
      * @deprecated Only kept for UnsupportedAppUsage. Do not use. See {@link NtpTrustedTime}
-// QTI_BEGIN: 2018-04-13: Core: NtpTrustedTime:Abstract forceSync and forceRefresh
      */
-// QTI_END: 2018-04-13: Core: NtpTrustedTime:Abstract forceSync and forceRefresh
     @Deprecated
     @UnsupportedAppUsage
     public boolean forceRefresh();

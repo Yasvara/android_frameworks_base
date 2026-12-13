@@ -13,16 +13,24 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 package com.android.systemui.statusbar.pipeline.mobile.ui.viewmodel
+
 import android.graphics.Color
+import com.android.systemui.kairos.util.Either
 import com.android.systemui.statusbar.phone.StatusBarLocation
 import com.android.systemui.statusbar.pipeline.mobile.domain.interactor.MobileIconInteractor
 import com.android.systemui.statusbar.pipeline.mobile.ui.VerboseMobileViewLogger
+import com.android.systemui.statusbar.pipeline.mobile.ui.model.MobileContentDescription
+import com.android.systemui.statusbar.pipeline.mobile.ui.model.MobileContentDescriptionComponents
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+
 /**
  * A view model for an individual mobile icon that embeds the notion of a [StatusBarLocation]. This
  * allows the mobile icon to change some view parameters at different locations
@@ -38,6 +46,7 @@ abstract class LocationBasedMobileViewModel(
     val verboseLogger: VerboseMobileViewLogger?,
 ) : MobileIconViewModelCommon by commonImpl {
     val defaultColor: Int = Color.WHITE
+
     companion object {
         fun viewModelForLocation(
             commonImpl: MobileIconViewModelCommon,
@@ -48,21 +57,15 @@ abstract class LocationBasedMobileViewModel(
         ): LocationBasedMobileViewModel =
             when (location) {
                 StatusBarLocation.HOME ->
-                    HomeMobileIconViewModel(
-                        commonImpl,
-                        verboseMobileViewLogger,
-                    )
+                    HomeMobileIconViewModel(commonImpl, verboseMobileViewLogger)
                 StatusBarLocation.KEYGUARD -> KeyguardMobileIconViewModel(commonImpl)
                 StatusBarLocation.QS -> QsMobileIconViewModel(commonImpl)
                 StatusBarLocation.SHADE_CARRIER_GROUP ->
-                    ShadeCarrierGroupMobileIconViewModel(
-                        commonImpl,
-                        interactor,
-                        scope,
-                    )
+                    ShadeCarrierGroupMobileIconViewModel(commonImpl, interactor, scope)
             }
     }
 }
+
 class HomeMobileIconViewModel(
     commonImpl: MobileIconViewModelCommon,
     verboseMobileViewLogger: VerboseMobileViewLogger,
@@ -73,9 +76,8 @@ class HomeMobileIconViewModel(
         location = StatusBarLocation.HOME,
         verboseMobileViewLogger,
     )
-class QsMobileIconViewModel(
-    commonImpl: MobileIconViewModelCommon,
-) :
+
+class QsMobileIconViewModel(commonImpl: MobileIconViewModelCommon) :
     MobileIconViewModelCommon,
     LocationBasedMobileViewModel(
         commonImpl,
@@ -83,6 +85,7 @@ class QsMobileIconViewModel(
         // Only do verbose logging for the Home location.
         verboseLogger = null,
     )
+
 class ShadeCarrierGroupMobileIconViewModel(
     commonImpl: MobileIconViewModelCommon,
     interactor: MobileIconInteractor,
@@ -96,17 +99,37 @@ class ShadeCarrierGroupMobileIconViewModel(
         verboseLogger = null,
     ) {
     private val isSingleCarrier = interactor.isSingleCarrier
-    val carrierName = interactor.customizedCarrierName
+    val carrierName = interactor.carrierName
 
     override val isVisible: StateFlow<Boolean> =
         combine(super.isVisible, isSingleCarrier) { isVisible, isSingleCarrier ->
                 if (isSingleCarrier) false else isVisible
             }
             .stateIn(scope, SharingStarted.WhileSubscribed(), super.isVisible.value)
+
+    override val contentDescription: Flow<MobileContentDescription?> =
+        contentDescriptionComponents.map { components ->
+            components?.let {
+                when (it) {
+                    is MobileContentDescriptionComponents.Cellular -> {
+                        val elements = buildList {
+                            it.networkTypeRes?.let { res -> add(Either.Second(res)) }
+                            it.roamingRes?.let { res -> add(Either.Second(res)) }
+                            add(Either.Second(it.signalLevelRes))
+                        }
+                        MobileContentDescription.Cellular(elements)
+                    }
+                    is MobileContentDescriptionComponents.CarrierBasedSatellite -> {
+                        MobileContentDescription.SatelliteContentDescription(
+                            resId = it.descriptionResId
+                        )
+                    }
+                }
+            }
+        }
 }
-class KeyguardMobileIconViewModel(
-    commonImpl: MobileIconViewModelCommon,
-) :
+
+class KeyguardMobileIconViewModel(commonImpl: MobileIconViewModelCommon) :
     MobileIconViewModelCommon,
     LocationBasedMobileViewModel(
         commonImpl,

@@ -19,6 +19,7 @@ package android.media;
 import static android.media.codec.Flags.apvSupport;
 import static android.media.mediarecorder.Flags.apvRecordingSupport;
 
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 
@@ -103,8 +104,6 @@ public final class EncoderProfiles
                 return MediaFormat.MIMETYPE_VIDEO_VP8;
             } else if (codec == MediaRecorder.VideoEncoder.HEVC) {
                 return MediaFormat.MIMETYPE_VIDEO_HEVC;
-            } else if (codec == MediaRecorder.VideoEncoder.MVHEVC) {
-                return MediaFormat.MIMETYPE_VIDEO_MVHEVC;
             } else if (codec == MediaRecorder.VideoEncoder.VP9) {
                 return MediaFormat.MIMETYPE_VIDEO_VP9;
             } else if (codec == MediaRecorder.VideoEncoder.DOLBY_VISION) {
@@ -286,7 +285,7 @@ public final class EncoderProfiles
         private int bitDepth;
         private int hdrFormat;
 
-        /** @hide */
+        @Hide
         @IntDef({
             HDR_NONE,
             HDR_HLG,
@@ -330,7 +329,7 @@ public final class EncoderProfiles
          */
         public static final int HDR_DOLBY_VISION = 4;
 
-        /** @hide */
+        @Hide
         @IntDef({
             YUV_420,
             YUV_422,
@@ -404,7 +403,6 @@ public final class EncoderProfiles
                 return MediaFormat.MIMETYPE_AUDIO_AMR_WB;
             } else if (codec == MediaRecorder.AudioEncoder.AAC
                     || codec == MediaRecorder.AudioEncoder.HE_AAC
-                    || codec == MediaRecorder.AudioEncoder.HE_AAC_PS
                     || codec == MediaRecorder.AudioEncoder.AAC_ELD) {
                 return MediaFormat.MIMETYPE_AUDIO_AAC;
             } else if (codec == MediaRecorder.AudioEncoder.VORBIS) {

@@ -29,9 +29,6 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.UserHandle;
 import android.telecom.TelecomManager;
-import android.telephony.CellInfo;
-import android.telephony.ServiceState;
-import android.telephony.SubscriptionManager;
 import android.util.Log;
 
 import androidx.annotation.Nullable;
@@ -43,7 +40,6 @@ import com.android.internal.widget.LockPatternUtils;
 import com.android.keyguard.dagger.KeyguardBouncerScope;
 import com.android.systemui.dagger.qualifiers.Background;
 import com.android.systemui.dagger.qualifiers.Main;
-import com.android.systemui.res.R;
 import com.android.systemui.shade.ShadeController;
 import com.android.systemui.statusbar.policy.ConfigurationController;
 import com.android.systemui.statusbar.policy.ConfigurationController.ConfigurationListener;
@@ -55,7 +51,6 @@ import com.google.android.msdl.data.model.MSDLToken;
 import com.google.android.msdl.domain.MSDLPlayer;
 
 import java.util.concurrent.Executor;
-import java.util.HashMap;
 
 import javax.inject.Inject;
 
@@ -71,13 +66,12 @@ public class EmergencyButtonController extends ViewController<EmergencyButton> {
     private final TelecomManager mTelecomManager;
     private final MetricsLogger mMetricsLogger;
 
+    private EmergencyButtonCallback mEmergencyButtonCallback;
     private final LockPatternUtils mLockPatternUtils;
     private final Executor mMainExecutor;
     private final Executor mBackgroundExecutor;
     private final SelectedUserInteractor mSelectedUserInteractor;
     private final MSDLPlayer mMSDLPlayer;
-
-    private EmergencyButtonCallback mEmergencyButtonCallback;
 
     private final KeyguardUpdateMonitorCallback mInfoCallback =
             new KeyguardUpdateMonitorCallback() {
@@ -88,11 +82,6 @@ public class EmergencyButtonController extends ViewController<EmergencyButton> {
 
         @Override
         public void onPhoneStateChanged(int phoneState) {
-            updateEmergencyCallButton();
-        }
-
-        @Override
-        public void onServiceStateChanged(int subId, ServiceState state) {
             updateEmergencyCallButton();
         }
     };
@@ -169,8 +158,7 @@ public class EmergencyButtonController extends ViewController<EmergencyButton> {
                         /* hasTelephonyRadio= */ getContext().getPackageManager()
                                 .hasSystemFeature(PackageManager.FEATURE_TELEPHONY_CALLING),
                         /* simLocked= */ mKeyguardUpdateMonitor.isSimPinVoiceSecure(),
-                        /* isSecure= */ isSecure,
-                        isEmergencyCapable()));
+                        /* isSecure= */ isSecure));
             });
         }
     }
@@ -221,24 +209,6 @@ public class EmergencyButtonController extends ViewController<EmergencyButton> {
                 }
             });
         });
-    }
-
-    private boolean isEmergencyCapable() {
-        int slotCount = mKeyguardUpdateMonitor.getActiveSlots();
-        Log.d(TAG, "isEmergencyCapable slotCount:" + slotCount);
-        for (int slotId = 0; slotId < slotCount; slotId++) {
-            ServiceState ss = mKeyguardUpdateMonitor.getServiceStateWithSlotid(slotId);
-            Log.d(TAG, "mServiceStates list slotid:" + slotId + ";;ss:" + ss);
-            if (ss != null) {
-                if (ss.isEmergencyOnly()) {
-                    return true;
-                } else if ((ss.getVoiceRegState() != ServiceState.STATE_OUT_OF_SERVICE)
-                        && (ss.getVoiceRegState() != ServiceState.STATE_POWER_OFF)) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     /** */

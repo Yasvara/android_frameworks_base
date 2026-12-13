@@ -20,6 +20,7 @@ package com.android.systemui.shared.quickaffordance.shared.model
 object KeyguardPreviewConstants {
     // Initialization bundle keys
     const val KEY_CLOCK_ID = "clock_id"
+    const val KEY_CLOCK_PROVIDER_URI = "clock_provider_uri"
     const val KEY_CLOCK_STYLE = "clock_style"
     const val KEY_HIDE_CLOCK = "hide_clock"
     const val KEY_HIGHLIGHT_QUICK_AFFORDANCES = "highlight_quick_affordances"
@@ -30,6 +31,7 @@ object KeyguardPreviewConstants {
     const val KEY_VIEW_HEIGHT = "height"
     const val KEY_DISPLAY_ID = "display_id"
     const val KEY_COLORS = "wallpaper_colors"
+    const val KEY_SEED_COLOR = "seed_color"
     // Renders the lock screen as the device shows it, status bar and date line included.
     const val KEY_FULL_LOCK_SCREEN = "full_lock_screen"
     // A Messenger the host passes to learn where lock screen content sits in the preview.
@@ -91,3 +93,5 @@ object KeyguardPreviewConstants {
     const val CLOCK_SIZE_LARGE = "clock_size_large"
     const val DIM_ALPHA = 0.3f
 }
+
+data class SelectedClockInfo(val clockId: String, val providerUri: String)

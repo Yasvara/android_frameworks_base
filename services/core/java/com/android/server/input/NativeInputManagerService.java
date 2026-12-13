@@ -31,6 +31,7 @@ import android.view.InputChannel;
 import android.view.InputEvent;
 import android.view.PointerIcon;
 import android.view.VerifiedInputEvent;
+import android.view.WindowManagerPolicyConstants.PolicyFlag;
 
 import com.android.server.attention.AttentionManagerService;
 import com.android.server.attention.InteractionProviderInternal;
@@ -63,7 +64,11 @@ interface NativeInputManagerService {
 
     void setAxisRemappingForDevice(int deviceId, int[] fromAxisIds, int[] toAxisIds);
 
+    void requestPolicyInterceptionForButtons(int deviceId, int buttonMask);
+
     boolean hasKeys(int deviceId, int sourceMask, int[] keyCodes, boolean[] keyExists);
+
+    int getSupportedButtons(int deviceId, int sourceMask);
 
     int getKeyCodeForKeyLocation(int deviceId, int locationKeyCode);
 
@@ -105,7 +110,7 @@ interface NativeInputManagerService {
      * @return {@link android.os.InputEventInjectionResult}
      */
     int injectInputEvent(InputEvent event, boolean injectIntoUid, int uid, int syncMode,
-            int timeoutMillis, int policyFlags);
+            int timeoutMillis, @PolicyFlag int policyFlags);
 
     VerifiedInputEvent verifyInputEvent(InputEvent event);
 
@@ -117,7 +122,7 @@ interface NativeInputManagerService {
 
     void setInputDispatchMode(boolean enabled, boolean frozen);
 
-    void setSystemUiLightsOut(boolean lightsOut);
+    void setSystemUiLightsOut(int displayId, boolean lightsOut);
 
     void setFocusedApplication(int displayId, InputApplicationHandle application);
 
@@ -135,6 +140,13 @@ interface NativeInputManagerService {
      */
     @Deprecated
     boolean transferTouch(IBinder destChannelToken, int displayId);
+
+    /**
+     * Block until the InputDispatcher is aware of the provided window, or timeout occurs.
+     *
+     * @return true if the window is known, false if timed out.
+     */
+    boolean waitForWindow(IBinder windowToken, long timeoutMillis);
 
     int getMousePointerSpeed();
 
@@ -238,6 +250,8 @@ interface NativeInputManagerService {
     boolean canDispatchToDisplay(int deviceId, int displayId);
 
     void notifyPortAssociationsChanged();
+
+    void setSlateDeviceState(boolean isSlate);
 
     void changeUniqueIdAssociation();
 
@@ -347,6 +361,11 @@ interface NativeInputManagerService {
     boolean setKernelWakeEnabled(int deviceId, boolean enabled);
 
     /**
+     * Returns the kernel wakeup event count for the given device.
+     */
+    long getKernelWakeupEventCount(int deviceId);
+
+    /**
      * Set whether the accessibility pointer motion filter is enabled.
      * <p>
      * Once enabled, {@link InputManagerService#filterPointerMotion} is called for evety motion
@@ -414,8 +433,14 @@ interface NativeInputManagerService {
                 int[] toAxisIds);
 
         @Override
+        public native void requestPolicyInterceptionForButtons(int deviceId, int buttonMask);
+
+        @Override
         public native boolean hasKeys(int deviceId, int sourceMask, int[] keyCodes,
                 boolean[] keyExists);
+
+        @Override
+        public native int getSupportedButtons(int deviceId, int sourceMask);
 
         @Override
         public native int getKeyCodeForKeyLocation(int deviceId, int locationKeyCode);
@@ -444,7 +469,7 @@ interface NativeInputManagerService {
 
         @Override
         public native int injectInputEvent(InputEvent event, boolean injectIntoUid, int uid,
-                int syncMode, int timeoutMillis, int policyFlags);
+                int syncMode, int timeoutMillis, @PolicyFlag int policyFlags);
 
         @Override
         public native VerifiedInputEvent verifyInputEvent(InputEvent event);
@@ -462,7 +487,7 @@ interface NativeInputManagerService {
         public native void setInputDispatchMode(boolean enabled, boolean frozen);
 
         @Override
-        public native void setSystemUiLightsOut(boolean lightsOut);
+        public native void setSystemUiLightsOut(int displayId, boolean lightsOut);
 
         @Override
         public native void setFocusedApplication(int displayId, InputApplicationHandle application);
@@ -480,6 +505,9 @@ interface NativeInputManagerService {
         @Override
         @Deprecated
         public native boolean transferTouch(IBinder destChannelToken, int displayId);
+
+        @Override
+        public native boolean waitForWindow(IBinder windowToken, long timeoutMillis);
 
         @Override
         public native int getMousePointerSpeed();
@@ -630,6 +658,9 @@ interface NativeInputManagerService {
         public native void notifyPortAssociationsChanged();
 
         @Override
+        public native void setSlateDeviceState(boolean isSlate);
+
+        @Override
         public native void changeUniqueIdAssociation();
 
         @Override
@@ -708,6 +739,9 @@ interface NativeInputManagerService {
 
         @Override
         public native boolean setKernelWakeEnabled(int deviceId, boolean enabled);
+
+        @Override
+        public native long getKernelWakeupEventCount(int deviceId);
 
         @Override
         public native void setAccessibilityPointerMotionFilterEnabled(boolean enabled);

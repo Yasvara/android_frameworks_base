@@ -17,6 +17,7 @@
 package android.content.pm;
 
 import android.annotation.FloatRange;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.content.ComponentName;
 import android.content.Context;
@@ -156,8 +157,8 @@ public class LauncherActivityInfo {
      * Returns the application flags from the ApplicationInfo of the activity.
      *
      * @return Application flags
-     * @hide remove before shipping
      */
+    @Hide
     public int getApplicationFlags() {
         return getActivityInfo().flags;
     }
@@ -219,8 +220,8 @@ public class LauncherActivityInfo {
 
     /**
      * Returns whether this activity supports (and can be launched in) multiple instances.
-     * @hide
      */
+    @Hide
     public boolean supportsMultiInstance() {
         return mInternal.supportsMultiInstance();
     }
@@ -242,9 +243,8 @@ public class LauncherActivityInfo {
      * Non-glyph character means the character is not supported in the current system font.
      * {@link android.graphics.Paint#hasGlyph(String)}
      * <p>
-     *
-     * @hide
      */
+    @Hide
     @VisibleForTesting
     public static boolean isVisible(@NonNull CharSequence sequence) {
         Objects.requireNonNull(sequence);

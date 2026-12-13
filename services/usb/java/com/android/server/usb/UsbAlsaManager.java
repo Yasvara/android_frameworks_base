@@ -47,8 +47,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Stack;
 
-import android.os.SystemProperties;
-
 /**
  * UsbAlsaManager manages USB audio and MIDI devices.
  */
@@ -60,9 +58,6 @@ public final class UsbAlsaManager {
     // Set to true to have multi-devices mode
     private static final boolean IS_MULTI_DEV_SINGLE_CONN_MODE = SystemProperties.getBoolean(
             "ro.audio.multi_usb_mode", false /*def*/);
-
-    // Set to true to have single-device-only mode
-    private static boolean mIsSingleMode = true;
 
     // Set to true to allow multiple usb audio connections simultaneously.
     // Note `IS_MULTI_DEV_SINGLE_CONN_MODE` allows multiple devices under ONE active connection.
@@ -184,10 +179,6 @@ public final class UsbAlsaManager {
     private synchronized void selectAlsaDevice(UsbAlsaDevice alsaDevice) {
         if (DEBUG) {
             Slog.d(TAG, "selectAlsaDevice() " + alsaDevice);
-        }
-
-        if ("true".equals(SystemProperties.get("vendor.audio.gaming.enabled", "false"))) {
-            mIsSingleMode = false;
         }
 
         // FIXME Does not yet handle the case where the setting is changed
@@ -376,7 +367,7 @@ public final class UsbAlsaManager {
             // Deselect the current active audio connection to allow the new
             // device to kick in, unless multiple connections is supported.
             if (!IS_MULTI_DEV_MULTI_CONN_MODE) {
-                if (IS_MULTI_DEV_SINGLE_CONN_MODE || mIsSingleMode) {
+                if (IS_MULTI_DEV_SINGLE_CONN_MODE) {
                     deselectCurrentDevice(alsaDevice.getInputDeviceType());
                     deselectCurrentDevice(alsaDevice.getOutputDeviceType());
                 } else {
@@ -466,7 +457,7 @@ public final class UsbAlsaManager {
             // Update the "single" active audio connection when multiple connections
             // is not supported, with the new default device.
             if (!IS_MULTI_DEV_MULTI_CONN_MODE) {
-                if (IS_MULTI_DEV_SINGLE_CONN_MODE || mIsSingleMode) {
+                if (IS_MULTI_DEV_SINGLE_CONN_MODE) {
                     selectDefaultDevice(alsaDevice.getOutputDeviceType());
                     selectDefaultDevice(alsaDevice.getInputDeviceType());
                 } else {

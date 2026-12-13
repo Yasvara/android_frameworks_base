@@ -86,10 +86,7 @@ public abstract class MediaRouteDialogPresenter {
     public static Dialog createDialog(Context context, int routeTypes,
             View.OnClickListener extendedSettingsClickListener, int theme,
             boolean showProgressBarWhenEmpty) {
-        final MediaRouter router = context.getSystemService(MediaRouter.class);
-
-        MediaRouter.RouteInfo route = router.getSelectedRoute();
-        if (shouldShowChooserDialog(context, routeTypes) || route.getStatusCode() == MediaRouter.RouteInfo.STATUS_NOT_AVAILABLE) {
+        if (shouldShowChooserDialog(context, routeTypes)) {
             final MediaRouteChooserDialog d = new MediaRouteChooserDialog(context, theme,
                     showProgressBarWhenEmpty);
             d.setRouteTypes(routeTypes);

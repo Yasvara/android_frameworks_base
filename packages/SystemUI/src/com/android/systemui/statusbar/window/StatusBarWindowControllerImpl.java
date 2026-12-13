@@ -21,6 +21,7 @@ import static android.view.WindowInsets.Type.statusBars;
 import static android.view.WindowInsets.Type.tappableElement;
 import static android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
 import static android.view.WindowManager.LayoutParams.PRIVATE_FLAG_COLOR_SPACE_AGNOSTIC;
+import static android.view.WindowManager.LayoutParams.RENDERING_HINT_LOW_PRIORITY;
 
 import static com.android.systemui.util.leak.RotationUtils.ROTATION_LANDSCAPE;
 import static com.android.systemui.util.leak.RotationUtils.ROTATION_NONE;
@@ -34,9 +35,6 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.os.Binder;
 import android.os.RemoteException;
-// QTI_BEGIN
-import android.os.SystemProperties;
-// QTI_END
 import android.os.Trace;
 import android.util.Log;
 import android.view.Display;
@@ -49,12 +47,13 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.flags.Flags;
 
 import androidx.annotation.NonNull;
 
 import com.android.internal.policy.SystemBarUtils;
 import com.android.systemui.animation.ActivityTransitionAnimator;
-import com.android.systemui.animation.DelegateTransitionAnimatorController;
+import com.android.systemui.animation.DelegateActivityTransitionController;
 import com.android.systemui.log.LogBuffer;
 import com.android.systemui.log.MultiDisplayStatusBarLogger;
 import com.android.systemui.log.core.LogLevel;
@@ -78,10 +77,6 @@ import java.util.Optional;
 public class StatusBarWindowControllerImpl implements StatusBarWindowController {
     private static final String TAG = "StatusBarWindowController";
     private static final boolean DEBUG = false;
-    // QTI_BEGIN
-    private static final boolean QTI_RENDER_SYSUI_AS_SRGB =
-            SystemProperties.getBoolean("vendor.display.render_sysui_as_srgb", false);
-    // QTI_END
 
     private final Context mContext;
     private final WindowManager mWindowManager;
@@ -90,6 +85,7 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController 
     private final StatusBarContentInsetsProvider mContentInsetsProvider;
     private final LogBuffer mLogBuffer;
     private final MultiDisplayStatusBarLogger mMultiDisplayLogger;
+    private final Optional<UnfoldTransitionProgressProvider> mUnfoldTransitionProgressProvider;
     private final int mDisplayId;
     private int mBarHeight = -1;
     private final State mCurrentState = new State();
@@ -111,6 +107,8 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController 
                 }
             };
 
+    private final JankMonitorTransitionProgressListener mJankMonitorTransitionProgressListener;
+
     @AssistedInject
     public StatusBarWindowControllerImpl(
             @Assisted Context context,
@@ -124,6 +122,7 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController 
             @Assisted int displayId,
             MultiDisplayStatusBarLogger multiDisplayLogger) {
         mContext = context;
+        mUnfoldTransitionProgressProvider = unfoldTransitionProgressProvider;
         mDisplayId = displayId;
         mWindowManager = windowManager;
         mStatusBarConfigurationController = statusBarConfigurationController;
@@ -139,11 +138,14 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController 
         if (mBarHeight < 0) {
             mBarHeight = SystemBarUtils.getStatusBarHeight(mContext);
         }
-        unfoldTransitionProgressProvider.ifPresent(
-                unfoldProgressProvider -> unfoldProgressProvider.addCallback(
-                        new JankMonitorTransitionProgressListener(
-                                /* attachedViewProvider=*/ () -> mStatusBarWindowView)));
-    }
+    mJankMonitorTransitionProgressListener =
+        new JankMonitorTransitionProgressListener(
+            /* attachedViewProvider= */ () -> mStatusBarWindowView);
+
+    unfoldTransitionProgressProvider.ifPresent(
+        unfoldProgressProvider ->
+            unfoldProgressProvider.addCallback(mJankMonitorTransitionProgressListener));
+  }
 
     @Override
     public int getStatusBarHeight() {
@@ -203,6 +205,11 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController 
 
     @Override
     public void stop() {
+        mUnfoldTransitionProgressProvider.ifPresent(
+                unfoldProgressProvider ->
+                        unfoldProgressProvider.removeCallback(
+                                mJankMonitorTransitionProgressListener));
+
         try {
             mWindowManager.removeView(mStatusBarWindowView);
             mMultiDisplayLogger.logStatusBarWindowRemoved(mDisplayId);
@@ -239,7 +246,7 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController 
 
         animationController.setTransitionContainer(mLaunchAnimationContainer);
         return Optional.of(
-                new DelegateTransitionAnimatorController(animationController) {
+                new DelegateActivityTransitionController(animationController) {
                     @Override
                     public void onTransitionAnimationStart(boolean isExpandingFullyAbove) {
                         getDelegate().onTransitionAnimationStart(isExpandingFullyAbove);
@@ -266,23 +273,25 @@ public class StatusBarWindowControllerImpl implements StatusBarWindowController 
     }
 
     private WindowManager.LayoutParams getBarLayoutParamsForRotation(int rotation) {
+        int flags = WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS;
+        if (!Flags.enableGlobalKeyboardWindowNavigation()) {
+            flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        } else {
+            flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+        }
         int height = SystemBarUtils.getStatusBarHeightForRotation(mContext, rotation);
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 height,
                 WindowManager.LayoutParams.TYPE_STATUS_BAR,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
+                flags,
                 PixelFormat.TRANSLUCENT);
-        lp.privateFlags |= PRIVATE_FLAG_COLOR_SPACE_AGNOSTIC;
-
-        // QTI_BEGIN
-        if (QTI_RENDER_SYSUI_AS_SRGB) {
-            // Render the status bar in sRGB instead of treating it as colorspace-agnostic
-            lp.privateFlags &= ~PRIVATE_FLAG_COLOR_SPACE_AGNOSTIC;
+        if (Flags.enableGlobalKeyboardWindowNavigation()) {
+            lp.inputFeatures |= WindowManager.LayoutParams.INPUT_FEATURE_SKIP_FOCUS_ON_TOUCH;
+            lp.inputFeatures |= WindowManager.LayoutParams.INPUT_FEATURE_SKIP_FOCUS_DURING_SEARCH;
         }
-        // QTI_END
-
+        lp.privateFlags |= PRIVATE_FLAG_COLOR_SPACE_AGNOSTIC;
+        lp.renderingHints |= RENDERING_HINT_LOW_PRIORITY;
         lp.token = new Binder();
         lp.gravity = Gravity.TOP;
         lp.setFitInsetsTypes(0 /* types */);

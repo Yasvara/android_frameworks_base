@@ -78,6 +78,9 @@ class Frame;
 // TODO: Rename to Renderer or some other per-window, top-level manager
 class CanvasContext : public IFrameCallback, public IGpuContextCallback {
 public:
+    static constexpr int64_t VSYNC_ID_NONE = -1;
+    static constexpr int64_t VSYNC_ID_UNKNOWN = -2;
+
     static CanvasContext* create(RenderThread& thread, bool translucent, RenderNode* rootRenderNode,
                                  IContextFactory* contextFactory, pid_t uiThreadId,
                                  pid_t renderThreadId, bool useIpcCanvas = false);
@@ -196,7 +199,9 @@ public:
     DeferredLayerUpdater* createTextureLayer();
 
     void stopDrawing();
-    void notifyFramePending();
+    void notifyFramePending(HintSessionWrapper::CpuLoadResetReason reason);
+    void notifyNoFrame();
+    void notifyFrameVsyncId(int64_t vsyncId);
 
     FrameInfoVisualizer& profiler() { return mProfiler; }
     std::mutex& profilerLock() { return mFrameInfoMutex; }
@@ -267,7 +272,7 @@ public:
 
     static CanvasContext* getActiveContext();
 
-    void sendCpuLoadResetHint();
+    void sendCpuLoadResetHint(HintSessionWrapper::CpuLoadResetReason reason);
 
     void sendCpuLoadIncreaseHint();
 
@@ -319,6 +324,7 @@ private:
     FrameInfo* getFrameInfoFromLastFew(uint64_t frameNumber, uint32_t surfaceControlId);
 
     Frame getFrame();
+    bool removeFrameCallback();
 
     // The same type as Frame.mWidth and Frame.mHeight
     int32_t mLastFrameWidth = 0;
@@ -392,7 +398,6 @@ private:
             GUARDED_BY(mLastFrameMetricsInfosMutex);
     std::mutex mLastFrameMetricsInfosMutex;
 
-    std::string mName;
     JankTracker mJankTracker;
     FrameInfoVisualizer mProfiler;
     std::unique_ptr<FrameMetricsReporter> mFrameMetricsReporter GUARDED_BY(mFrameInfoMutex);
@@ -442,6 +447,7 @@ private:
     void determineColors(const RenderNode* target);
 
     int64_t mExpectedFrameCallbackDuration;
+    int64_t mPendingVsyncId = VSYNC_ID_NONE;
 };
 
 } /* namespace renderthread */

@@ -13,7 +13,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 package com.android.server.devicepolicy
+
 import android.app.admin.BundlePolicyValue
 import android.app.admin.ListOfStringPolicyValue
 import android.app.admin.PackageIdentifier
@@ -30,13 +32,16 @@ import org.junit.Test
 import org.junit.experimental.runners.Enclosed
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
+
 @RunWith(Enclosed::class)
 class PolicyValueTest {
+
     @RunWith(Parameterized::class)
     class UnsupportedBundleTypesTest(
         private val testName: String,
         private val bundle: Bundle
     ) {
+
         companion object {
             @JvmStatic
             @Parameterized.Parameters(name = "{0}")
@@ -71,6 +76,7 @@ class PolicyValueTest {
                 )
             }
         }
+
         @Test
         fun bundlePolicyValue_unsupportedTypes_throws() {
             assertThrows(IllegalArgumentException::class.java) {
@@ -78,48 +84,66 @@ class PolicyValueTest {
             }
         }
     }
+
     @RunWith(AndroidJUnit4::class)
     class StandardTests {
+
         private fun toParcel(parcelable: Parcelable) =
             Parcel.obtain().apply {
                 parcelable.writeToParcel(this, 0)
                 setDataPosition(0)
             }
+
         @Test
         fun serialize_emptyString_matches() {
             val original = StringPolicyValue("")
+
             val parcel = toParcel(original)
             val parsed = StringPolicyValue.CREATOR.createFromParcel(parcel)
+
             assertThat(parsed).isEqualTo(original)
         }
+
         @Test
         fun serialize_testString_matches() {
             val original = StringPolicyValue("testString")
+
             val parcel = toParcel(original)
             val parsed = StringPolicyValue.CREATOR.createFromParcel(parcel)
+
             assertThat(parsed).isEqualTo(original)
         }
+
         @Test
         fun serialize_emptyStringList_matches() {
             val original = ListOfStringPolicyValue(listOf())
+
             val parcel = toParcel(original)
             val parsed = ListOfStringPolicyValue.CREATOR.createFromParcel(parcel)
+
             assertThat(parsed).isEqualTo(original)
         }
+
         @Test
         fun serialize_filledStringList_matches() {
             val original = ListOfStringPolicyValue(listOf("firstTestString", "secondTestString"))
+
             val parcel = toParcel(original)
             val parsed = ListOfStringPolicyValue.CREATOR.createFromParcel(parcel)
+
             assertThat(parsed).isEqualTo(original)
         }
+
         @Test
         fun serialize_testPackage_matches() {
             val original = PackagePolicyValue(PackageIdentifier("test.package.name"))
+
             val parcel = toParcel(original)
             val parsed = PackagePolicyValue.CREATOR.createFromParcel(parcel)
+
             assertThat(parsed).isEqualTo(original)
         }
+
         @Test
         fun bundlePolicyValue_validTypes_doesNotThrow() {
             val bundle = Bundle().apply {
@@ -134,7 +158,9 @@ class PolicyValueTest {
                     putString("array_bundle_string", "array_bundle_val")
                 }))
             }
+
             val original = BundlePolicyValue(bundle)
+
             assertThat(original.value).isEqualTo(bundle)
         }
     }

@@ -16,6 +16,8 @@
 
 package android.provider;
 
+import android.annotation.Hide;
+import android.annotation.RemovedFromApi;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -36,8 +38,8 @@ public class Browser {
     /**
      * A table containing both bookmarks and history items. The columns of the table are defined in
      * {@link BookmarkColumns}.
-     * @removed
      */
+    @RemovedFromApi
     public static final Uri BOOKMARKS_URI = Uri.parse("content://browser/bookmarks");
 
     /**
@@ -70,7 +72,8 @@ public class Browser {
      */
     public static final String EXTRA_HEADERS = "com.android.browser.headers";
 
-    /** @removed if you change column order you must also change indices below */
+    /** if you change column order you must also change indices below */
+    @RemovedFromApi
     public static final String[] HISTORY_PROJECTION = new String[] {
             BookmarkColumns._ID, // 0
             BookmarkColumns.URL, // 1
@@ -84,59 +87,60 @@ public class Browser {
             BookmarkColumns.USER_ENTERED, // 9
     };
 
-    /** @removed these indices dependent on HISTORY_PROJECTION */
+    /** Removed these indices dependent on HISTORY_PROJECTION */
+    @RemovedFromApi
     public static final int HISTORY_PROJECTION_ID_INDEX = 0;
 
-    /** @removed */
+    @RemovedFromApi
     public static final int HISTORY_PROJECTION_URL_INDEX = 1;
 
-    /** @removed */
+    @RemovedFromApi
     public static final int HISTORY_PROJECTION_VISITS_INDEX = 2;
 
-    /** @removed */
+    @RemovedFromApi
     public static final int HISTORY_PROJECTION_DATE_INDEX = 3;
 
-    /** @removed */
+    @RemovedFromApi
     public static final int HISTORY_PROJECTION_BOOKMARK_INDEX = 4;
 
-    /** @removed */
+    @RemovedFromApi
     public static final int HISTORY_PROJECTION_TITLE_INDEX = 5;
 
-    /** @removed */
+    @RemovedFromApi
     public static final int HISTORY_PROJECTION_FAVICON_INDEX = 6;
-    /**
-     * @hide
-     */
+
+    @Hide
     public static final int HISTORY_PROJECTION_THUMBNAIL_INDEX = 7;
-    /**
-     * @hide
-     */
+
+    @Hide
     public static final int HISTORY_PROJECTION_TOUCH_ICON_INDEX = 8;
 
-    /** @removed columns needed to determine whether to truncate history @removed */
+    /** columns needed to determine whether to truncate history */
+    @RemovedFromApi
     public static final String[] TRUNCATE_HISTORY_PROJECTION = new String[] {
             BookmarkColumns._ID,
             BookmarkColumns.DATE,
     };
 
-    /** @removed */
+    @RemovedFromApi
     public static final int TRUNCATE_HISTORY_PROJECTION_ID_INDEX = 0;
 
-    /** @removed truncate this many history items at a time */
+    /** truncate this many history items at a time */
+    @RemovedFromApi
     public static final int TRUNCATE_N_OLDEST = 5;
 
     /**
      * A table containing a log of browser searches. The columns of the table are defined in
      * {@link SearchColumns}.
-     * @removed
      */
+    @RemovedFromApi
     public static final Uri SEARCHES_URI = Uri.parse("content://browser/searches");
 
     /**
      * A projection of {@link #SEARCHES_URI} that contains {@link SearchColumns#_ID},
      * {@link SearchColumns#SEARCH}, and {@link SearchColumns#DATE}.
-     * @removed
      */
+    @RemovedFromApi
     public static final String[] SEARCHES_PROJECTION = new String[] {
             // if you change column order you must also change indices below
             SearchColumns._ID, // 0
@@ -144,9 +148,11 @@ public class Browser {
             SearchColumns.DATE, // 2
     };
 
-    /** @removed these indices dependent on SEARCHES_PROJECTION */
+    /** these indices dependent on SEARCHES_PROJECTION */
+    @RemovedFromApi
     public static final int SEARCHES_PROJECTION_SEARCH_INDEX = 1;
-    /** @removed */
+
+    @RemovedFromApi
     public static final int SEARCHES_PROJECTION_DATE_INDEX = 2;
 
     /* Set a cap on the count of history items in the history/bookmark
@@ -164,8 +170,8 @@ public class Browser {
      *  @param c        Context used to launch the activity to add a bookmark.
      *  @param title    Title for the bookmark. Can be null or empty string.
      *  @param url      Url for the bookmark. Can be null or empty string.
-     *  @removed
      */
+    @RemovedFromApi
     public static final void saveBookmark(Context c,
                                           String title,
                                           String url) {
@@ -182,16 +188,16 @@ public class Browser {
      * Stores a Bitmap extra in an {@link Intent} representing the screenshot of
      * a page to share.  When receiving an {@link Intent#ACTION_SEND} from the
      * Browser, use this to access the screenshot.
-     * @hide
      */
+    @Hide
     public final static String EXTRA_SHARE_SCREENSHOT = "share_screenshot";
 
     /**
      * Stores a Bitmap extra in an {@link Intent} representing the favicon of a
      * page to share.  When receiving an {@link Intent#ACTION_SEND} from the
      * Browser, use this to access the favicon.
-     * @hide
      */
+    @Hide
     public final static String EXTRA_SHARE_FAVICON = "share_favicon";
 
     /**
@@ -213,8 +219,8 @@ public class Browser {
      *  @param chooserDialogTitle The title of the dialog that allows the user
      *  to select between multiple applications that are all capable of handling
      *  the string.
-     *  @hide pending API council approval
      */
+    @Hide
     @UnsupportedAppUsage
     public static final void sendString(Context c,
                                         String stringToSend,
@@ -238,13 +244,10 @@ public class Browser {
      *  column, {@link BookmarkColumns#URL}.
      *
      *  @param cr   The ContentResolver used to access the database.
-     *  @removed
      */
+    @RemovedFromApi
     public static final Cursor getAllBookmarks(ContentResolver cr) throws
             IllegalStateException {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-        android.util.SeempLog.record(32);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
         return new MatrixCursor(new String[]{Bookmarks.URL}, 0);
     }
 
@@ -253,13 +256,10 @@ public class Browser {
      *  have a single column, {@link BookmarkColumns#URL}.
      *
      *  @param cr   The ContentResolver used to access the database.
-     *  @removed
      */
+    @RemovedFromApi
     public static final Cursor getAllVisitedUrls(ContentResolver cr) throws
             IllegalStateException {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-        android.util.SeempLog.record(33);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
         return new MatrixCursor(new String[]{Combined.URL}, 0);
     }
 
@@ -268,9 +268,6 @@ public class Browser {
     }
 
     private static final Cursor getVisitedLike(ContentResolver cr, String url) {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-        android.util.SeempLog.record(34);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
         boolean secure = false;
         String compareString = url;
         if (compareString.startsWith("http://")) {
@@ -317,8 +314,8 @@ public class Browser {
      *  @param url  The site being visited.
      *  @param real If true, this is an actual visit, and should add to the
      *              number of visits.  If false, the user entered it manually.
-     *  @removed
      */
+    @RemovedFromApi
     public static final void updateVisitedHistory(ContentResolver cr,
                                                   String url, boolean real) {
     }
@@ -327,14 +324,11 @@ public class Browser {
      *  Returns all the URLs in the history.
      *
      *  @param cr   The ContentResolver used to access the database.
-     *  @hide pending API council approval
      */
+    @Hide
     @Deprecated
     @UnsupportedAppUsage
     public static final String[] getVisitedHistory(ContentResolver cr) {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-        android.util.SeempLog.record(35);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
         return new String[0];
     }
 
@@ -346,8 +340,8 @@ public class Browser {
      * user wants 1000 bookmarks, the user gets 1000 bookmarks.
      *
      * @param cr The ContentResolver used to access the database.
-     * @removed
      */
+    @RemovedFromApi
     public static final void truncateHistory(ContentResolver cr) {
     }
 
@@ -356,8 +350,8 @@ public class Browser {
      *
      * @param cr   The ContentResolver used to access the database.
      * @return boolean  True if the history can be cleared.
-     * @removed
      */
+    @RemovedFromApi
     public static final boolean canClearHistory(ContentResolver cr) {
         return false;
     }
@@ -367,12 +361,9 @@ public class Browser {
      *  not bookmarks.  Also set all visited bookmarks to unvisited.
      *
      *  @param cr   The ContentResolver used to access the database.
-     *  @removed
      */
+    @RemovedFromApi
     public static final void clearHistory(ContentResolver cr) {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-    android.util.SeempLog.record(37);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
 
     }
 
@@ -384,8 +375,8 @@ public class Browser {
      *              Inclusive.
      * @param end   Last date to remove. If -1, all dates after begin.
      *              Non-inclusive.
-     * @removed
      */
+    @RemovedFromApi
     public static final void deleteHistoryTimeFrame(ContentResolver cr,
             long begin, long end) {
     }
@@ -395,8 +386,8 @@ public class Browser {
      *
      * @param cr    The ContentResolver used to access the database.
      * @param url   url to remove.
-     * @removed
      */
+    @RemovedFromApi
     public static final void deleteFromHistory(ContentResolver cr,
                                                String url) {
     }
@@ -406,8 +397,8 @@ public class Browser {
      *
      * @param cr   The ContentResolver used to access the database.
      * @param search    The string to add to the searches database.
-     * @removed
      */
+    @RemovedFromApi
     public static final void addSearchUrl(ContentResolver cr, String search) {
     }
 
@@ -415,8 +406,8 @@ public class Browser {
      * Remove all searches from the search database.
      *
      * @param cr   The ContentResolver used to access the database.
-     * @removed
      */
+    @RemovedFromApi
     public static final void clearSearches(ContentResolver cr) {
     }
 
@@ -430,21 +421,18 @@ public class Browser {
      *          Must be an allowable string to be passed into a database query.
      *  @param  listener IconListener that gets the icons once they are
      *          retrieved.
-     *  @removed
      */
+    @RemovedFromApi
     public static final void requestAllIcons(ContentResolver cr, String where,
             WebIconDatabase.IconListener listener) {
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-        android.util.SeempLog.record(36);
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
         // Do nothing: this is no longer used.
     }
 
     /**
      * Column definitions for the mixed bookmark and history items available
      * at {@link #BOOKMARKS_URI}.
-     * @removed
      */
+    @RemovedFromApi
     public static class BookmarkColumns implements BaseColumns {
         /**
          * The URL of the bookmark or history item.
@@ -489,26 +477,20 @@ public class Browser {
          */
         public static final String FAVICON = "favicon";
 
-        /**
-         * @hide
-         */
+        @Hide
         public static final String THUMBNAIL = "thumbnail";
 
-        /**
-         * @hide
-         */
+        @Hide
         public static final String TOUCH_ICON = "touch_icon";
 
-        /**
-         * @hide
-         */
+        @Hide
         public static final String USER_ENTERED = "user_entered";
     }
 
     /**
      * Column definitions for the search history table, available at {@link #SEARCHES_URI}.
-     * @removed
      */
+    @RemovedFromApi
     public static class SearchColumns implements BaseColumns {
         /**
          * @deprecated Not used.

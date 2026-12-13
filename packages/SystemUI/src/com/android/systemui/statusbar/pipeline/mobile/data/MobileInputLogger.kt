@@ -14,15 +14,6 @@
  * limitations under the License.
  */
 
-// QTI_BEGIN: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-/*
-  Changes from Qualcomm Innovation Center are provided under the following license:
-
-  Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
-  SPDX-License-Identifier: BSD-3-Clause-Clear
-*/
-
-// QTI_END: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
 package com.android.systemui.statusbar.pipeline.mobile.data
 
 import android.content.Intent
@@ -43,7 +34,7 @@ import javax.inject.Inject
 
 /** Logs for inputs into the mobile pipeline. */
 @SysUISingleton
-class MobileInputLogger @Inject constructor(@MobileInputLog private val buffer: LogBuffer) {
+class MobileInputLogger @Inject constructor(@param:MobileInputLog private val buffer: LogBuffer) {
     fun logOnServiceStateChanged(serviceState: ServiceState, subId: Int) {
         buffer.log(
             TAG,
@@ -184,35 +175,6 @@ class MobileInputLogger @Inject constructor(@MobileInputLog private val buffer: 
         )
     }
 
-    fun logOnRadioIconTypeChanged(radioIconType: Int, is6Rx : Boolean, subId: Int) {
-        buffer.log(
-            TAG,
-            LogLevel.INFO,
-            {
-                int1 = subId
-                str1 = radioIconType.toString()
-// QTI_BEGIN: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-                bool1 = is6Rx
-// QTI_END: 2024-05-21: Data: SystemUI: Add 6Rx icons support for NrIcons
-            },
-            { "onRadioIconTypeChanged: subId=$int1 radioIconType=$str1 is6Rx=$bool1" },
-        )
-    }
-
-// QTI_BEGIN: 2024-01-30: Data: SystemUI: Implementation for MSIM C_IWLAN feature
-    fun logOnCiwlanAvailableChanged(available: Boolean, subId: Int) {
-        buffer.log(
-            TAG,
-            LogLevel.INFO,
-            {
-                int1 = subId
-                bool1 = available
-            },
-            { "logOnCiwlanAvailableChanged: subId=$int1 CiwlanAvailable=$bool1" },
-        )
-    }
-
-// QTI_END: 2024-01-30: Data: SystemUI: Implementation for MSIM C_IWLAN feature
     fun logActionCarrierConfigChanged() {
         buffer.log(TAG, LogLevel.INFO, {}, { "Intent received: ACTION_CARRIER_CONFIG_CHANGED" })
     }
@@ -301,50 +263,28 @@ class MobileInputLogger @Inject constructor(@MobileInputLog private val buffer: 
         buffer.log(TAG, LogLevel.INFO, "onSimStateChanged")
     }
 
-    fun logPrioritizedNetworkAvailable(netId: Int) {
-        buffer.log(
-            TAG,
-            LogLevel.INFO,
-            { int1 = netId },
-            { "Found prioritized network (nedId=$int1)" },
-        )
-    }
-
-    fun logPrioritizedNetworkLost(netId: Int) {
-        buffer.log(
-            TAG,
-            LogLevel.INFO,
-            { int1 = netId },
-            { "Lost prioritized network (nedId=$int1)" },
-        )
-    }
-
-    fun logImsStateCallbackRegistered(registered: Boolean, subId: Int) {
+    fun logPrioritizedNetworkAvailable(subId: Int, netId: Int) {
         buffer.log(
             TAG,
             LogLevel.INFO,
             {
-                bool1 = registered
                 int1 = subId
+                int2 = netId
             },
-            { "ImsStateCallback registered =$bool1 subId=$int1" },
+            { "Found prioritized network (subId=$int1 netId=$int2)" },
         )
     }
 
-    fun logSlotIndex(slotIndex: Int, subId: Int) {
+    fun logPrioritizedNetworkLost(subId: Int, netId: Int) {
         buffer.log(
             TAG,
             LogLevel.INFO,
             {
-                int1 = slotIndex
-                int2 = subId
+                int1 = subId
+                int2 = netId
             },
-            { "SlotIndex changed =$int1 subId=$int2" },
+            { "Lost prioritized network (subId=$int1 netId=$int2)" },
         )
-    }
-
-    fun logException(ex: Exception, logMsg: String) {
-        buffer.log(TAG, LogLevel.ERROR, {}, { logMsg }, exception = ex)
     }
 }
 

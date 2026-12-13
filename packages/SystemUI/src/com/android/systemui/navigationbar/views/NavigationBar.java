@@ -53,6 +53,7 @@ import static com.android.systemui.shared.system.QuickStepContract.isGesturalMod
 import static com.android.systemui.statusbar.phone.CentralSurfaces.DEBUG_WINDOW_STATE;
 import static com.android.systemui.statusbar.phone.CentralSurfaces.dumpBarTransitions;
 import static com.android.systemui.util.Utils.isGesturalModeOnDefaultDisplay;
+import static com.android.systemui.util.kotlin.JavaAdapterKt.collectFlow;
 
 import android.annotation.IdRes;
 import android.annotation.NonNull;
@@ -74,9 +75,6 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.RemoteException;
-// QTI_BEGIN
-import android.os.SystemProperties;
-// QTI_END
 import android.os.Trace;
 import android.provider.DeviceConfig;
 import android.telecom.TelecomManager;
@@ -135,6 +133,7 @@ import com.android.systemui.plugins.statusbar.StatusBarStateController;
 import com.android.systemui.recents.Recents;
 import com.android.systemui.res.R;
 import com.android.systemui.rotation.RotationPolicyWrapper;
+import com.android.systemui.scene.shared.flag.DepthControllerCleanupFlag;
 import com.android.systemui.settings.DisplayTracker;
 import com.android.systemui.settings.UserContextProvider;
 import com.android.systemui.settings.UserTracker;
@@ -166,6 +165,7 @@ import com.android.systemui.statusbar.policy.DeviceProvisionedController;
 import com.android.systemui.statusbar.policy.KeyguardStateController;
 import com.android.systemui.util.DeviceConfigProxy;
 import com.android.systemui.util.ViewController;
+import com.android.systemui.window.domain.interactor.WindowRootViewBlurInteractor;
 import com.android.systemui.yasvara.effects.YasSystemEffectsPolicy;
 import com.android.wm.shell.back.BackAnimation;
 import com.android.wm.shell.pip.Pip;
@@ -199,10 +199,6 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
     private static final int LOCK_TO_APP_GESTURE_TOLERANCE = 200;
     private static final long AUTODIM_TIMEOUT_MS = 2250;
     private static final float QUICKSTEP_TOUCH_SLOP_RATIO_TWO_BUTTON = 3f;
-    // QTI_BEGIN
-    private static final boolean QTI_RENDER_SYSUI_AS_SRGB =
-            SystemProperties.getBoolean("vendor.display.render_sysui_as_srgb", false);
-    // QTI_END
 
     private final Context mContext;
     private final Bundle mSavedState;
@@ -232,6 +228,7 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
     private final UiEventLogger mUiEventLogger;
     private final NavBarHelper mNavBarHelper;
     private final NotificationShadeDepthController mNotificationShadeDepthController;
+    private final Lazy<WindowRootViewBlurInteractor> mWindowRootViewBlurInteractor;
     private final OnComputeInternalInsetsListener mOnComputeInternalInsetsListener;
     private final UserContextProvider mUserContextProvider;
     private final WakefulnessLifecycle mWakefulnessLifecycle;
@@ -510,6 +507,9 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
 
                 @Override
                 public void onBlurRadiusChanged(int radius) {
+                    if (DepthControllerCleanupFlag.isEnabled()) {
+                        return;
+                    }
                     boolean hasBlurs = radius != 0;
                     if (hasBlurs == mHasBlurs) {
                         return;
@@ -580,6 +580,7 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
             PanelExpansionInteractor panelExpansionInteractor,
             NotificationRemoteInputManager notificationRemoteInputManager,
             NotificationShadeDepthController notificationShadeDepthController,
+            Lazy<WindowRootViewBlurInteractor> windowRootViewBlurInteractor,
             RotationPolicyWrapper rotationPolicyWrapper,
             @Main Handler mainHandler,
             @Main Executor mainExecutor,
@@ -631,6 +632,7 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
         mUiEventLogger = uiEventLogger;
         mNavBarHelper = navBarHelper;
         mNotificationShadeDepthController = notificationShadeDepthController;
+        mWindowRootViewBlurInteractor = windowRootViewBlurInteractor;
         mLightBarControllerStore = lightBarControllerStore;
         mAutoHideControllerStore = autoHideControllerStore;
         mTelecomManagerOptional = telecomManagerOptional;
@@ -874,6 +876,11 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
         setAutoHideController(autoHideController);
         restoreAppearanceAndTransientState();
         YasSystemEffectsPolicy.addNavbarListener(mYasNavbarListener);
+
+        if (DepthControllerCleanupFlag.isEnabled()) {
+            collectFlow(mView, mWindowRootViewBlurInteractor.get().getHasBlursActive(),
+                    mRegionSamplingHelper::setWindowHasBlurs);
+        }
     }
 
     private final Runnable mYasNavbarListener = () -> {
@@ -1210,7 +1217,7 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
     }
 
     @Override
-    public void onRecentsAnimationStateChanged(boolean running) {
+    public void onRecentsAnimationStateChanged(int displayId, boolean running) {
         mView.getRotationButtonController().setRecentsAnimationRunning(running);
     }
 
@@ -1852,12 +1859,6 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
         lp.accessibilityTitle = userContext.getString(R.string.nav_bar);
         lp.privateFlags |= WindowManager.LayoutParams.PRIVATE_FLAG_COLOR_SPACE_AGNOSTIC
                 | WindowManager.LayoutParams.PRIVATE_FLAG_LAYOUT_SIZE_EXTENDED_BY_CUTOUT;
-        // QTI_BEGIN
-        if (QTI_RENDER_SYSUI_AS_SRGB) {
-            // Render the nav bar in sRGB instead of treating it as colorspace-agnostic
-            lp.privateFlags &= ~WindowManager.LayoutParams.PRIVATE_FLAG_COLOR_SPACE_AGNOSTIC;
-        }
-        // QTI_END
         lp.layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         lp.windowAnimations = 0;
         lp.setTitle("NavigationBar" + userContext.getDisplayId());

@@ -12,10 +12,6 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
- * ​​​​​Changes from Qualcomm Technologies, Inc. are provided under the following license:
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
 package com.android.server.am;
@@ -44,16 +40,15 @@ import android.content.pm.IncrementalStatesInfo;
 import android.content.pm.PackageManagerInternal;
 import android.os.IBinder;
 import android.os.Message;
-import android.os.PerfettoCategories;
 import android.os.Process;
 import android.os.ServiceManager;
 import android.os.SystemClock;
-import android.os.SystemProperties;
 import android.os.incremental.IIncrementalService;
 import android.os.incremental.IncrementalManager;
 import android.os.incremental.IncrementalMetrics;
 import android.provider.Settings;
 import android.util.EventLog;
+import android.util.IndentingPrintWriter;
 import android.util.Slog;
 import android.util.SparseBooleanArray;
 
@@ -66,16 +61,13 @@ import com.android.internal.os.TimeoutRecord;
 import com.android.internal.os.anr.AnrLatencyTracker;
 import com.android.internal.security.VerityUtils;
 import com.android.internal.util.FrameworkStatsLog;
-import com.android.server.am.trace.SmartTraceUtils;
 import com.android.modules.expresslog.Counter;
 import com.android.server.ResourcePressureUtil;
 import com.android.server.criticalevents.CriticalEventLog;
 import com.android.server.utils.AnrTimer;
-import com.android.server.Watchdog;
 import com.android.server.wm.WindowProcessController;
 
 import java.io.File;
-import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -121,8 +113,6 @@ class ProcessErrorStateRecord {
     @CompositeRWLock({"mService", "mProcLock"})
     private boolean mNotResponding;
 
-    @CompositeRWLock({"mService", "mProcLock"})
-    private boolean mDefered;
     /**
      * The report about crash of the app, generated &amp; stored when an app gets into a crash.
      * Will be "null" when all is OK.
@@ -176,6 +166,12 @@ class ProcessErrorStateRecord {
     private int mPendingCrashSubReason = ApplicationExitInfo.SUBREASON_UNKNOWN;
 
     /**
+     * Pending crash reason, will be used when the app actually crashes.
+     */
+    @GuardedBy("mService")
+    private int mPendingCrashReason = ApplicationExitInfo.REASON_CRASH;
+
+    /**
      * Pending crash description, will be used when the app actually crashes.
      */
     @GuardedBy("mService")
@@ -224,16 +220,6 @@ class ProcessErrorStateRecord {
     }
 
     @GuardedBy(anyOf = {"mService", "mProcLock"})
-    boolean isDefered() {
-        return mDefered;
-    }
-
-    @GuardedBy({"mService", "mProcLock"})
-    void setDefered(boolean defer) {
-         mDefered = defer;
-    }
-
-    @GuardedBy(anyOf = {"mService", "mProcLock"})
     Runnable getCrashHandler() {
         return mCrashHandler;
     }
@@ -260,6 +246,24 @@ class ProcessErrorStateRecord {
     @GuardedBy("mService")
     void setPendingCrashSubReason(@SubReason int subReason) {
         mPendingCrashSubReason = subReason;
+    }
+
+    /**
+     * @return the pending crash reason.
+     */
+    @GuardedBy("mService")
+    int getPendingCrashReason() {
+        return mPendingCrashReason;
+    }
+
+    /**
+     * Set the pending crash reason.
+     *
+     * @param reason the reason for the crash.
+     */
+    @GuardedBy("mService")
+    void setPendingCrashReason(int reason) {
+        mPendingCrashReason = reason;
     }
 
     /**
@@ -365,12 +369,15 @@ class ProcessErrorStateRecord {
         return false;
     }
 
+    // Suppressing GuardedBy as mApp.killLocked requires mApp.mServiceLock which is private
+    // thus can't be retrieve and there is already a lock check with mService around it.
+    @SuppressWarnings("GuardedBy")
     void appNotResponding(String activityShortComponentName, ApplicationInfo aInfo,
             String parentShortComponentName, WindowProcessController parentProcess,
             boolean aboveSystem, TimeoutRecord timeoutRecord,
             ExecutorService auxiliaryTaskExecutor, boolean onlyDumpSelf,
             boolean isContinuousAnr, Future<File> firstPidFilePromise) {
-        String annotation = timeoutRecord.mReason;
+        String annotation = timeoutRecord.getReason();
         AnrLatencyTracker latencyTracker = timeoutRecord.mLatencyTracker;
         Future<?> updateCpuStatsNowFirstCall = null;
 
@@ -383,19 +390,25 @@ class ProcessErrorStateRecord {
             return;
         }
 
-        if (QtiBackgroundManager.getInstance().shouldSkipAnrForFrozenApp(mApp)) {
-            return;
-        }
-
         final boolean isSilentAnr;
+        final UUID errorId;
         latencyTracker.waitingOnAMSLockStarted();
         synchronized (mService) {
             latencyTracker.waitingOnAMSLockEnded();
             isSilentAnr = isSilentAnr();
         }
 
-        ApplicationExitInfo.AnrInfo anrInfo =
-                Flags.includeAnrInfo() ? createAnrInfo(timeoutRecord, !isSilentAnr) : null;
+        AnrTimer.ExpiredTimer expiredTimer = AnrTimer.expiredTimer(timeoutRecord);
+        if (expiredTimer != null) {
+            timeoutRecord.setRealTimeoutMs(expiredTimer.mDurationMs);
+        }
+        if (Flags.includeAnrInfo()) {
+            timeoutRecord.setIsUserPerceptible(!isSilentAnr);
+            timeoutRecord.generateAndAddAnrInfo();
+        }
+
+        final ApplicationExitInfo.AnrInfo anrInfo = timeoutRecord.getAnrInfo();
+        errorId = timeoutRecord.getErrorId();
 
         mApp.getWindowProcessController()
                 .appEarlyNotResponding(
@@ -408,12 +421,9 @@ class ProcessErrorStateRecord {
                                 // killLocked.
                                 setAnrAnnotation(annotation);
                                 if (android.app.Flags.includeAnrSubreason()) {
-                                    mApp.killLocked(
-                                            "anr",
-                                            ApplicationExitInfo.REASON_ANR,
+                                    mApp.killLocked("anr", ApplicationExitInfo.REASON_ANR,
                                             timeoutRecord.getAppExitInfoAnrSubreason(),
-                                            anrInfo,
-                                            true);
+                                            anrInfo, true);
                                 } else {
                                     mApp.killLocked(
                                             "anr", ApplicationExitInfo.REASON_ANR, anrInfo, true);
@@ -434,12 +444,12 @@ class ProcessErrorStateRecord {
         }
 
         final int pid;
-        final UUID errorId;
         latencyTracker.waitingOnAMSLockStarted();
         synchronized (mService) {
             latencyTracker.waitingOnAMSLockEnded();
             // Get the process's pid after obtaining the global lock.
             pid = mApp.getPid();
+            timeoutRecord.setAnrProcess(mApp.processName, pid);
             // Store annotation here as instance above will not be hit on all paths.
             setAnrAnnotation(annotation);
 
@@ -473,29 +483,7 @@ class ProcessErrorStateRecord {
             EventLog.writeEvent(EventLogTags.AM_ANR, mApp.userId, pid, mApp.processName,
                     mApp.info.flags, annotation);
 
-            if (mService.mTraceErrorLogger != null
-                    && mService.mTraceErrorLogger.isAddErrorIdEnabled()) {
-                if (anrInfo != null) {
-                    errorId = mService.mTraceErrorLogger.getOrCreateErrorId(anrInfo.getAnrId());
-                } else {
-                    errorId = mService.mTraceErrorLogger.generateErrorId();
-                }
-                mService.mTraceErrorLogger.addProcessInfoAndErrorIdToTrace(
-                        mApp.processName, pid, errorId);
-                mService.mTraceErrorLogger.addSubjectToTrace(annotation, errorId);
-            } else {
-                errorId = null;
-            }
-
-            if (anrInfo != null) {
-                com.android.internal.dev.perfetto.sdk.PerfettoTrace
-                        .instant(PerfettoCategories.ANR_CATEGORY, "ANR Detected")
-                        .addArg("anrId", anrInfo.getAnrId())
-                        .addArg("errorId", errorId.toString())
-                        .addArg("anrTimeoutMs", anrInfo.getTimeoutMillis())
-                        .addArg("pid", mApp.getPid())
-                        .emit();
-            }
+            timeoutRecord.traceAnr();
 
             // This atom is only logged with the purpose of triggering Perfetto and the logging
             // needs to happen as close as possible to the time when the ANR is detected.
@@ -572,9 +560,7 @@ class ProcessErrorStateRecord {
                 && parentShortComponentName.equals(activityShortComponentName)) {
             info.append("Parent: ").append(parentShortComponentName).append("\n");
         }
-        if (errorId != null) {
-            info.append("ErrorId: ").append(errorId.toString()).append("\n");
-        }
+        info.append("ErrorId: ").append(errorId.toString()).append("\n");
         info.append("Frozen: ").append(mApp.mOptRecord.isFrozen()).append("\n");
 
         // Retrieve controller with max ANR delay from AnrControllers
@@ -608,16 +594,10 @@ class ProcessErrorStateRecord {
 
         // We push the native pids collection task to the helper thread through
         // the Anr auxiliary task executor, and wait on it later after dumping the first pids
-        boolean smTraceEnabled = isSmartTraceEnabled(isSilentAnr);
-        boolean isDefered;
-        synchronized (mProcLock) {
-          isDefered = isDefered();
-        }
         Future<ArrayList<Integer>> nativePidsFuture =
                 auxiliaryTaskExecutor.submit(
                     () -> {
                         latencyTracker.nativePidCollectionStarted();
-                        ArrayList<Integer> nativePids = null;
                         // don't dump native PIDs for background ANRs unless
                         // it is the process of interest
                         String[] nativeProcs = null;
@@ -631,16 +611,18 @@ class ProcessErrorStateRecord {
                                     break;
                                 }
                             }
-                            int[] pids = nativeProcs == null ? null : Process.getPidsForCommands(nativeProcs);
-                            if(pids != null){
-                                nativePids = new ArrayList<>(pids.length);
-                                for (int i : pids) {
-                                    nativePids.add(i);
-                                }
-                            }
                         } else {
-                            if (!smTraceEnabled || SmartTraceUtils.isDumpPredefinedPidsEnabled()) {
-                                nativePids = Watchdog.getInstance().getInterestingNativePids();
+                            nativeProcs = NATIVE_STACKS_OF_INTEREST;
+                        }
+
+                        int[] pids = nativeProcs == null
+                                ? null : Process.getPidsForCommands(nativeProcs);
+                        ArrayList<Integer> nativePids = null;
+
+                        if (pids != null) {
+                            nativePids = new ArrayList<>(pids.length);
+                            for (int i : pids) {
+                                nativePids.add(i);
                             }
                         }
                         latencyTracker.nativePidCollectionEnded();
@@ -657,25 +639,6 @@ class ProcessErrorStateRecord {
                 nativePidsFuture, tracesFileException, firstPidEndOffset, annotation,
                 criticalEventLog, extraHeaders, auxiliaryTaskExecutor, firstPidFilePromise,
                 latencyTracker, timeoutRecord);
-
-        long dueTime = SystemClock.uptimeMillis()
-                    + AnrHelper.APP_NOT_RESPONDING_DEFER_TIMEOUT_MILLIS;
-        if (smTraceEnabled && tracesFile != null){
-            long time = SystemClock.uptimeMillis();
-            try {
-                SmartTraceUtils.dumpStackTraces(pid, firstPids, nativePidsFuture.get(), tracesFile);
-                Slog.i(TAG, mApp.processName + " hit anr, dumpStackTraces cost "
-                    +(SystemClock.uptimeMillis() - time) +"  ms");
-            } catch (ExecutionException e) {
-                Slog.w(TAG, "Failed to get native pids", e.getCause());
-            } catch (InterruptedException e) {
-                Slog.w(TAG, "Failed to get native pids", e);
-            }
-        }
-
-        if (isPerfettoDumpEnabled(isSilentAnr) && !isDefered){
-            SmartTraceUtils.traceStart();
-        }
 
         if (isMonitorCpuUsage()) {
             // Wait for the first call to finish
@@ -698,37 +661,8 @@ class ProcessErrorStateRecord {
         synchronized (processCpuTracker) {
             info.append(processCpuTracker.printCurrentState(anrTime));
         }
-        if(shouldDeferAppNotResponding(isSilentAnr)) {
-            if(!isDefered){
-                Slog.e(TAG, info.toString());
-                long now = SystemClock.uptimeMillis();
-                long delay = 0;
-                if (dueTime < now){
-                    delay = 2000;
-                }else {
-                    delay = dueTime - now;
-                }
-                Slog.i(TAG, "Defer to handle " + mApp.processName
-                                 + " ANR, delay "+delay+" ms  ");
-                mApp.mService.mAnrHelper.deferAppNotResponding(mApp, activityShortComponentName,
-                      aInfo, parentShortComponentName, parentProcess,
-                      aboveSystem, auxiliaryTaskExecutor, timeoutRecord, delay, isContinuousAnr);
-                synchronized (mProcLock) {
-                    setDefered(true);
-                    setNotResponding(false);
-                    setNotRespondingReport(null);
-                }
-                return;
-            }else {
-                synchronized (mProcLock) {
-                    setDefered(false);
-                }
-                Slog.d(TAG, mApp.processName +" has been defered, handle anr right now  ");
-            }
-        }else {
-            Slog.e(TAG, info.toString());
-        }
 
+        Slog.e(TAG, info.toString());
         if (tracesFile == null) {
             // There is no trace file, so dump (only) the alleged culprit's threads to the log
             Process.sendSignal(pid, Process.SIGNAL_QUIT);
@@ -774,6 +708,16 @@ class ProcessErrorStateRecord {
             info.append("Package is ").append((int) (loadingProgress * 100)).append("% loaded.\n");
         }
 
+        int installerUid = Process.INVALID_UID;
+        boolean isInstalledByRegisteredAppStore = false;
+        if (mApp.info != null && mApp.info.packageName != null
+                && packageManagerInternal != null) {
+            installerUid = packageManagerInternal.getPackageInstallerUid(
+                    mApp.info.packageName, mApp.userId);
+            isInstalledByRegisteredAppStore =
+                    packageManagerInternal.isUidRegisteredAppStore(installerUid);
+        }
+
         FrameworkStatsLog.write(FrameworkStatsLog.ANR_OCCURRED, mApp.uid, mApp.processName,
                 activityShortComponentName == null ? "unknown" : activityShortComponentName,
                 annotation,
@@ -810,7 +754,9 @@ class ProcessErrorStateRecord {
                         : 0,
                 incrementalMetrics != null ? incrementalMetrics.getTotalDelayedReadsDurationMillis()
                         : -1,
-                anrInfo != null ? anrInfo.getAnrId() : 0);
+                anrInfo != null ? anrInfo.getAnrId() : 0,
+                isInstalledByRegisteredAppStore,
+                installerUid);
         final ProcessRecord parentPr = parentProcess != null
                 ? (ProcessRecord) parentProcess.mOwner : null;
         mService.addErrorToDropBox("anr", mApp, mApp.processName, activityShortComponentName,
@@ -824,12 +770,9 @@ class ProcessErrorStateRecord {
                         () -> {
                             synchronized (mService) {
                                 if (android.app.Flags.includeAnrSubreason()) {
-                                    mApp.killLocked(
-                                            "anr",
-                                            ApplicationExitInfo.REASON_ANR,
+                                    mApp.killLocked("anr", ApplicationExitInfo.REASON_ANR,
                                             timeoutRecord.getAppExitInfoAnrSubreason(),
-                                            anrInfo,
-                                            true);
+                                            anrInfo, true);
                                 } else {
                                     mApp.killLocked(
                                             "anr", ApplicationExitInfo.REASON_ANR, anrInfo, true);
@@ -853,12 +796,8 @@ class ProcessErrorStateRecord {
 
             if (isSilentAnr && !mApp.isDebugging()) {
                 if (android.app.Flags.includeAnrSubreason()) {
-                    mApp.killLocked(
-                            "bg anr",
-                            ApplicationExitInfo.REASON_ANR,
-                            timeoutRecord.getAppExitInfoAnrSubreason(),
-                            anrInfo,
-                            true);
+                    mApp.killLocked("bg anr", ApplicationExitInfo.REASON_ANR,
+                            timeoutRecord.getAppExitInfoAnrSubreason(), anrInfo, true);
                 } else {
                     mApp.killLocked("bg anr", ApplicationExitInfo.REASON_ANR, anrInfo, true);
                 }
@@ -886,26 +825,6 @@ class ProcessErrorStateRecord {
         }
     }
 
-    @Nullable
-    private ApplicationExitInfo.AnrInfo createAnrInfo(
-            TimeoutRecord timeoutRecord, boolean isUserPerceptible) {
-        if (timeoutRecord == null) {
-            return null;
-        }
-
-        AnrTimer.ExpiredTimer expiredTimer = AnrTimer.expiredTimer(timeoutRecord);
-        // This can be null for Input dispatch ANRs
-        if (expiredTimer == null) {
-            return null;
-        }
-
-        return new ApplicationExitInfo.AnrInfo(
-                expiredTimer.mTimerId,
-                timeoutRecord.getAnrType(),
-                expiredTimer.mDurationMs,
-                isUserPerceptible);
-    }
-
     @GuardedBy({"mService", "mProcLock"})
     private void makeAppNotRespondingLSP(String activity, String shortMsg, String longMsg) {
         setNotResponding(true);
@@ -918,21 +837,6 @@ class ProcessErrorStateRecord {
         }
         startAppProblemLSP();
         mApp.getWindowProcessController().stopFreezingActivities();
-    }
-
-    private boolean isSmartTraceEnabled(boolean isSilentAnr) {
-        return SmartTraceUtils.isSmartTraceEnabled() &&
-             (!isSilentAnr || (isSilentAnr && SmartTraceUtils.isSmartTraceEnabledOnBgApp()));
-    }
-
-    private boolean isPerfettoDumpEnabled(boolean isSilentAnr) {
-        return SmartTraceUtils.isPerfettoDumpEnabled() &&
-             (!isSilentAnr || (isSilentAnr && SmartTraceUtils.isPerfettoDumpEnabledOnBgApp()));
-    }
-
-    private boolean shouldDeferAppNotResponding(boolean isSilentAnr) {
-         return (isSmartTraceEnabled(isSilentAnr) ||
-                    isPerfettoDumpEnabled(isSilentAnr));
     }
 
     @GuardedBy({"mService", "mProcLock"})
@@ -1044,21 +948,19 @@ class ProcessErrorStateRecord {
         setPendingCrashDescription(null);
     }
 
-    void dump(PrintWriter pw, String prefix, long nowUptime) {
+    void dump(@NonNull IndentingPrintWriter pw, long nowUptime) {
         synchronized (mProcLock) {
             if (mCrashing || mDialogController.hasCrashDialogs() || mNotResponding
                     || mDialogController.hasAnrDialogs() || mBad) {
-                pw.print(prefix);
-                pw.print(" mCrashing=" + mCrashing);
-                pw.print(" " + mDialogController.getCrashDialogs());
-                pw.print(" mNotResponding=" + mNotResponding);
-                pw.print(" " + mDialogController.getAnrDialogs());
-                pw.print(" bad=" + mBad);
+                pw.print("mCrashing", mCrashing);
+                pw.print(mDialogController.getCrashDialogs() + " ");
+                pw.print("mNotResponding", mNotResponding);
+                pw.print(mDialogController.getAnrDialogs() + " ");
+                pw.print("bad", mBad);
 
                 // mCrashing or mNotResponding is always set before errorReportReceiver
                 if (mErrorReportReceiver != null) {
-                    pw.print(" errorReportReceiver=");
-                    pw.print(mErrorReportReceiver.flattenToShortString());
+                    pw.print("errorReportReceiver", mErrorReportReceiver.flattenToShortString());
                 }
                 pw.println();
             }

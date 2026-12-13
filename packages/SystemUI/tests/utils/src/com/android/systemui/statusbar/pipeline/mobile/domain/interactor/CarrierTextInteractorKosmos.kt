@@ -42,12 +42,7 @@ import com.android.systemui.telephony.domain.telephonyListenerManager
 import com.android.systemui.util.kotlin.JavaAdapter
 import com.android.systemui.util.kotlin.javaAdapter
 import java.util.concurrent.Executor
-import com.android.systemui.util.CarrierNameCustomization
-import com.android.systemui.util.mockito.mock
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-
-val Kosmos.carrierNameCustomization by Fixture { mock<CarrierNameCustomization>() }
 
 val Kosmos.carrierTextInteractor by Fixture {
     CarrierTextInteractorImpl(
@@ -65,7 +60,6 @@ val Kosmos.carrierTextInteractor by Fixture {
                 bgExecutor = fakeExecutor,
                 keyguardUpdateMonitor = keyguardUpdateMonitor,
                 logger = carrierTextManagerLogger,
-                carrierNameCustomization = carrierNameCustomization,
             ),
         scope = applicationCoroutineScope,
     )
@@ -86,7 +80,6 @@ private class FakeCarrierTextManagerBuilder(
     bgExecutor: Executor?,
     keyguardUpdateMonitor: KeyguardUpdateMonitor?,
     logger: CarrierTextManagerLogger?,
-    carrierNameCustomization: CarrierNameCustomization?,
 ) :
     CarrierTextManager.Builder(
         context,
@@ -101,7 +94,6 @@ private class FakeCarrierTextManagerBuilder(
         bgExecutor,
         keyguardUpdateMonitor,
         logger,
-        carrierNameCustomization,
     ) {
 
     private var showAirplaneMode: Boolean = false
@@ -126,5 +118,6 @@ private class FakeCarrierTextManagerBuilder(
 
 class FakeCarrierTextInteractorImpl : CarrierTextInteractor {
     override val initialValue: CharSequence? = "No service"
-    override val carrierText: StateFlow<CharSequence?> = MutableStateFlow(initialValue)
+    override val carrierText: MutableStateFlow<CharSequence?> = MutableStateFlow(initialValue)
+    override val isInSatelliteMode: MutableStateFlow<Boolean> = MutableStateFlow(false)
 }

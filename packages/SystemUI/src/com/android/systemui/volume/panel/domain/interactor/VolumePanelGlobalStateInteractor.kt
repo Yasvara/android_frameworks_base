@@ -24,6 +24,7 @@ import com.android.systemui.plugins.ActivityStarter
 import com.android.systemui.scene.shared.flag.SceneContainerFlag
 import com.android.systemui.volume.panel.data.repository.VolumePanelGlobalStateRepository
 import com.android.systemui.volume.panel.shared.model.VolumePanelGlobalState
+import com.android.systemui.volume.panel.shared.model.VolumePanelGlobalStateChangedSource
 import javax.inject.Inject
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
@@ -62,17 +63,17 @@ constructor(
         deviceEntered()
             .onEach { isEntered ->
                 if (!isEntered) {
-                    setVisible(false)
+                    setVisible(false, VolumePanelGlobalStateChangedSource.DEVICE_LOCKED)
                 }
             }
             .launchIn(coroutineScope)
     }
 
-    fun setVisible(isVisible: Boolean) {
+    fun setVisible(isVisible: Boolean, source: VolumePanelGlobalStateChangedSource) {
         if (isVisible && !isDeviceEnteredNow()) {
             return
         }
-        repository.updateVolumePanelState { it.copy(isVisible = isVisible) }
+        repository.updateVolumePanelState(source) { it.copy(isVisible = isVisible) }
     }
 
     /**

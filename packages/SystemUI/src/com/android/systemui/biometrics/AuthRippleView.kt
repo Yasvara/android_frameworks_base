@@ -123,6 +123,7 @@ class AuthRippleView(context: Context?, attrs: AttributeSet?) : View(context, at
         if (dwellPulseOutAnimator?.isRunning == true) {
             val retractDwellRippleAnimator =
                 ValueAnimator.ofFloat(dwellShader.progress, 0f).apply {
+                    setTraceName("AuthRippleView#retractDwellRipple")
                     interpolator = retractInterpolator
                     duration = retractDuration
                     addUpdateListener { animator ->
@@ -136,6 +137,7 @@ class AuthRippleView(context: Context?, attrs: AttributeSet?) : View(context, at
 
             val retractAlphaAnimator =
                 ValueAnimator.ofInt(255, 0).apply {
+                    setTraceName("AuthRippleView#retractAlpha")
                     interpolator = Interpolators.LINEAR
                     duration = retractDuration
                     addUpdateListener { animator ->
@@ -179,6 +181,7 @@ class AuthRippleView(context: Context?, attrs: AttributeSet?) : View(context, at
         if (dwellPulseOutAnimator?.isRunning == true || retractDwellAnimator?.isRunning == true) {
             fadeDwellAnimator =
                 ValueAnimator.ofInt(Color.alpha(dwellShader.color), 0).apply {
+                    setTraceName("AuthRippleView#fadeDwell")
                     interpolator = Interpolators.LINEAR
                     duration = fadeDuration
                     addUpdateListener { animator ->
@@ -219,6 +222,7 @@ class AuthRippleView(context: Context?, attrs: AttributeSet?) : View(context, at
 
         val dwellPulseOutRippleAnimator =
             ValueAnimator.ofFloat(0f, .8f).apply {
+                setTraceName("AuthRippleView#dwellPulseOut")
                 interpolator = Interpolators.LINEAR
                 duration = dwellPulseDuration
                 addUpdateListener { animator ->
@@ -233,6 +237,7 @@ class AuthRippleView(context: Context?, attrs: AttributeSet?) : View(context, at
         // slowly animate outwards until we receive a call to retractRipple or startUnlockedRipple
         val expandDwellRippleAnimator =
             ValueAnimator.ofFloat(.8f, 1f).apply {
+                setTraceName("AuthRippleView#expandDwell")
                 interpolator = Interpolators.LINEAR_OUT_SLOW_IN
                 duration = dwellExpandDuration
                 addUpdateListener { animator ->
@@ -272,6 +277,7 @@ class AuthRippleView(context: Context?, attrs: AttributeSet?) : View(context, at
 
         val rippleAnimator =
             ValueAnimator.ofFloat(0f, 1f).apply {
+                setTraceName("AuthRippleView#unlockedRipple")
                 duration = AuthRippleController.RIPPLE_ANIMATION_DURATION
                 addUpdateListener { animator ->
                     val now = animator.currentPlayTime

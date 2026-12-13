@@ -113,7 +113,6 @@ class EmergencyButtonControllerTest : SysuiTestCase() {
                 /* hasTelephonyRadio= */ any(),
                 /* simLocked= */ any(),
                 /* isSecure= */ any(),
-                /* isEmergencyCapable= */ any()
             )
         mainExecutor.runAllReady()
         verify(emergencyButton)
@@ -121,8 +120,7 @@ class EmergencyButtonControllerTest : SysuiTestCase() {
                 /* isInCall= */ eq(true),
                 /* hasTelephonyRadio= */ eq(true),
                 /* simLocked= */ any(),
-                /* isSecure= */ any(),
-                /* isEmergencyCapable= */ any()
+                /* isSecure= */ eq(true),
             )
     }
 

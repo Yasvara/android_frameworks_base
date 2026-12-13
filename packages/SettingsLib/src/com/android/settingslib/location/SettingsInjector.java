@@ -94,7 +94,8 @@ public class SettingsInjector {
      * {@link Message#what} value sent after the timeout waiting for a status message.
      */
     private static final int WHAT_TIMEOUT = 3;
-    protected final Context mContext;
+
+    private final Context mContext;
 
     /**
      * The settings that were injected
@@ -216,7 +217,7 @@ public class SettingsInjector {
      *
      * Duplicates some code from {@link android.content.pm.RegisteredServicesCache}.
      */
-    protected InjectedSetting parseServiceInfo(ResolveInfo service, UserHandle userHandle,
+    private static InjectedSetting parseServiceInfo(ResolveInfo service, UserHandle userHandle,
             PackageManager pm) throws XmlPullParserException, IOException {
 
         ServiceInfo si = service.serviceInfo;

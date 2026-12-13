@@ -16,7 +16,6 @@
 
 package com.android.systemui.statusbar.pipeline.mobile.data.repository
 
-import android.content.Context
 import com.android.settingslib.SignalIcon
 import com.android.settingslib.mobile.MobileMappings
 import com.android.systemui.KairosActivatable
@@ -34,8 +33,7 @@ import com.android.systemui.statusbar.pipeline.mobile.StatusBarMobileIconKairos
 import com.android.systemui.statusbar.pipeline.mobile.data.model.SubscriptionModel
 import com.android.systemui.statusbar.pipeline.mobile.data.repository.prod.MobileConnectionRepositoryKairosAdapter
 import com.android.systemui.statusbar.pipeline.shared.data.repository.ConnectivityRepository
-import com.android.systemui.util.lifecycle.kairos.KairosBuilder
-import com.android.systemui.util.lifecycle.kairos.kairosBuilder
+import com.android.systemui.util.lifecycle.kairos.BaseKairosActivatableWithBuilder
 import dagger.Provides
 import dagger.multibindings.ElementsIntoSet
 import javax.inject.Inject
@@ -45,7 +43,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
-import com.android.systemui.kairos.*
 
 @SysUISingleton
 class MobileConnectionsRepositoryKairosAdapter
@@ -55,9 +52,8 @@ constructor(
     private val kairosNetwork: KairosNetwork,
     @Application scope: CoroutineScope,
     connectivityRepository: ConnectivityRepository,
-    context: Context,
-    carrierConfigRepo: CarrierConfigRepository,
-) : MobileConnectionsRepository, KairosBuilder by kairosBuilder() {
+) : MobileConnectionsRepository, BaseKairosActivatableWithBuilder() {
+
     override val subscriptions: StateFlow<List<SubscriptionModel>> =
         kairosRepo.subscriptions
             .map { it.toList() }
@@ -75,19 +71,16 @@ constructor(
             )
             .stateIn(scope, SharingStarted.WhileSubscribed(), null)
 
-    private val reposBySubIdK: Incremental<Int, MobileConnectionRepositoryKairosAdapter> = buildIncremental {
-        kairosRepo.mobileConnectionsBySubId
-            .mapValues<Int, MobileConnectionRepositoryKairos, BuildSpec<MobileConnectionRepositoryKairosAdapter>> { (_, repo) ->
-                buildSpec<MobileConnectionRepositoryKairosAdapter> {
-                    MobileConnectionRepositoryKairosAdapter(
-                        kairosRepo = repo,
-                    )
+    private val reposBySubIdK: Incremental<Int, MobileConnectionRepositoryKairosAdapter> =
+        builder.buildIncremental {
+            kairosRepo.mobileConnectionsBySubId
+                .mapValues { (_, repo) ->
+                    buildSpec { MobileConnectionRepositoryKairosAdapter(kairosRepo = repo) }
                 }
-            }
-            .applyLatestSpecForKey<Int, MobileConnectionRepositoryKairosAdapter>(
+                .applyLatestSpecForKey(
                     name = nameTag("MobileConnectionsRepositoryKairosAdapter.reposBySubIdK")
-            )
-    }
+                )
+        }
 
     private val reposBySubId: StateFlow<Map<Int, MobileConnectionRepositoryKairosAdapter>> =
         reposBySubIdK
@@ -158,11 +151,7 @@ constructor(
                 kairosNetwork,
                 nameTag("MobileConnectionsRepositoryKairosAdapter.defaultDataSubRatConfig"),
             )
-            .stateIn(
-                scope,
-                SharingStarted.WhileSubscribed(),
-                null,
-            )
+            .stateIn(scope, SharingStarted.WhileSubscribed(), null)
 
     override val defaultMobileIconMapping: Flow<Map<String, SignalIcon.MobileIconGroup>> =
         kairosRepo.defaultMobileIconMapping.toColdConflatedFlow(

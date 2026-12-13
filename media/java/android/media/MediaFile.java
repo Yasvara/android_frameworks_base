@@ -18,6 +18,7 @@ package android.media;
 
 import static android.content.ContentResolver.MIME_TYPE_DEFAULT;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.compat.annotation.UnsupportedAppUsage;
@@ -36,9 +37,8 @@ import java.util.Locale;
  * <p>
  * When adding a new file type, first add the MIME type mapping to
  * {@link MimeMap}, and then add the MTP format mapping here.
- *
- * @hide
  */
+@Hide
 public class MediaFile {
 
     /** @deprecated file types no longer exist */
@@ -157,20 +157,6 @@ public class MediaFile {
                 "application/vnd.ms-powerpoint");
         addFileType(MtpConstants.FORMAT_MS_POWERPOINT_PRESENTATION,
                 "application/vnd.openxmlformats-officedocument.presentationml.presentation");
-
-        // addFileType(MtpConstants.FORMAT_DIVX, "video/divx");
-        // addFileType(MtpConstants.FORMAT_FLV, "video/flv");
-        // addFileType(MtpConstants.FORMAT_QCP, "audio/qcelp");
-        // addFileType(MtpConstants.FORMAT_AC3, "audio/ac3");
-        // addFileType(MtpConstants.FORMAT_EC3, "audio/eac3");
-        // addFileType(MtpConstants.FORMAT_AIFF, "audio/x-aiff");
-        // addFileType(MtpConstants.FORMAT_APE, "audio/x-ape");
-        // addFileType(MtpConstants.FORMAT_DSD, "audio/x-dsf");
-        // addFileType(MtpConstants.FORMAT_DSD, "audio/x-dff");
-        // addFileType(MtpConstants.FORMAT_DSD, "audio/dsd");
-        // addFileType(MtpConstants.FORMAT_MHAS, "audio/mhas");
-        // addFileType(MtpConstants.FORMAT_MP4, "audio/mhas");
-
     }
 
     /** @deprecated file types no longer exist */

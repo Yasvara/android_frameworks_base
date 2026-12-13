@@ -27,12 +27,6 @@ import com.android.systemui.statusbar.pipeline.mobile.data.repository.MobileConn
 import com.android.systemui.statusbar.pipeline.shared.data.model.DataActivityModel
 import com.android.systemui.util.kotlin.Producer
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import android.telephony.CellSignalStrength
-import android.telephony.TelephonyManager
-import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_NONE
-import com.qti.extphone.RadioIconType
-
 
 fun BuildScope.MobileConnectionRepositoryKairosAdapter(
     kairosRepo: MobileConnectionRepositoryKairos
@@ -216,17 +210,4 @@ class MobileConnectionRepositoryKairosAdapter(
     }
 
     override suspend fun isInEcmMode(): Boolean = isInEcmMode.get()
-    override val lteRsrpLevel = MutableStateFlow(CellSignalStrength.SIGNAL_STRENGTH_NONE_OR_UNKNOWN)
-    override val voiceNetworkType = MutableStateFlow(TelephonyManager.NETWORK_TYPE_UNKNOWN)
-    override val dataNetworkType = MutableStateFlow(TelephonyManager.NETWORK_TYPE_UNKNOWN)
-    override val radioIconType = MutableStateFlow(RadioIconType.TYPE_NONE)
-    override val is6Rx = MutableStateFlow(false)
-    override val dataRoamingEnabled = MutableStateFlow(true)
-    override val originNetworkType = MutableStateFlow(TelephonyManager.NETWORK_TYPE_UNKNOWN)
-    override val voiceCapable = MutableStateFlow(false)
-    override val videoCapable = MutableStateFlow(false)
-    override val imsRegistered = MutableStateFlow(false)
-    override val imsRegistrationTech = MutableStateFlow(REGISTRATION_TECH_NONE)
-    override val isConnectionFailed = MutableStateFlow(false)
-    override val ciwlanAvailable = MutableStateFlow(false)
 }

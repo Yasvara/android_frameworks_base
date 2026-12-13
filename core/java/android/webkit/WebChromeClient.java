@@ -16,9 +16,10 @@
 
 package android.webkit;
 
-import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.Nullable;
+import android.annotation.RemovedFromApi;
 import android.annotation.SystemApi;
 import android.compat.annotation.ChangeId;
 import android.compat.annotation.EnabledAfter;
@@ -383,9 +384,8 @@ public class WebChromeClient {
     *                     must be used to inform the WebView of the new quota.
     * @deprecated This method is no longer called; WebView now uses the HTML5 / JavaScript Quota
     *             Management API.
-    * @removed This method is no longer called; WebView now uses the HTML5 / JavaScript Quota
-    *          Management API.
     */
+   @RemovedFromApi
     @Deprecated
     public void onReachedMaxAppCacheSize(long requiredStorage, long quota,
             WebStorage.QuotaUpdater quotaUpdater) {
@@ -411,11 +411,7 @@ public class WebChromeClient {
      *                 origin.
      */
     public void onGeolocationPermissionsShowPrompt(String origin,
-// QTI_BEGIN: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
-            GeolocationPermissions.Callback callback) {
-            android.util.SeempLog.record(54);
-            }
-// QTI_END: 2018-04-09: Core: SEEMP: framework instrumentation and AppProtect features
+            GeolocationPermissions.Callback callback) {}
 
     /**
      * Notify the host application that a request for Geolocation permissions,
@@ -572,6 +568,7 @@ public class WebChromeClient {
      * Parameters used in the {@link #onShowFileChooser} method.
      */
     public static abstract class FileChooserParams {
+
         /**
          * Enable File System Access for webview.
          *
@@ -580,16 +577,13 @@ public class WebChromeClient {
          * returned by #getMode(), #getIntent() will return ACTION_OPEN_DOCUMENT,
          * ACTION_OPEN_DOCUMENT_TREE, and ACTION_CREATE_DOCUMENT rather than the current
          * ACTION_GET_CONTENT, and new function #getPermissionMode() will be available.
-         *
-         * @hide
          */
         @ChangeId
         @EnabledAfter(targetSdkVersion = android.os.Build.VERSION_CODES.BAKLAVA)
-        @FlaggedApi(android.webkit.Flags.FLAG_FILE_SYSTEM_ACCESS)
         @SystemApi
         public static final long ENABLE_FILE_SYSTEM_ACCESS = 364980165L;
 
-        /** @hide */
+        @Hide
         @IntDef(prefix = { "MODE_" }, value = {
             MODE_OPEN,
             MODE_OPEN_MULTIPLE,
@@ -604,12 +598,11 @@ public class WebChromeClient {
         /** Like Open but allows multiple files to be selected. */
         public static final int MODE_OPEN_MULTIPLE = 1;
         /** Like Open but allows a folder to be selected. */
-        @FlaggedApi(android.webkit.Flags.FLAG_FILE_SYSTEM_ACCESS)
         public static final int MODE_OPEN_FOLDER = 2;
         /**  Allows picking a nonexistent file and saving it. */
         public static final int MODE_SAVE = 3;
 
-        /** @hide */
+        @Hide
         @IntDef(prefix = { "PERMISSION_MODE_" }, value = {
             PERMISSION_MODE_READ,
             PERMISSION_MODE_READ_WRITE,
@@ -618,10 +611,8 @@ public class WebChromeClient {
         public @interface PermissionMode {}
 
         /** File or directory should be opened for reading only. */
-        @FlaggedApi(android.webkit.Flags.FLAG_FILE_SYSTEM_ACCESS)
         public static final int PERMISSION_MODE_READ = 0;
         /** File or directory should be opened for read and write. */
-        @FlaggedApi(android.webkit.Flags.FLAG_FILE_SYSTEM_ACCESS)
         public static final int PERMISSION_MODE_READ_WRITE = 1;
 
         /**
@@ -690,7 +681,6 @@ public class WebChromeClient {
          * {@link android.content.Intent#ACTION_OPEN_DOCUMENT} should be used rather than
          * {@link android.content.Intent#ACTION_GET_CONTENT} to choose files.
          */
-        @FlaggedApi(Flags.FLAG_FILE_SYSTEM_ACCESS)
         @PermissionMode
         public int getPermissionMode() {
             return PERMISSION_MODE_READ;
@@ -736,7 +726,6 @@ public class WebChromeClient {
      *         associated with this file picker.
      *
      * @deprecated Use {@link #onShowFileChooser} instead.
-     * @hide This method was not published in any SDK version.
      */
     @SystemApi
     @Deprecated

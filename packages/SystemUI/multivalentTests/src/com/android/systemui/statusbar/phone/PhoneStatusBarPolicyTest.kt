@@ -22,6 +22,8 @@ import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.app.admin.DevicePolicyResourcesManager
 import android.content.SharedPreferences
+import android.content.packageManager
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.UserManager
 import android.provider.Settings
@@ -48,7 +50,6 @@ import com.android.systemui.statusbar.phone.ui.StatusBarIconController
 import com.android.systemui.statusbar.policy.BluetoothController
 import com.android.systemui.statusbar.policy.DataSaverController
 import com.android.systemui.statusbar.policy.DeviceProvisionedController
-import com.android.systemui.statusbar.policy.FiveGServiceClient
 import com.android.systemui.statusbar.policy.HotspotController
 import com.android.systemui.statusbar.policy.KeyguardStateController
 import com.android.systemui.statusbar.policy.LocationController
@@ -130,7 +131,6 @@ class PhoneStatusBarPolicyTest : SysuiTestCase() {
     private lateinit var ringerModeTracker: RingerModeTracker
     @Mock private lateinit var privacyItemController: PrivacyItemController
     @Mock private lateinit var privacyLogger: PrivacyLogger
-    @Mock private lateinit var fiveGServiceClient: FiveGServiceClient
     @Captor
     private lateinit var alarmCallbackCaptor:
         ArgumentCaptor<NextAlarmController.NextAlarmChangeCallback>
@@ -158,6 +158,8 @@ class PhoneStatusBarPolicyTest : SysuiTestCase() {
         )
         whenever(devicePolicyManager.resources).thenReturn(devicePolicyManagerResources)
         whenever(devicePolicyManagerResources.getString(anyString(), any())).thenReturn("")
+        whenever(kosmos.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_CALLING))
+            .thenReturn(true)
         statusBarPolicy = createStatusBarPolicy()
     }
 
@@ -369,6 +371,7 @@ class PhoneStatusBarPolicyTest : SysuiTestCase() {
     private fun createStatusBarPolicy(): PhoneStatusBarPolicy {
         return PhoneStatusBarPolicy(
             context,
+            kosmos.packageManager,
             iconController,
             commandQueue,
             broadcastDispatcher,
@@ -401,7 +404,6 @@ class PhoneStatusBarPolicyTest : SysuiTestCase() {
             fakeConnectedDisplayStateProvider,
             kosmos.zenModeInteractor,
             kosmos.javaAdapter,
-            fiveGServiceClient,
         )
     }
 

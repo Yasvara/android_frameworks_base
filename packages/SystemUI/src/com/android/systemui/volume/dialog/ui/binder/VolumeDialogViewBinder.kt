@@ -44,6 +44,7 @@ import com.android.systemui.util.view.listenToComputeInternalInsets
 import com.android.systemui.volume.dialog.captions.ui.viewmodel.VolumeDialogCaptionsButtonViewModel
 import com.android.systemui.volume.dialog.dagger.scope.VolumeDialog
 import com.android.systemui.volume.dialog.dagger.scope.VolumeDialogScope
+import com.android.systemui.volume.dialog.settings.ui.viewmodel.VolumeDialogSettingsButtonViewModel
 import com.android.systemui.volume.dialog.shared.model.VolumeDialogVisibilityModel
 import com.android.systemui.volume.dialog.ui.utils.JankListenerFactory
 import com.android.systemui.volume.dialog.ui.utils.suspendAnimate
@@ -75,9 +76,10 @@ constructor(
     @Application context: Context,
     private val viewModel: VolumeDialogViewModel,
     private val captionsButtonViewModel: VolumeDialogCaptionsButtonViewModel,
+    private val settingsButtonViewModel: VolumeDialogSettingsButtonViewModel,
     private val jankListenerFactory: JankListenerFactory,
     private val tracer: VolumeTracer,
-    @VolumeDialog private val viewBinders: List<@JvmSuppressWildcards ViewBinder>,
+    @param:VolumeDialog private val viewBinders: List<@JvmSuppressWildcards ViewBinder>,
 ) {
 
     private val halfOpenedOffsetPx: Float =
@@ -100,6 +102,12 @@ constructor(
         )
     }
 
+    private val mainSliderNoButtonsToggleHorizontalMargin: Int by lazy {
+        context.resources.getDimensionPixelSize(
+            R.dimen.volume_dialog_slider_horizontal_margin_no_buttons
+        )
+    }
+
     private val mainSliderWidth: Int by lazy {
         context.resources.getDimensionPixelSize(R.dimen.volume_dialog_horizontal_slider_width)
     }
@@ -110,7 +118,17 @@ constructor(
         )
     }
 
-    fun CoroutineScope.bind(dialog: Dialog, isVolumeDialogVertical: Boolean = true) {
+    private val mainSliderWidthNoButtons: Int by lazy {
+        context.resources.getDimensionPixelSize(
+            R.dimen.volume_dialog_horizontal_slider_width_no_buttons
+        )
+    }
+
+    fun CoroutineScope.bind(
+        dialog: Dialog,
+        isVolumeDialogVertical: Boolean = true,
+        shouldAnimateVisibility: Boolean = true,
+    ) {
         // Root view of the Volume Dialog.
         val root: ViewGroup = dialog.requireViewById(R.id.volume_dialog)
         val mainSliderContainer: View? = root.findViewById(R.id.volume_dialog_main_slider_container)
@@ -122,7 +140,12 @@ constructor(
             )
             true
         }
-        animateVisibility(root, dialog, viewModel.dialogVisibilityModel)
+        animateVisibility(
+            view = root,
+            dialog = dialog,
+            visibilityModel = viewModel.dialogVisibilityModel,
+            shouldAnimateVisibility = shouldAnimateVisibility,
+        )
 
         viewModel.dialogTitle
             .filter { it.isNotEmpty() }
@@ -188,6 +211,7 @@ constructor(
         view: View,
         dialog: Dialog,
         visibilityModel: Flow<VolumeDialogVisibilityModel>,
+        shouldAnimateVisibility: Boolean,
     ) {
         val isLeft =
             dialog.window?.let { window ->
@@ -199,7 +223,9 @@ constructor(
                     (absGravity and Gravity.START) == Gravity.START
             } ?: false
 
-        view.applyAnimationProgress(FRACTION_HIDE, isLeft)
+        if (shouldAnimateVisibility) {
+            view.applyAnimationProgress(FRACTION_HIDE, isLeft)
+        }
         val animationValueHolder = FloatValueHolder(FRACTION_HIDE)
         val animation: SpringAnimation =
             SpringAnimation(animationValueHolder)
@@ -218,18 +244,25 @@ constructor(
                 when (it) {
                     is VolumeDialogVisibilityModel.Visible -> {
                         tracer.traceVisibilityEnd(it)
-                        junkListener?.let(animation::removeUpdateListener)
-                        junkListener =
-                            jankListenerFactory.show(view).also(animation::addUpdateListener)
-                        animation.suspendAnimate(FRACTION_SHOW)
+                        if (shouldAnimateVisibility) {
+                            junkListener?.let(animation::removeUpdateListener)
+                            junkListener =
+                                jankListenerFactory.show(view).also(animation::addUpdateListener)
+                            animation.suspendAnimate(FRACTION_SHOW)
+                        } else {
+                            view.alpha = 1f
+                            view.translationX = 0f
+                        }
                     }
 
                     is VolumeDialogVisibilityModel.Dismissed -> {
                         tracer.traceVisibilityEnd(it)
-                        junkListener?.let(animation::removeUpdateListener)
-                        junkListener =
-                            jankListenerFactory.dismiss(view).also(animation::addUpdateListener)
-                        animation.suspendAnimate(FRACTION_HIDE)
+                        if (shouldAnimateVisibility) {
+                            junkListener?.let(animation::removeUpdateListener)
+                            junkListener =
+                                jankListenerFactory.dismiss(view).also(animation::addUpdateListener)
+                            animation.suspendAnimate(FRACTION_HIDE)
+                        }
                         dialog.dismiss()
                     }
 
@@ -272,19 +305,48 @@ constructor(
             mainSliderVerticalMargin
         }
 
-    private fun getSliderHorizontalMargin(): Int =
-        if (Flags.captionsToggleInVolumeDialogV1() && captionsButtonViewModel.isVisible.value) {
+    private fun getSliderHorizontalMargin(): Int {
+        val isCaptionsButtonVisible =
+            Flags.captionsToggleInVolumeDialogV1() && captionsButtonViewModel.isVisible.value
+        val isSettingsButtonVisible = settingsButtonViewModel.isVisible.value
+
+        // Edge case where no buttons are shown
+        if (
+            Flags.volumeDialogHorizontalNoButtons() &&
+                !isCaptionsButtonVisible &&
+                !isSettingsButtonVisible
+        ) {
+            return mainSliderNoButtonsToggleHorizontalMargin
+        }
+
+        return if (isCaptionsButtonVisible) {
             mainSliderWithCaptionsToggleHorizontalMargin
         } else {
             mainSliderHorizontalMargin
         }
+    }
 
-    private fun getSliderWidth(): Int =
-        if (Flags.captionsToggleInVolumeDialogV1() && captionsButtonViewModel.isVisible.value) {
+    private fun getSliderWidth(): Int {
+
+        val isCaptionsButtonVisible =
+            Flags.captionsToggleInVolumeDialogV1() && captionsButtonViewModel.isVisible.value
+        val isSettingsButtonVisible = settingsButtonViewModel.isVisible.value
+
+        // Edge case where no buttons are shown
+        if (
+            Flags.volumeDialogHorizontalNoButtons() &&
+                !isCaptionsButtonVisible &&
+                !isSettingsButtonVisible
+        ) {
+            return mainSliderWidthNoButtons
+        }
+
+        return if (isCaptionsButtonVisible) {
             mainSliderWidthWithCaptions
         } else {
             mainSliderWidth
         }
+    }
 
     private class Accessibility(private val viewModel: VolumeDialogViewModel) :
         View.AccessibilityDelegate() {

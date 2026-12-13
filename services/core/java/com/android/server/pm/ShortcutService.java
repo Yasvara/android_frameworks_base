@@ -16,11 +16,13 @@
 package com.android.server.pm;
 
 import static android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS;
+import static android.content.pm.Flags.enablePendingRestoreShortcutSyncSuppression;
 
 import static com.android.server.pm.ShortcutUser.DIRECTORY_LAUNCHERS;
 import static com.android.server.pm.ShortcutUser.DIRECTORY_PACKAGES;
 
 import android.Manifest.permission;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -153,6 +155,7 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -404,6 +407,18 @@ public class ShortcutService extends IShortcutService.Stub {
     @GuardedBy("mServiceLock")
     private IntArray mDirtyUserIds = new IntArray();
 
+    @GuardedBy("mServiceLock")
+    private final SparseArray<ArraySet<String>> mPendingRestorePackages = new SparseArray<>();
+
+    @GuardedBy("mServiceLock")
+    private boolean isPendingRestoreL(@NonNull String packageName, @UserIdInt int userId) {
+        if (!enablePendingRestoreShortcutSyncSuppression()) {
+            return false;
+        }
+        final ArraySet<String> pendingPackages = mPendingRestorePackages.get(userId);
+        return pendingPackages != null && pendingPackages.contains(packageName);
+    }
+
     private final AtomicBoolean mBootCompleted = new AtomicBoolean();
     private final AtomicBoolean mShutdown = new AtomicBoolean();
 
@@ -464,7 +479,7 @@ public class ShortcutService extends IShortcutService.Stub {
     static final int OPERATION_ADD = 1;
     static final int OPERATION_UPDATE = 2;
 
-    /** @hide */
+    @Hide
     @IntDef(value = {
             OPERATION_SET,
             OPERATION_ADD,
@@ -825,6 +840,9 @@ public class ShortcutService extends IShortcutService.Stub {
 
         // Unload
         mUsers.delete(userId);
+        if (enablePendingRestoreShortcutSyncSuppression()) {
+            mPendingRestorePackages.remove(userId);
+        }
     }
 
     /** Return the base state file name */
@@ -1013,8 +1031,8 @@ public class ShortcutService extends IShortcutService.Stub {
         writeTagValue(out, tag, name.flattenToString());
     }
 
-    static void writeTagExtra(TypedXmlSerializer out, String tag, PersistableBundle bundle)
-            throws IOException, XmlPullParserException {
+    static void writeTagExtra(TypedXmlSerializer out, String tag,
+            @Nullable PersistableBundle bundle) throws IOException, XmlPullParserException {
         if (bundle == null) return;
 
         out.startTag(null, tag);
@@ -1022,7 +1040,7 @@ public class ShortcutService extends IShortcutService.Stub {
         out.endTag(null, tag);
     }
 
-    static void writeAttr(TypedXmlSerializer out, String name, CharSequence value)
+    static void writeAttr(TypedXmlSerializer out, String name, @Nullable CharSequence value)
             throws IOException {
         if (TextUtils.isEmpty(value)) return;
 
@@ -1041,13 +1059,14 @@ public class ShortcutService extends IShortcutService.Stub {
         }
     }
 
-    static void writeAttr(TypedXmlSerializer out, String name, ComponentName comp)
+    static void writeAttr(TypedXmlSerializer out, String name, @Nullable ComponentName comp)
             throws IOException {
         if (comp == null) return;
         writeAttr(out, name, comp.flattenToString());
     }
 
-    static void writeAttr(TypedXmlSerializer out, String name, Intent intent) throws IOException {
+    static void writeAttr(TypedXmlSerializer out, String name, @Nullable Intent intent)
+            throws IOException {
         if (intent == null) return;
 
         writeAttr(out, name, intent.toUri(/* flags =*/ 0));
@@ -1192,7 +1211,7 @@ public class ShortcutService extends IShortcutService.Stub {
                 injectFinishWrite(file, os);
 
                 // Remove all dangling bitmap files.
-                cleanupDanglingBitmapDirectoriesLocked(userId);
+                cleanupDanglingBitmapDirectories(userId);
             } catch (XmlPullParserException | IOException e) {
                 Slog.w(TAG, "Failed to write to file " + file, e);
                 file.failWrite(os);
@@ -1532,43 +1551,44 @@ public class ShortcutService extends IShortcutService.Stub {
     /**
      * Remove dangling bitmap files for a user.
      *
-     * Note this method must be called with the lock held after calling
-     * {@link ShortcutBitmapSaver#waitForAllSavesLocked()} to make sure there's no pending bitmap
-     * saves are going on.
+     * Note this method handles its own synchronization on {@link #mServiceLock}. It should be
+     * called after ensuring there are no pending bitmap saves (e.g. by calling
+     * {@link ShortcutBitmapSaver#waitForAllSavesLocked()}).
      */
     @VisibleForTesting
-    @GuardedBy("mServiceLock")
-    void cleanupDanglingBitmapDirectoriesLocked(@UserIdInt int userId) {
-        if (DEBUG) {
-            Slog.d(TAG, "cleanupDanglingBitmaps: userId=" + userId);
-        }
-        final long start = getStatStartTime();
-
-        final ShortcutUser user = getUserShortcutsLocked(userId);
-
-        final File bitmapDir = getUserBitmapFilePath(userId);
-        final File[] children = bitmapDir.listFiles();
-        if (children == null) {
-            return;
-        }
-        for (File child : children) {
-            if (!child.isDirectory()) {
-                continue;
-            }
-            final String packageName = child.getName();
+    void cleanupDanglingBitmapDirectories(@UserIdInt int userId) {
+        synchronized (mServiceLock) {
             if (DEBUG) {
-                Slog.d(TAG, "cleanupDanglingBitmaps: Found directory=" + packageName);
+                Slog.d(TAG, "cleanupDanglingBitmaps: userId=" + userId);
             }
-            if (!user.hasPackage(packageName)) {
-                if (DEBUG) {
-                    Slog.d(TAG, "Removing dangling bitmap directory: " + packageName);
+            final long start = getStatStartTime();
+
+            final ShortcutUser user = getUserShortcutsLocked(userId);
+
+            final File bitmapDir = getUserBitmapFilePath(userId);
+            final File[] children = bitmapDir.listFiles();
+            if (children == null) {
+                return;
+            }
+            for (File child : children) {
+                if (!child.isDirectory()) {
+                    continue;
                 }
-                cleanupBitmapsForPackage(userId, packageName);
-            } else {
-                user.getPackageShortcuts(packageName).cleanupDanglingBitmapFiles(child);
+                final String packageName = child.getName();
+                if (DEBUG) {
+                    Slog.d(TAG, "cleanupDanglingBitmaps: Found directory=" + packageName);
+                }
+                if (!user.hasPackage(packageName)) {
+                    if (DEBUG) {
+                        Slog.d(TAG, "Removing dangling bitmap directory: " + packageName);
+                    }
+                    cleanupBitmapsForPackage(userId, packageName);
+                } else {
+                    user.getPackageShortcuts(packageName).cleanupDanglingBitmapFiles(child);
+                }
             }
+            logDurationStat(Stats.CLEANUP_DANGLING_BITMAPS, start);
         }
-        logDurationStat(Stats.CLEANUP_DANGLING_BITMAPS, start);
     }
 
     @VisibleForTesting
@@ -1838,7 +1858,7 @@ public class ShortcutService extends IShortcutService.Stub {
                 "Ephemeral apps can't use ShortcutManager");
     }
 
-    private void verifyShortcutInfoPackage(String callerPackage, ShortcutInfo si) {
+    private void verifyShortcutInfoPackage(String callerPackage, @Nullable ShortcutInfo si) {
         if (si == null) {
             return;
         }
@@ -1969,6 +1989,9 @@ public class ShortcutService extends IShortcutService.Stub {
                     if (!isUserUnlockedL(userId)) {
                         return;
                     }
+                    if (isPendingRestoreL(packageName, userId)) {
+                        return;
+                    }
 
                     copy = new ArrayList<>(mListeners);
                 }
@@ -1993,6 +2016,9 @@ public class ShortcutService extends IShortcutService.Stub {
                 final ArrayList<LauncherApps.ShortcutChangeCallback> copy;
                 synchronized (mServiceLock) {
                     if (!isUserUnlockedL(userId)) {
+                        return;
+                    }
+                    if (isPendingRestoreL(packageName, userId)) {
                         return;
                     }
 
@@ -2132,7 +2158,7 @@ public class ShortcutService extends IShortcutService.Stub {
      * @param si the shortcut to sanitize.
      * @return the sanitized shortcut (may be trimmed).
      */
-    private ShortcutInfo sanitizeShortcutSize(ShortcutInfo si) {
+    private ShortcutInfo sanitizeShortcutSize(@Nullable ShortcutInfo si) {
         if (si == null) {
             return null;
         }
@@ -2579,9 +2605,9 @@ public class ShortcutService extends IShortcutService.Stub {
                 injectBinderCallingPid(), injectBinderCallingUid());
     }
 
-    private boolean requestPinItem(String callingPackage, int userId, ShortcutInfo shortcut,
-            AppWidgetProviderInfo appWidget, Bundle extras, IntentSender resultIntent,
-            int callingPid, int callingUid) {
+    private boolean requestPinItem(String callingPackage, int userId,
+            @Nullable ShortcutInfo shortcut, AppWidgetProviderInfo appWidget, Bundle extras,
+            IntentSender resultIntent, int callingPid, int callingUid) {
         verifyCaller(callingPackage, userId);
         if (shortcut == null || !injectHasAccessShortcutsPermission(
                 callingPid, callingUid)) {
@@ -2625,7 +2651,8 @@ public class ShortcutService extends IShortcutService.Stub {
 
     @Override
     public void disableShortcuts(String packageName, List shortcutIds,
-            CharSequence disabledMessage, int disabledMessageResId, @UserIdInt int userId) {
+            @Nullable CharSequence disabledMessage, int disabledMessageResId,
+            @UserIdInt int userId) {
         verifyCaller(packageName, userId);
         Objects.requireNonNull(shortcutIds, "shortcutIds must be provided");
         List<ShortcutInfo> changedShortcuts = null;
@@ -3208,6 +3235,7 @@ public class ShortcutService extends IShortcutService.Stub {
         }
     }
 
+
     /**
      * Entry point from {@link LauncherApps}.
      */
@@ -3218,7 +3246,8 @@ public class ShortcutService extends IShortcutService.Stub {
                 @NonNull String callingPackage, long changedSince,
                 @Nullable String packageName, @Nullable List<String> shortcutIds,
                 @Nullable List<LocusId> locusIds, @Nullable ComponentName componentName,
-                int queryFlags, int userId, int callingPid, int callingUid) {
+                @Nullable String prefix, int queryFlags, int userId, int callingPid,
+                int callingUid) {
             if (DEBUG_REBOOT) {
                 Slog.d(TAG, "Getting shortcuts for launcher= " + callingPackage
                         + "userId=" + userId + " pkg=" + packageName);
@@ -3247,7 +3276,7 @@ public class ShortcutService extends IShortcutService.Stub {
                 if (packageName != null) {
                     getShortcutsInnerLocked(launcherUserId,
                             callingPackage, packageName, shortcutIds, locusIds, changedSince,
-                            componentName, queryFlags, userId, ret, cloneFlag,
+                            componentName, prefix, queryFlags, userId, ret, cloneFlag,
                             callingPid, callingUid);
                 } else {
                     final List<String> shortcutIdsF = shortcutIds;
@@ -3255,8 +3284,8 @@ public class ShortcutService extends IShortcutService.Stub {
                     getUserShortcutsLocked(userId).forAllPackages(p -> {
                         getShortcutsInnerLocked(launcherUserId,
                                 callingPackage, p.getPackageName(), shortcutIdsF, locusIdsF,
-                                changedSince, componentName, queryFlags, userId, ret, cloneFlag,
-                                callingPid, callingUid);
+                                changedSince, componentName, prefix, queryFlags, userId, ret,
+                                cloneFlag, callingPid, callingUid);
                     });
                 }
             }
@@ -3267,7 +3296,7 @@ public class ShortcutService extends IShortcutService.Stub {
         private void getShortcutsInnerLocked(int launcherUserId, @NonNull String callingPackage,
                 @Nullable String packageName, @Nullable List<String> shortcutIds,
                 @Nullable List<LocusId> locusIds, long changedSince,
-                @Nullable ComponentName componentName, int queryFlags,
+                @Nullable ComponentName componentName, @Nullable String prefix, int queryFlags,
                 int userId, ArrayList<ShortcutInfo> ret, int cloneFlag,
                 int callingPid, int callingUid) {
             final ArraySet<String> ids = shortcutIds == null ? null
@@ -3292,14 +3321,14 @@ public class ShortcutService extends IShortcutService.Stub {
             queryFlags |= (getPinnedByAnyLauncher ? ShortcutQuery.FLAG_MATCH_PINNED : 0);
 
             final Predicate<ShortcutInfo> filter = getFilterFromQuery(ids, locusIds, changedSince,
-                    componentName, queryFlags, getPinnedByAnyLauncher);
+                    componentName, prefix, queryFlags, getPinnedByAnyLauncher);
             p.findAll(ret, filter, cloneFlag, callingPackage, launcherUserId,
                         getPinnedByAnyLauncher);
         }
 
         private Predicate<ShortcutInfo> getFilterFromQuery(@Nullable ArraySet<String> ids,
                 @Nullable List<LocusId> locusIds, long changedSince,
-                @Nullable ComponentName componentName, int queryFlags,
+                @Nullable ComponentName componentName, @Nullable String prefix, int queryFlags,
                 boolean getPinnedByAnyLauncher) {
             final ArraySet<LocusId> locIds = locusIds == null ? null
                     : new ArraySet<>(locusIds);
@@ -3308,6 +3337,12 @@ public class ShortcutService extends IShortcutService.Stub {
             final boolean matchPinned = (queryFlags & ShortcutQuery.FLAG_MATCH_PINNED) != 0;
             final boolean matchManifest = (queryFlags & ShortcutQuery.FLAG_MATCH_MANIFEST) != 0;
             final boolean matchCached = (queryFlags & ShortcutQuery.FLAG_MATCH_CACHED) != 0;
+
+            final ShortcutInfoPrefixMatcher prefixMatcher = isStringLengthValid(prefix)
+                    ? new ShortcutInfoPrefixMatcher(prefix,
+                            mContext.getResources().getConfiguration().getLocales().get(0))
+                    : null;
+
             return si -> {
                 if (si.getLastChangedTimestamp() < changedSince) {
                     return false;
@@ -3321,6 +3356,13 @@ public class ShortcutService extends IShortcutService.Stub {
                 if (componentName != null) {
                     if (si.getActivity() != null
                             && !si.getActivity().equals(componentName)) {
+                        return false;
+                    }
+                }
+                if (prefixMatcher != null) {
+                    boolean matches = prefixMatcher.matches(si.getShortLabel())
+                            || prefixMatcher.matches(si.getLongLabel());
+                    if (!matches) {
                         return false;
                     }
                 }
@@ -3338,6 +3380,28 @@ public class ShortcutService extends IShortcutService.Stub {
                 }
                 return false;
             };
+        }
+
+        private boolean isStringLengthValid(@Nullable String query) {
+            if (query == null) {
+                return false;
+            }
+            final String text = query.trim();
+            if (text.isEmpty()) {
+                return false;
+            }
+            if (text.length() > 1) {
+                return true;
+            }
+            // Extract the exact Unicode code point of the single character
+            int codePoint = text.codePointAt(0);
+            Character.UnicodeScript script = Character.UnicodeScript.of(codePoint);
+            // Check if it belongs to any CJK script OR is an ideograph
+            return Character.isIdeographic(codePoint)
+                    || script == Character.UnicodeScript.HAN
+                    || script == Character.UnicodeScript.HIRAGANA
+                    || script == Character.UnicodeScript.KATAKANA
+                    || script == Character.UnicodeScript.HANGUL;
         }
 
         @Override
@@ -3397,6 +3461,13 @@ public class ShortcutService extends IShortcutService.Stub {
             synchronized (mServiceLock) {
                 throwIfUserLockedL(userId);
                 throwIfUserLockedL(launcherUserId);
+
+                if (isPendingRestoreL(callingPackage, launcherUserId)
+                        || isPendingRestoreL(packageName, userId)) {
+                    Slog.i(TAG, "Ignoring pinShortcuts due to pending restore. launcher="
+                            + callingPackage + " pkg=" + packageName);
+                    return;
+                }
 
                 final ShortcutLauncher launcher =
                         getLauncherShortcutsLocked(callingPackage, userId, launcherUserId);
@@ -3803,6 +3874,22 @@ public class ShortcutService extends IShortcutService.Stub {
                 }
             }
             return true;
+        }
+
+        @Override
+        public void systemRestoreStarting(@NonNull Collection<String> packages,
+                @UserIdInt int userId) {
+            ShortcutService.this.systemRestoreStarting(packages, userId);
+        }
+
+        @Override
+        public void systemRestoreFinished(@UserIdInt int userId) {
+            ShortcutService.this.systemRestoreFinished(userId);
+        }
+
+        @Override
+        public void packageRestoreFinished(@NonNull String packageName, @UserIdInt int userId) {
+            ShortcutService.this.packageRestoreFinished(packageName, userId);
         }
     }
 
@@ -4572,7 +4659,7 @@ public class ShortcutService extends IShortcutService.Stub {
         return mUserManagerInternal.getProfileParentId(userId);
     }
 
-    void injectSendIntentSender(IntentSender intentSender, Intent extras) {
+    void injectSendIntentSender(@Nullable IntentSender intentSender, Intent extras) {
         if (intentSender == null) {
             return;
         }
@@ -4693,10 +4780,52 @@ public class ShortcutService extends IShortcutService.Stub {
         injectSaveUser(userId);
     }
 
+    void systemRestoreStarting(@NonNull Collection<String> packages, @UserIdInt int userId) {
+        if (!enablePendingRestoreShortcutSyncSuppression()) {
+            return;
+        }
+        synchronized (mServiceLock) {
+            ArraySet<String> pending = mPendingRestorePackages.get(userId);
+            if (pending == null) {
+                pending = new ArraySet<>();
+                mPendingRestorePackages.put(userId, pending);
+            }
+            pending.addAll(packages);
+        }
+    }
+
+    void systemRestoreFinished(@UserIdInt int userId) {
+        if (!enablePendingRestoreShortcutSyncSuppression()) {
+            return;
+        }
+        synchronized (mServiceLock) {
+            mPendingRestorePackages.remove(userId);
+        }
+    }
+
+    void packageRestoreFinished(@NonNull String packageName, @UserIdInt int userId) {
+        if (!enablePendingRestoreShortcutSyncSuppression()) {
+            return;
+        }
+        boolean removed = false;
+        synchronized (mServiceLock) {
+            final ArraySet<String> pending = mPendingRestorePackages.get(userId);
+            if (pending != null) {
+                removed = pending.remove(packageName);
+                if (pending.isEmpty()) {
+                    mPendingRestorePackages.remove(userId);
+                }
+            }
+        }
+        if (removed) {
+            notifyListeners(packageName, userId);
+        }
+    }
+
     // === Dump ===
 
     @Override
-    public void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
+    public void dump(FileDescriptor fd, PrintWriter pw, @Nullable String[] args) {
         if (!DumpUtils.checkDumpAndUsageStatsPermission(mContext, TAG, pw)) return;
         dumpNoCheck(fd, pw, args);
     }
@@ -4724,7 +4853,7 @@ public class ShortcutService extends IShortcutService.Stub {
         }
     }
 
-    private static DumpFilter parseDumpArgs(String[] args) {
+    private static DumpFilter parseDumpArgs(@Nullable String[] args) {
         final DumpFilter filter = new DumpFilter();
         if (args == null) {
             return filter;
@@ -4960,6 +5089,20 @@ public class ShortcutService extends IShortcutService.Stub {
                 }
             }
 
+            if (mPendingRestorePackages.size() > 0) {
+                pw.println("  Pending restore packages:");
+                for (int i = 0; i < mPendingRestorePackages.size(); i++) {
+                    final int userId = mPendingRestorePackages.keyAt(i);
+                    if (filter.isUserMatch(userId)) {
+                        pw.print("    User ");
+                        pw.print(userId);
+                        pw.print(": ");
+                        pw.println(mPendingRestorePackages.valueAt(i));
+                    }
+                }
+                pw.println();
+            }
+
             for (int i = 0; i < mShortcutNonPersistentUsers.size(); i++) {
                 final ShortcutNonPersistentUser user = mShortcutNonPersistentUsers.valueAt(i);
                 if (filter.isUserMatch(user.getUserId())) {
@@ -5037,8 +5180,9 @@ public class ShortcutService extends IShortcutService.Stub {
     // === Shell support ===
 
     @Override
-    public void onShellCommand(FileDescriptor in, FileDescriptor out, FileDescriptor err,
-            String[] args, ShellCallback callback, ResultReceiver resultReceiver) {
+    public void onShellCommand(@Nullable FileDescriptor in, @Nullable FileDescriptor out,
+            @Nullable FileDescriptor err, String[] args, @Nullable ShellCallback callback,
+            ResultReceiver resultReceiver) {
 
         enforceShell();
 
@@ -5094,7 +5238,7 @@ public class ShortcutService extends IShortcutService.Stub {
         }
 
         @Override
-        public int onCommand(String cmd) {
+        public int onCommand(@Nullable String cmd) {
             if (cmd == null) {
                 return handleDefaultCommands(cmd);
             }
@@ -5361,7 +5505,7 @@ public class ShortcutService extends IShortcutService.Stub {
     }
 
     // Injection point.
-    void wtf(String message, Throwable e) {
+    void wtf(String message, @Nullable Throwable e) {
         if (e == null) {
             e = new RuntimeException("Stacktrace");
         }
@@ -5543,7 +5687,8 @@ public class ShortcutService extends IShortcutService.Stub {
      * 3- Reloads the final list to get the latest flags.
      */
     private List<ShortcutInfo> prepareChangedShortcuts(ArraySet<String> changedIds,
-            ArraySet<String> newIds, List<ShortcutInfo> deletedList, final ShortcutPackage ps) {
+            ArraySet<String> newIds, List<ShortcutInfo> deletedList,
+            @Nullable final ShortcutPackage ps) {
         if (ps == null) {
             // This can happen when package restore is not finished yet.
             return null;

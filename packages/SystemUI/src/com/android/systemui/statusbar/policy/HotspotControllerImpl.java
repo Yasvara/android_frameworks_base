@@ -22,9 +22,6 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.TetheringManager;
 import android.net.TetheringManager.TetheringRequest;
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-import android.net.wifi.ScanResult;
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
 import android.net.wifi.WifiClient;
 import android.net.wifi.WifiManager;
 import android.os.Handler;
@@ -130,8 +127,7 @@ public class HotspotControllerImpl implements HotspotController, WifiManager.Sof
      */
     @Override
     public boolean isHotspotSupported() {
-        return mIsTetheringSupportedConfig && mIsTetheringSupported && mHasTetherableWifiRegexs
-                && UserManager.get(mContext).isUserAdmin(mUserTracker.getUserId());
+        return mIsTetheringSupportedConfig && mIsTetheringSupported && mHasTetherableWifiRegexs;
     }
 
     public void dump(PrintWriter pw, String[] args) {
@@ -176,10 +172,7 @@ public class HotspotControllerImpl implements HotspotController, WifiManager.Sof
                     // on the Main Handler. In order to always update the callback on added, we
                     // make this call when adding callbacks after the first.
                     mMainHandler.post(() ->
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-                            callback.onHotspotChanged(isHotspotEnabled(), mNumConnectedDevices,
-                                                          getHotspotWifiStandard()));
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
+                            callback.onHotspotChanged(isHotspotEnabled(), mNumConnectedDevices));
                 }
             }
         }
@@ -202,12 +195,6 @@ public class HotspotControllerImpl implements HotspotController, WifiManager.Sof
         return mHotspotState == WifiManager.WIFI_AP_STATE_ENABLED;
     }
 
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-    public int getHotspotWifiStandard() {
-        return ScanResult.WIFI_STANDARD_LEGACY;
-    }
-
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
     @Override
     public boolean isHotspotTransient() {
         return mWaitingForTerminalState || (mHotspotState == WifiManager.WIFI_AP_STATE_ENABLING);
@@ -254,10 +241,7 @@ public class HotspotControllerImpl implements HotspotController, WifiManager.Sof
             list = new ArrayList<>(mCallbacks);
         }
         for (Callback callback : list) {
-// QTI_BEGIN: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
-            callback.onHotspotChanged(isHotspotEnabled(), mNumConnectedDevices,
-                                          getHotspotWifiStandard());
-// QTI_END: 2020-04-22: WLAN: wifi: refactor Wi-Fi generation UI enhancements
+            callback.onHotspotChanged(isHotspotEnabled(), mNumConnectedDevices);
         }
     }
 

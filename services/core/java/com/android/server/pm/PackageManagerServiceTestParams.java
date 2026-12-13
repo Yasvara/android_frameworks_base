@@ -33,7 +33,6 @@ import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.content.om.OverlayConfig;
 import com.android.internal.pm.parsing.PackageParser2;
 import com.android.server.pm.dex.ArtManagerService;
-import com.android.server.pm.dex.DynamicCodeLogger;
 import com.android.server.pm.permission.LegacyPermissionManagerInternal;
 import com.android.server.pm.pkg.AndroidPackage;
 
@@ -49,7 +48,6 @@ public final class PackageManagerServiceTestParams {
     public @Nullable String configuratorPackage;
     public int defParseFlags;
     public DefaultAppProvider defaultAppProvider;
-    public DynamicCodeLogger dynamicCodeLogger;
     public List<ScanPartition> dirsToScanAsSystem;
     public boolean factoryTest;
     public ArrayMap<String, FeatureInfo> availableFeatures;
@@ -82,7 +80,6 @@ public final class PackageManagerServiceTestParams {
     public @NonNull String requiredPermissionControllerPackage;
     public @NonNull String requiredUninstallerPackage;
     public @NonNull String[] requiredVerifierPackages;
-    public @Nullable String optionalVerifierPackage;
     public String[] separateProcesses;
     public @NonNull String servicesExtensionPackageName;
     public @Nullable String setupWizardPackage;

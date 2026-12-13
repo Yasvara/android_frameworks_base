@@ -42,9 +42,9 @@ import androidx.test.filters.SmallTest;
 import com.android.settingslib.graph.SignalDrawable;
 import com.android.settingslib.mobile.TelephonyIcons;
 import com.android.settingslib.net.DataUsageController;
-import com.android.systemui.res.R;
 import com.android.systemui.dump.DumpManager;
 import com.android.systemui.log.LogBuffer;
+import com.android.systemui.res.R;
 import com.android.systemui.shade.domain.interactor.ShadeModeInteractor;
 import com.android.systemui.statusbar.pipeline.StatusBarPipelineFlags;
 import com.android.systemui.statusbar.policy.DeviceProvisionedController;
@@ -92,6 +92,7 @@ public class NetworkControllerSignalTest extends NetworkControllerBaseTest {
                 mWifiStatusTrackerFactory,
                 mMobileFactory,
                 mMainHandler,
+                mock(DumpManager.class),
                 mock(LogBuffer.class),
                 mock(ShadeModeInteractor.class)
         );
@@ -130,6 +131,7 @@ public class NetworkControllerSignalTest extends NetworkControllerBaseTest {
                 mWifiStatusTrackerFactory,
                 mMobileFactory,
                 mMainHandler,
+                mock(DumpManager.class),
                 mock(LogBuffer.class),
                 mock(ShadeModeInteractor.class));
         TestableLooper.get(this).processAllMessages();
@@ -166,6 +168,7 @@ public class NetworkControllerSignalTest extends NetworkControllerBaseTest {
                 mWifiStatusTrackerFactory,
                 mMobileFactory,
                 mMainHandler,
+                mock(DumpManager.class),
                 mock(LogBuffer.class),
                 mock(ShadeModeInteractor.class));
         setupNetworkController();
@@ -205,6 +208,7 @@ public class NetworkControllerSignalTest extends NetworkControllerBaseTest {
                 mWifiStatusTrackerFactory,
                 mMobileFactory,
                 mMainHandler,
+                mock(DumpManager.class),
                 mock(LogBuffer.class),
                 mock(ShadeModeInteractor.class));
         mNetworkController.registerListeners();
@@ -292,6 +296,7 @@ public class NetworkControllerSignalTest extends NetworkControllerBaseTest {
                 mWifiStatusTrackerFactory,
                 mMobileFactory,
                 mMainHandler,
+                mock(DumpManager.class),
                 mock(LogBuffer.class),
                 mock(ShadeModeInteractor.class));
         setupNetworkController();

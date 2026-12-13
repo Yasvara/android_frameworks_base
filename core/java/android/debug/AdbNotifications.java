@@ -16,6 +16,7 @@
 
 package android.debug;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.ActivityOptions;
@@ -33,8 +34,8 @@ import com.android.internal.notification.SystemNotificationChannels;
 
 /**
  * Utility class for building adb notifications.
- * @hide
  */
+@Hide
 public final class AdbNotifications {
     /**
      * Notification channel for tv types.

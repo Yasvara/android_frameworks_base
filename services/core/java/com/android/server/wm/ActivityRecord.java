@@ -13,11 +13,6 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-/*
- * Changes from Qualcomm Innovation Center, Inc. are provided under the following license:
- * Copyright (c) 2025 Qualcomm Innovation Center, Inc. All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
- */
 
 package com.android.server.wm;
 
@@ -60,14 +55,11 @@ import static android.content.Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS;
 import static android.content.Intent.FLAG_ACTIVITY_NEW_DOCUMENT;
 import static android.content.Intent.FLAG_ACTIVITY_NO_HISTORY;
 import static android.content.Intent.FLAG_ACTIVITY_RETAIN_IN_RECENTS;
-import static android.content.pm.ActivityInfo.CONFIG_ASSETS_PATHS;
-import static android.content.pm.ActivityInfo.CONFIG_DENSITY;
 import static android.content.pm.ActivityInfo.CONFIG_ORIENTATION;
-import static android.content.pm.ActivityInfo.CONFIG_RESOURCES_UNUSED;
 import static android.content.pm.ActivityInfo.CONFIG_SCREEN_LAYOUT;
 import static android.content.pm.ActivityInfo.CONFIG_SCREEN_SIZE;
 import static android.content.pm.ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE;
-import static android.content.pm.ActivityInfo.CONFIG_UI_MODE;
+import static android.content.pm.ActivityInfo.SIZE_CONFIG_MASK;
 import static android.content.pm.ActivityInfo.CONFIG_WINDOW_CONFIGURATION;
 import static android.content.pm.ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS;
 import static android.content.pm.ActivityInfo.FLAG_IMMERSIVE;
@@ -98,41 +90,7 @@ import static android.content.res.Configuration.EMPTY;
 import static android.content.res.Configuration.ORIENTATION_LANDSCAPE;
 import static android.content.res.Configuration.ORIENTATION_PORTRAIT;
 import static android.content.res.Configuration.ORIENTATION_UNDEFINED;
-import static android.content.res.Configuration.UI_MODE_TYPE_DESK;
-import static android.content.res.Configuration.UI_MODE_TYPE_MASK;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.ALL_DRAWN;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.APP_STOPPED;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.CLIENT_VISIBLE;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.ENABLE_RECENTS_SCREENSHOT;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.FILLS_PARENT;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.FRONT_OF_TASK;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.IS_ANIMATING;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.LAST_DROP_INPUT_MODE;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.NAME;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.NUM_DRAWN_WINDOWS;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.NUM_INTERESTING_WINDOWS;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.OVERRIDE_ORIENTATION;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.PIP_AUTO_ENTER_ENABLED;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.PROC_ID;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.PROVIDES_MAX_BOUNDS;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.REPORTED_DRAWN;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.REPORTED_VISIBLE;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.REQUEST_OPEN_IN_BROWSER_EDUCATION_TIMESTAMP;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.STARTING_DISPLAYED;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.STARTING_MOVED;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.STARTING_WINDOW;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.STATE;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.TRANSLUCENT;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.VISIBLE;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.VISIBLE_REQUESTED;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.VISIBLE_SET_FROM_TRANSFERRED_STARTING_WINDOW;
-import static android.internal.perfetto.protos.Windowmanagerservice.ActivityRecordProto.WINDOW_TOKEN;
-import static android.internal.perfetto.protos.Windowmanagerservice.IdentifierProto.HASH_CODE;
-import static android.internal.perfetto.protos.Windowmanagerservice.IdentifierProto.TITLE;
-import static android.internal.perfetto.protos.Windowmanagerservice.IdentifierProto.USER_ID;
-import static android.internal.perfetto.protos.Windowmanagerservice.WindowContainerChildProto.ACTIVITY;
 import static android.os.Build.VERSION_CODES.HONEYCOMB;
-import static android.os.Build.VERSION_CODES.O;
 import static android.os.InputConstants.DEFAULT_DISPATCHING_TIMEOUT_MILLIS;
 import static android.os.Process.SYSTEM_UID;
 import static android.view.Display.INVALID_DISPLAY;
@@ -163,6 +121,37 @@ import static com.android.internal.protolog.WmProtoLogGroups.WM_DEBUG_STATES;
 import static com.android.internal.protolog.WmProtoLogGroups.WM_DEBUG_SWITCH;
 import static com.android.internal.protolog.WmProtoLogGroups.WM_DEBUG_WINDOW_TRANSITIONS;
 import static com.android.internal.protolog.WmProtoLogGroups.WM_DEBUG_WINDOW_TRANSITIONS_MIN;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.ALL_DRAWN;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.APP_STOPPED;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.CLIENT_VISIBLE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.ENABLE_RECENTS_SCREENSHOT;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.FILLS_PARENT;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.FRONT_OF_TASK;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.IS_ANIMATING;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.LAST_DROP_INPUT_MODE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.NAME;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.NUM_DRAWN_WINDOWS;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.NUM_INTERESTING_WINDOWS;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.OVERRIDE_ORIENTATION;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.PIP_AUTO_ENTER_ENABLED;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.PROC_ID;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.PROVIDES_MAX_BOUNDS;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.REPORTED_DRAWN;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.REPORTED_VISIBLE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.REQUEST_OPEN_IN_BROWSER_EDUCATION_TIMESTAMP;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.STARTING_DISPLAYED;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.STARTING_MOVED;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.STARTING_WINDOW;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.STATE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.TRANSLUCENT;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.VISIBLE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.VISIBLE_REQUESTED;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.VISIBLE_SET_FROM_TRANSFERRED_STARTING_WINDOW;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.ActivityRecordProto.WINDOW_TOKEN;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.IdentifierProto.HASH_CODE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.IdentifierProto.TITLE;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.IdentifierProto.USER_ID;
+import static com.android.internal.tracing.winscope.protos.Windowmanagerservice.WindowContainerChildProto.ACTIVITY;
 import static com.android.internal.util.FrameworkStatsLog.APP_COMPAT_STATE_CHANGED__STATE__LETTERBOXED_FOR_ASPECT_RATIO;
 import static com.android.internal.util.FrameworkStatsLog.APP_COMPAT_STATE_CHANGED__STATE__LETTERBOXED_FOR_FIXED_ORIENTATION;
 import static com.android.internal.util.FrameworkStatsLog.APP_COMPAT_STATE_CHANGED__STATE__LETTERBOXED_FOR_SIZE_COMPAT_MODE;
@@ -186,7 +175,6 @@ import static com.android.server.wm.ActivityTaskManagerDebugConfig.DEBUG_SWITCH;
 import static com.android.server.wm.ActivityTaskManagerDebugConfig.DEBUG_TRANSITION;
 import static com.android.server.wm.ActivityTaskManagerDebugConfig.DEBUG_USER_LEAVING;
 import static com.android.server.wm.ActivityTaskManagerDebugConfig.DEBUG_VISIBILITY;
-import static com.android.server.wm.ActivityTaskManagerDebugConfig.DEBUG_SERVICETRACKER;
 import static com.android.server.wm.ActivityTaskManagerDebugConfig.POSTFIX_ADD_REMOVE;
 import static com.android.server.wm.ActivityTaskManagerDebugConfig.POSTFIX_APP;
 import static com.android.server.wm.ActivityTaskManagerDebugConfig.POSTFIX_CONFIGURATION;
@@ -218,7 +206,6 @@ import static com.android.server.wm.TaskPersister.DEBUG;
 import static com.android.server.wm.TaskPersister.IMAGE_EXTENSION;
 import static com.android.server.wm.WindowContainer.AnimationFlags.CHILDREN;
 import static com.android.server.wm.WindowContainer.AnimationFlags.PARENTS;
-import static com.android.server.wm.WindowManagerDebugConfig.DEBUG_CONFIGURATION;
 import static com.android.server.wm.WindowManagerDebugConfig.DEBUG_STARTING_WINDOW_VERBOSE;
 import static com.android.server.wm.WindowManagerDebugConfig.TAG_WM;
 import static com.android.server.wm.WindowManagerService.UPDATE_FOCUS_NORMAL;
@@ -231,6 +218,7 @@ import static org.xmlpull.v1.XmlPullParser.START_TAG;
 
 import android.Manifest;
 import android.annotation.CallSuper;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -238,6 +226,7 @@ import android.annotation.Size;
 import android.app.Activity;
 import android.app.ActivityManager.TaskDescription;
 import android.app.ActivityOptions;
+import android.app.ApplicationExitInfo;
 import android.app.HandoffActivityData;
 import android.app.HandoffActivityParams;
 import android.app.IApplicationThread;
@@ -293,20 +282,17 @@ import android.os.IBinder;
 import android.os.IRemoteCallback;
 import android.os.PersistableBundle;
 import android.os.Process;
+import android.os.RemoteCallback;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
 import android.os.SystemClock;
-// QTI_BEGIN: 2022-10-06: Core: Merge changes from topic "am-000f4089-22e1-4b8b-a1ba-7df6718ad762" into t-keystone-qcom-dev
-import android.os.SystemProperties;
-// QTI_END: 2022-10-06: Core: Merge changes from topic "am-000f4089-22e1-4b8b-a1ba-7df6718ad762" into t-keystone-qcom-dev
 import android.os.Trace;
 import android.os.UserHandle;
 import android.service.contentcapture.ActivityEvent;
 import android.service.dreams.DreamActivity;
 import android.service.voice.IVoiceInteractionSession;
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-import android.util.BoostFramework;
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
+import android.tracing.changelogging.TrackedField;
+import android.tracing.changelogging.TrackedType;
 import android.util.EventLog;
 import android.util.Log;
 import android.util.MergedConfiguration;
@@ -314,12 +300,14 @@ import android.util.Slog;
 import android.util.TimeUtils;
 import android.util.proto.ProtoOutputStream;
 import android.view.DisplayInfo;
+import android.view.IWindow;
 import android.view.InputApplicationHandle;
 import android.view.RemoteAnimationAdapter;
 import android.view.RemoteAnimationDefinition;
 import android.view.Surface;
 import android.view.SurfaceControl;
 import android.view.SurfaceControl.Transaction;
+import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowManager.LayoutParams;
@@ -332,14 +320,15 @@ import android.window.SplashScreenView;
 import android.window.SplashScreenView.SplashScreenViewParcelable;
 import android.window.StartingWindowRemovalInfo;
 import android.window.TaskSnapshot;
-import android.window.TaskSnapshotManager;
 import android.window.TransitionInfo.AnimationOptions;
 import android.window.WindowContainerToken;
 import android.window.WindowOnBackInvokedDispatcher;
 
 import com.android.internal.R;
 import com.android.internal.annotations.GuardedBy;
+import com.android.internal.annotations.NotGuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.app.IntentForwarderActivity;
 import com.android.internal.app.ResolverActivity;
 import com.android.internal.content.ReferrerIntent;
 import com.android.internal.os.TimeoutRecord;
@@ -350,7 +339,6 @@ import com.android.internal.util.XmlUtils;
 import com.android.modules.utils.TypedXmlPullParser;
 import com.android.modules.utils.TypedXmlSerializer;
 import com.android.server.LocalServices;
-import com.android.server.am.AppTimeTracker;
 import com.android.server.am.PendingIntentRecord;
 import com.android.server.contentcapture.ContentCaptureManagerInternal;
 import com.android.server.display.color.ColorDisplayService;
@@ -380,16 +368,11 @@ import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-import vendor.qti.hardware.servicetracker.V1_2.IServicetracker;
-import vendor.qti.hardware.servicetracker.V1_2.ActivityDetails;
-import vendor.qti.hardware.servicetracker.V1_2.ActivityStats;
-import vendor.qti.hardware.servicetracker.V1_2.ActivityStates;
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
 /**
  * An entry in the history task, representing an activity.
  */
-public final class ActivityRecord extends WindowToken {
+@TrackedType(entryPointProto = ACTIVITY, parentProto = WINDOW_TOKEN)
+final class ActivityRecord extends WindowToken {
     private static final String TAG = TAG_WITH_CLASS_NAME ? "ActivityRecord" : TAG_ATM;
     private static final String TAG_ADD_REMOVE = TAG + POSTFIX_ADD_REMOVE;
     private static final String TAG_APP = TAG + POSTFIX_APP;
@@ -410,6 +393,7 @@ public final class ActivityRecord extends WindowToken {
     private static final String ATTR_USERID = "user_id";
     private static final String TAG_PERSISTABLEBUNDLE = "persistable_bundle";
     private static final String ATTR_LAUNCHEDFROMUID = "launched_from_uid";
+    private static final String ATTR_LAUNCHEDFROMINITIATORUID = "launched_from_initiator_uid";
     private static final String ATTR_LAUNCHEDFROMPACKAGE = "launched_from_package";
     private static final String ATTR_LAUNCHEDFROMFEATURE = "launched_from_feature";
     private static final String ATTR_RESOLVEDTYPE = "resolved_type";
@@ -442,6 +426,7 @@ public final class ActivityRecord extends WindowToken {
     private static final int DESTROY_TIMEOUT = 10 * 1000;
 
     final ActivityTaskManagerService mAtmService;
+    @NonNull
     final ActivityCallerState mCallerState;
     @NonNull
     final ActivityInfo info; // activity info provided by developer in AndroidManifest
@@ -449,7 +434,7 @@ public final class ActivityRecord extends WindowToken {
     final int mUserId;
     // The package implementing intent's component
     // TODO: rename to mPackageName
-    public final String packageName;
+    final String packageName;
     // the intent component, or target of an alias.
     final ComponentName mActivityComponent;
     // Input application handle used by the input dispatcher.
@@ -457,6 +442,8 @@ public final class ActivityRecord extends WindowToken {
 
     final int launchedFromPid; // always the pid who started the activity.
     final int launchedFromUid; // always the uid who started the activity.
+    final int launchedFromInitiatorUid; // The UID of the real initiator who requested the launch
+    // (the origin of the request, even if routed through a mediator).
     final String launchedFromPackage; // always the package who started the activity.
     @Nullable
     final String launchedFromProcessName; // always the process who started the activity.
@@ -465,6 +452,7 @@ public final class ActivityRecord extends WindowToken {
     @LaunchSourceType
     int mLaunchSourceType; // latest launch source type
     final Intent intent;    // the original intent that generated us
+    @TrackedField(proto = NAME)
     final String shortComponentName; // the short component name of the intent
     final String resolvedType; // as per original caller;
     final String processName; // process where this component wants to run
@@ -480,10 +468,6 @@ public final class ActivityRecord extends WindowToken {
     final boolean rootVoiceInteraction;  // was this the root activity of a voice interaction?
 
     private final int theme;        // resource identifier of activity's theme.
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-    public int perfActivityBoostHandler = -1; //perflock handler when activity is created.
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-    private int mPerfScenarioBoostHandler = -1;
     private Task task;              // the task this is in.
     private long createTime = System.currentTimeMillis();
     long lastVisibleTime;         // last time this activity became visible
@@ -493,6 +477,8 @@ public final class ActivityRecord extends WindowToken {
     // Last configuration reported to the activity in the client process.
     private final MergedConfiguration mLastReportedConfiguration;
     @VisibleForTesting int mLastReportedDisplayId;
+    @View.FocusDirection
+    int mFocusDirection = View.FOCUS_UNDEFINED;
     boolean mLastReportedMultiWindowMode;
     boolean mLastReportedPictureInPictureMode;
     private final ActivityWindowInfo mLastReportedActivityWindowInfo = new ActivityWindowInfo();
@@ -535,16 +521,14 @@ public final class ActivityRecord extends WindowToken {
     private boolean keysPaused;     // has key dispatching been paused for it?
     int launchMode;         // the launch mode activity attribute.
     int lockTaskLaunchMode; // the lockTaskMode manifest attribute, subject to override
+    @TrackedField(proto = VISIBLE)
     private boolean mVisible;        // Should this token's windows be visible?
     boolean visibleIgnoringKeyguard; // is this activity visible, ignoring the fact that Keyguard
                                      // might hide this activity?
     // True if the visible state of this token was forced to true due to a transferred starting
     // window.
+    @TrackedField(proto = VISIBLE_SET_FROM_TRANSFERRED_STARTING_WINDOW)
     private boolean mVisibleSetFromTransferredStartingWindow;
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-    public boolean launching;      // is activity launch in progress?
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-    public boolean translucentWindowLaunch; // a translucent window launch?
     boolean nowVisible;     // is this activity's window visible?
     boolean idle;           // has the activity gone idle?
     boolean hasBeenLaunched;// has this activity ever been launched?
@@ -618,6 +602,7 @@ public final class ActivityRecord extends WindowToken {
     private LocusId mLocusId;
 
     // The timestamp of the last request to show the "Open in browser" education
+    @TrackedField(proto = REQUEST_OPEN_IN_BROWSER_EDUCATION_TIMESTAMP)
     public long mRequestOpenInBrowserEducationTimestamp;
 
     // Whether the activity was launched from a bubble.
@@ -635,16 +620,6 @@ public final class ActivityRecord extends WindowToken {
     boolean pendingVoiceInteractionStart;   // Waiting for activity-invoked voice session
     IVoiceInteractionSession voiceSession;  // Voice interaction session for this activity
 
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-    public BoostFramework mPerf = null;
-    public BoostFramework mPerf_iop = null;
-
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-// QTI_BEGIN: 2022-10-06: Core: Merge changes from topic "am-000f4089-22e1-4b8b-a1ba-7df6718ad762" into t-keystone-qcom-dev
-    private final boolean isLowRamDevice =
-            SystemProperties.getBoolean("ro.config.low_ram", false);
-
-// QTI_END: 2022-10-06: Core: Merge changes from topic "am-000f4089-22e1-4b8b-a1ba-7df6718ad762" into t-keystone-qcom-dev
     boolean mVoiceInteraction;
 
     int mPostponedRelaunchConfigChangesFlags;
@@ -681,6 +656,7 @@ public final class ActivityRecord extends WindowToken {
     boolean firstWindowDrawn;
     /** Whether the visible window(s) of this activity is drawn. */
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
+    @TrackedField(proto = REPORTED_DRAWN)
     boolean mReportedDrawn;
     private final WindowState.UpdateReportedVisibilityResults mReportedVisibilityResults =
             new WindowState.UpdateReportedVisibilityResults();
@@ -732,8 +708,11 @@ public final class ActivityRecord extends WindowToken {
     // at the same time.
     // initialize so that it doesn't match mTransactionSequence which is an int.
     private long mLastTransactionSequence = Long.MIN_VALUE;
+    @TrackedField(proto = NUM_INTERESTING_WINDOWS)
     private int mNumInterestingWindows;
+    @TrackedField(proto = NUM_DRAWN_WINDOWS)
     private int mNumDrawnWindows;
+    @TrackedField(proto = ALL_DRAWN)
     boolean allDrawn;
 
     /**
@@ -752,17 +731,16 @@ public final class ActivityRecord extends WindowToken {
     boolean mLastImeShown;
 
     /**
-     * A flag to determine if this AR is in the process of closing or entering PIP. This is needed
-     * to help AR know that the app is in the process of closing but hasn't yet started closing on
-     * the WM side.
-     */
-    private boolean mWillCloseOrEnterPip;
-
-    /**
      * App Compat Facade
      */
     @NonNull
+    @TrackedField(isProtoInlined = true)
     final AppCompatController mAppCompatController;
+
+    // The cached value of the override orientation, used only for tracing.
+    @TrackedField(proto = OVERRIDE_ORIENTATION)
+    private @ActivityInfo.ScreenOrientation int mCachedOverrideOrientation =
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
 
     /**
      * Whether the activity is to be displayed. See {@link android.R.attr#windowNoDisplay}.
@@ -773,19 +751,25 @@ public final class ActivityRecord extends WindowToken {
     int mTargetSdk;
 
     // Last visibility state we reported to the app token.
+    @TrackedField(proto = REPORTED_VISIBLE)
     boolean reportedVisible;
 
+    @TrackedField(proto = ENABLE_RECENTS_SCREENSHOT)
     boolean mEnableRecentsScreenshot = true;
 
     // Information about an application starting window if displayed.
     // Note: these are de-referenced before the starting window animates away.
     StartingData mStartingData;
+    @TrackedField(proto = {STARTING_WINDOW, HASH_CODE},
+            transform = TrackedField.Transform.IDENTITY_HASH)
     WindowState mStartingWindow;
     StartingSurfaceController.StartingSurface mStartingSurface;
+    @TrackedField(proto = STARTING_MOVED)
     boolean startingMoved;
 
     /** The last set {@link DropInputMode} for this activity surface. */
     @DropInputMode
+    @TrackedField(proto = LAST_DROP_INPUT_MODE)
     private int mLastDropInputMode = DropInputMode.NONE;
     /** Whether the input to this activity will be dropped during the current playing animation. */
     private boolean mIsInputDroppedForAnimation;
@@ -852,7 +836,17 @@ public final class ActivityRecord extends WindowToken {
     boolean mShareIdentity;
 
     /** True if the activity has reported stopped; False if the activity becomes visible. */
+    @TrackedField(proto = APP_STOPPED)
     boolean mAppStopped;
+
+    /** True if the activity is in the process of being prewarmed in the background. */
+    boolean mPrewarming;
+    /**
+     * Callback for when background start (prewarming) completes or fails.
+     * Triggered with {@link android.os.Bundle#EMPTY} when the activity reaches the STOPPED state
+     * (successful background launch), or with {@code null} if the activity fails to launch.
+     */
+    RemoteCallback mStartInBgCompleteCallback;
     // A hint to override the window specified rotation animation, or -1 to use the window specified
     // value. We use this so that we can select the right animation in the cases of starting
     // windows, where the app hasn't had time to set a value on the window.
@@ -878,6 +872,14 @@ public final class ActivityRecord extends WindowToken {
      * Current sequencing integer of the configuration, for skipping old activity configurations.
      */
     private int mConfigurationSeq;
+
+    /**
+     * Whether this configuration container provides the maximum bounds to its child.
+     * @see #providesMaxBounds()
+     */
+    // TODO: b/442542243 - Consider cache after first onParentChanged -> onConfigurationChanged.
+    @TrackedField(proto = PROVIDES_MAX_BOUNDS)
+    private boolean mProvidesMaxBounds;
 
     /**
      * Temp configs used in {@link #ensureActivityConfiguration()}
@@ -1167,6 +1169,13 @@ public final class ActivityRecord extends WindowToken {
         }
         if (mAppStopped) {
             pw.print(prefix); pw.print("mAppStopped="); pw.println(mAppStopped);
+        }
+        if (mPrewarming) {
+            pw.print(prefix); pw.print("mPrewarming="); pw.println(mPrewarming);
+        }
+        if (mStartInBgCompleteCallback != null) {
+            pw.print(prefix); pw.print("mStartInBgCompleteCallback=");
+            pw.println(mStartInBgCompleteCallback);
         }
         if (mNumInterestingWindows != 0 || mNumDrawnWindows != 0 || allDrawn) {
             pw.print(prefix); pw.print("mNumInterestingWindows=");
@@ -1482,14 +1491,6 @@ public final class ActivityRecord extends WindowToken {
             } else {
                 mLastReportedMultiWindowMode = inMultiWindowMode;
                 ensureActivityConfiguration();
-                if (mPerf != null) {
-                    int mode = BoostFramework.ActivityWindowMode.STANDARD;
-                    if (inMultiWindowMode) {
-                        mode = BoostFramework.ActivityWindowMode.MULTI_WINDOW;
-                    }
-                    mPerf.perfEvent(BoostFramework.VENDOR_EVENT_ACTIVITY_WINDOW_MODE_UPDATE,
-                                    packageName, 1, mode);
-                }
             }
         }
     }
@@ -1520,14 +1521,6 @@ public final class ActivityRecord extends WindowToken {
                 // result a non-touchable PiP window since the InputConsumer for PiP requires it.
                 EventLog.writeEvent(0x534e4554, "265293293", -1, "");
                 removeImmediately();
-            }
-            if (inPictureInPictureMode != mLastReportedPictureInPictureMode && mPerf != null) {
-                int mode = BoostFramework.ActivityWindowMode.STANDARD;
-                if (inPictureInPictureMode) {
-                    mode = BoostFramework.ActivityWindowMode.PIP;
-                }
-                mPerf.perfEvent(BoostFramework.VENDOR_EVENT_ACTIVITY_WINDOW_MODE_UPDATE,
-                                packageName, 1, mode);
             }
         }
     }
@@ -1591,6 +1584,15 @@ public final class ActivityRecord extends WindowToken {
             mTransitionController.collectVisibleChange(this);
         }
 
+        // We start TransparentPolicy early on parent changed (before super call resolves
+        // configuration and collects transition) to ensure the translucent activity inherits
+        // correct centered/scaled bounds and SCM parameters from the very first launch frame.
+        // Otherwise, it would resolve to wrong container bounds during launch and cause initial
+        // positioning misalignment.
+        if (newParent != null && Flags.transparentPolicyReachabilityPosition()) {
+            mAppCompatController.getTransparentPolicy().start();
+        }
+
         super.onParentChanged(newParent, oldParent);
 
         if (isPersistable()) {
@@ -1635,7 +1637,10 @@ public final class ActivityRecord extends WindowToken {
             if (isState(RESUMED)) {
                 newParent.setResumedActivity(this, "onParentChanged");
             }
-            mAppCompatController.getTransparentPolicy().start();
+            // If the flag is disabled, preserve the legacy behavior of starting the policy late.
+            if (!Flags.transparentPolicyReachabilityPosition()) {
+                mAppCompatController.getTransparentPolicy().start();
+            }
             if (mState == INITIALIZING && isRestrictedFixedOrientation(info.screenOrientation)) {
                 Slog.i(TAG, "Ignoring manifest-declared fixed orientation "
                         + ActivityInfo.screenOrientationToString(info.screenOrientation)
@@ -1783,7 +1788,7 @@ public final class ActivityRecord extends WindowToken {
     }
 
     @Override
-    void onDisplayChanged(DisplayContent dc) {
+    void onDisplayChanged(@NonNull DisplayContent dc) {
         DisplayContent prevDc = mDisplayContent;
         super.onDisplayChanged(dc);
         if (prevDc == mDisplayContent) {
@@ -1807,8 +1812,10 @@ public final class ActivityRecord extends WindowToken {
             }
         }
 
-        mAppCompatController.getLetterboxPolicy().onMovedToDisplay(mDisplayContent.getDisplayId());
         mAppCompatController.getDisplayCompatPolicy().onMovedToDisplay(prevDc, dc);
+        if (Flags.cameraCompatConnectedDisplayTreatmentReenable()) {
+            AppCompatCameraPolicy.onActivityDisplayChanged(this, prevDc, dc);
+        }
     }
 
     void layoutLetterboxIfNeeded(WindowState winHint) {
@@ -1870,12 +1877,22 @@ public final class ActivityRecord extends WindowToken {
         return r == null || r.getRootTask() == null ? null : r;
     }
 
-    static boolean isResolverActivity(String className) {
+    private static boolean isResolverActivity(String className) {
         return ResolverActivity.class.getName().equals(className);
     }
 
+    private static boolean isIntentForwarderActivity(String className) {
+        return IntentForwarderActivity.class.getName().equals(className)
+                || IntentForwarderActivity.FORWARD_INTENT_TO_PARENT.equals(className)
+                || IntentForwarderActivity.FORWARD_INTENT_TO_MANAGED_PROFILE.equals(className);
+    }
+
+    static boolean isResolverOrForwarderActivity(String className) {
+        return isResolverActivity(className) || isIntentForwarderActivity(className);
+    }
+
     boolean isResolverOrDelegateActivity() {
-        return isResolverActivity(mActivityComponent.getClassName()) || Objects.equals(
+        return isResolverOrForwarderActivity(mActivityComponent.getClassName()) || Objects.equals(
                 mActivityComponent, mAtmService.mTaskSupervisor.getSystemChooserActivity());
     }
 
@@ -1907,23 +1924,116 @@ public final class ActivityRecord extends WindowToken {
         return mCallerState.isShareIdentityEnabled(callerToken);
     }
 
-    void computeInitialCallerInfo() {
-        computeCallerInfo(initialCallerInfoAccessToken, intent, launchedFromUid,
+    /**
+     * Do **not** call this method since it can cause deadlocks. Instead, precompute the caller info
+     * via {@link ActivityCallerState#computeCallerInfo(ActivityTaskManagerService, Intent, int,
+     * String, boolean)} and call {@link #validateAndAddPrecomputedInitialCallerInfo} once the
+     * activity launch is confirmed. This method should be removed with the removal of
+     * {@link android.security.Flags#fixWmDeadlockInContentUriPermissionApis()}.
+     *
+     * @deprecated Precompute caller info via {@link ActivityCallerState#computeCallerInfo(
+     * ActivityTaskManagerService, Intent, int, String, boolean)} and call
+     * {@link #validateAndAddPrecomputedInitialCallerInfo} once the activity launch is confirmed.
+     */
+    @Deprecated
+    @NotGuardedBy("mWmService.mGlobalLock")
+    void computeAndAddInitialCallerInfo() {
+        if (android.security.Flags.fixWmDeadlockInContentUriPermissionApis()) {
+            Slog.w(TAG, "Skipping computeAndAddInitialCallerInfo to prevent a deadlock. Caller info"
+                    + " should be precomputed and added once the activity launch is confirmed.");
+            return;
+        }
+        computeAndAddCallerInfo(initialCallerInfoAccessToken, intent, launchedFromUid,
                 launchedFromPackage, mShareIdentity);
     }
 
-    void computeCallerInfo(IBinder callerToken, Intent intent, int callerUid,
+    /**
+     * This method must be called after {@link #mShareIdentity} is available with the
+     * {@code callerInfo} precomputed via
+     * {@link ActivityCallerState#computeCallerInfo(ActivityTaskManagerService, Intent, int, String,
+     * boolean)}.
+     *
+     * <p>Note that {@code isCallerShareIdentityEnabled} was most likely unavailable during
+     * computation of {@code callerInfo}, so it's not taken into account for matching.
+     */
+    void validateAndAddPrecomputedInitialCallerInfo(
+            @Nullable ActivityCallerState.CallerInfo callerInfo) {
+        validateAndAddPrecomputedCallerInfo(initialCallerInfoAccessToken, callerInfo, intent,
+                launchedFromUid, mShareIdentity);
+    }
+
+    /**
+     * Do **not** call this method since it can cause deadlocks. Instead, precompute the caller info
+     * via {@link ActivityCallerState#computeCallerInfo(ActivityTaskManagerService, Intent, int,
+     * String, boolean)} (or {@link #computeResultCallerInfo} for results) and call
+     * {@link #validateAndAddPrecomputedCallerInfo} once the activity launch is confirmed. This
+     * method should be removed with the removal of
+     * {@link android.security.Flags#fixWmDeadlockInContentUriPermissionApis()}.
+     *
+     * @deprecated Precompute caller info via {@link ActivityCallerState#computeCallerInfo(
+     * ActivityTaskManagerService, Intent, int, String, boolean)}
+     * (or {@link #computeResultCallerInfo} for results) and call
+     * {@link #validateAndAddPrecomputedCallerInfo} once the activity launch is confirmed.
+     */
+    @Deprecated
+    @NotGuardedBy("mWmService.mGlobalLock")
+    void computeAndAddCallerInfo(IBinder callerToken, Intent intent, int callerUid,
             String callerPackageName, boolean isCallerShareIdentityEnabled) {
-        mCallerState.computeCallerInfo(callerToken, intent, callerUid, callerPackageName,
+        if (android.security.Flags.fixWmDeadlockInContentUriPermissionApis()) {
+            Slog.w(TAG, "Skipping computeAndAddCallerInfo to prevent a deadlock. Caller info should"
+                    + " be precomputed and added once the activity launch is confirmed.");
+            return;
+        }
+        mCallerState.computeAndAddCallerInfo(callerToken, intent, callerUid, callerPackageName,
                 isCallerShareIdentityEnabled);
+    }
+
+    /**
+     * Note that {@code isCallerShareIdentityEnabled} was most likely unavailable during computation
+     * of {@code callerInfo}, so it's not taken into account for matching.
+     */
+    void validateAndAddPrecomputedCallerInfo(IBinder callerToken,
+            @Nullable ActivityCallerState.CallerInfo callerInfo, Intent intent, int callerUid,
+            boolean isCallerShareIdentityEnabled) {
+        mCallerState.validateAndAddPrecomputedCallerInfo(callerToken, intent, callerUid,
+                isCallerShareIdentityEnabled, callerInfo);
     }
 
     boolean checkContentUriPermission(IBinder callerToken, GrantUri grantUri, int modeFlags) {
         return mCallerState.checkContentUriPermission(callerToken, grantUri, modeFlags);
     }
 
+    /**
+     * Computes {@link ActivityCallerState.CallerInfo} if the current {@code ActivityRecord} has a
+     * result {@code ActivityRecord}.
+     *
+     * <p>Note that result callers cannot share their identity via
+     * {@link ActivityOptions#setShareIdentityEnabled(boolean)} since
+     * {@link android.app.Activity#setResult} doesn't have a {@link android.os.Bundle}, so the
+     * returned {@link ActivityCallerState.CallerInfo}'s identity won't be shared.
+     *
+     * <p><b>WARNING:</b> Do not call this method when sending an artificial or external result
+     * to this activity (such as in {@link ActivityTaskManagerService#sendActivityResult}). In
+     * those cases, caller info must be computed for the <i>sender</i> ({@code callingUid}), not
+     * for this recipient activity.
+     */
+    @NotGuardedBy("mWmService.mGlobalLock")
+    @Nullable
+    ActivityCallerState.CallerInfo computeResultCallerInfo(Intent data) {
+        if (android.security.Flags.fixWmDeadlockInContentUriPermissionApis() && resultTo != null) {
+            return ActivityCallerState.computeCallerInfo(mAtmService, data,
+                    getUid(), packageName, /* isShareIdentityEnabled */ false);
+            // Result callers cannot share their identity via
+            // {@link ActivityOptions#setShareIdentityEnabled(boolean)} since
+            // {@link android.app.Activity#setResult} doesn't have a
+            // {@link android.os.Bundle}.
+        }
+        return null;
+    }
+
     private ActivityRecord(ActivityTaskManagerService _service, WindowProcessController _caller,
-            int _launchedFromPid, int _launchedFromUid, String _launchedFromPackage,
+            int _launchedFromPid, int _launchedFromUid, int _launchedFromInitiatorUid,
+            String _launchedFromPackage,
             @Nullable String _launchedFromFeature, Intent _intent, String _resolvedType,
             ActivityInfo aInfo, Configuration _configuration, ActivityRecord _resultTo,
             String _resultWho, int _reqCode, boolean _componentSpecified,
@@ -2025,6 +2135,7 @@ public final class ActivityRecord extends WindowToken {
         mRootWindowContainer = _service.mRootWindowContainer;
         launchedFromPid = _launchedFromPid;
         launchedFromUid = _launchedFromUid;
+        launchedFromInitiatorUid = _launchedFromInitiatorUid;
         launchedFromPackage = _launchedFromPackage;
         launchedFromProcessName = _caller != null ? _caller.mName : null;
         launchedFromFeatureId = _launchedFromFeature;
@@ -2038,9 +2149,6 @@ public final class ActivityRecord extends WindowToken {
         resultWho = _resultWho;
         requestCode = _reqCode;
         setState(INITIALIZING, "ActivityRecord ctor");
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-        callServiceTrackeronActivityStatechange(INITIALIZING, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
         launchFailed = false;
         finishing = false;
         keysPaused = false;
@@ -2049,8 +2157,6 @@ public final class ActivityRecord extends WindowToken {
         super.setClientVisible(true);
         idle = false;
         hasBeenLaunched = false;
-        launching = false;
-        translucentWindowLaunch = false;
         mTaskSupervisor = supervisor;
 
         info.taskAffinity = computeTaskAffinity(info.taskAffinity, info.getUid());
@@ -2107,7 +2213,8 @@ public final class ActivityRecord extends WindowToken {
             mHandoverTaskDisplayArea = daToken != null
                     ? (TaskDisplayArea) WindowContainer.fromBinder(daToken.asBinder()) : null;
             mHandoverLaunchDisplayId = options.getLaunchDisplayId();
-            mLaunchCookie = options.getLaunchCookie();
+            mLaunchCookie = options.getLaunchCookie() != null
+                    ? options.getLaunchCookie().binder : null;
             mLaunchRootTask = options.getLaunchRootTask();
             if (mLaunchCookie != null) {
                 ProtoLog.v(WM_DEBUG_WINDOW_TRANSITIONS,
@@ -2136,11 +2243,6 @@ public final class ActivityRecord extends WindowToken {
 
         mAppActivityEmbeddingSplitsEnabled = isAppActivityEmbeddingSplitsEnabled();
         mAllowUntrustedEmbeddingStateSharing = getAllowUntrustedEmbeddingStateSharingProperty();
-
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-        if (mPerf == null)
-            mPerf = new BoostFramework();
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
 
         mOptInOnBackInvoked = WindowOnBackInvokedDispatcher
                 .isOnBackInvokedCallbackEnabled(info, info.applicationInfo,
@@ -2348,7 +2450,6 @@ public final class ActivityRecord extends WindowToken {
                 windowDisableStarting);
         // If this activity is launched from system surface, ignore windowDisableStarting
         if (windowIsTranslucent || windowIsFloating) {
-            translucentWindowLaunch = true;
             return false;
         }
         if (windowShowWallpaper
@@ -2386,16 +2487,18 @@ public final class ActivityRecord extends WindowToken {
             return false;
         }
 
-        final TaskSnapshot snapshot = mWmService.mTaskSnapshotController.getSnapshot(task.mTaskId,
-                Flags.onlyCacheLowResTaskSnapshot()
-                        ? TaskSnapshotManager.RESOLUTION_ANY
-                        : TaskSnapshotManager.RESOLUTION_HIGH);
-        final int type = getStartingWindowType(newTask, taskSwitch, processRunning,
-                allowTaskSnapshot, activityCreated, activityAllDrawn, snapshot);
+        TaskSnapshot snapshot = null;
+        final int type;
+        final int typeParameter;
+        try {
+            snapshot = StartingSurfaceController.getTaskSnapshotForStarting(
+                    task);
+            type = getStartingWindowType(newTask, taskSwitch, processRunning,
+                    allowTaskSnapshot, activityCreated, activityAllDrawn, snapshot);
 
-        //TODO(191787740) Remove for V+
-        final boolean useLegacy = type == STARTING_WINDOW_TYPE_SPLASH_SCREEN
-                && mWmService.mStartingSurfaceController.isExceptionApp(packageName, mTargetSdk,
+            //TODO(191787740) Remove for V+
+            final boolean useLegacy = type == STARTING_WINDOW_TYPE_SPLASH_SCREEN
+                    && mWmService.mStartingSurfaceController.isExceptionApp(packageName, mTargetSdk,
                     () -> {
                         ActivityInfo activityInfo = intent.resolveActivityInfo(
                                 mAtmService.mContext.getPackageManager(),
@@ -2403,31 +2506,19 @@ public final class ActivityRecord extends WindowToken {
                         return activityInfo != null ? activityInfo.applicationInfo : null;
                     });
 
-        final int typeParameter = StartingSurfaceController
-                .makeStartingWindowTypeParameter(newTask, taskSwitch, processRunning,
-                        allowTaskSnapshot, activityCreated, isSimple, useLegacy, activityAllDrawn,
-                        type, isIconStylePreferred(resolvedTheme), packageName, mUserId);
+            typeParameter = StartingSurfaceController
+                    .makeStartingWindowTypeParameter(newTask, taskSwitch, processRunning,
+                            allowTaskSnapshot, activityCreated, isSimple, useLegacy,
+                            activityAllDrawn,
+                            type, isIconStylePreferred(resolvedTheme), packageName, mUserId);
 
-        if (type == STARTING_WINDOW_TYPE_SNAPSHOT) {
-            if (isActivityTypeHome()) {
-                // The snapshot of home is only used once because it won't be updated while screen
-                // is on (see {@link TaskSnapshotController#screenTurningOff}).
-                final Transition transition = mTransitionController.getCollectingTransition();
-                if (transition != null && (transition.getFlags()
-                        & WindowManager.TRANSIT_FLAG_KEYGUARD_GOING_AWAY_NO_ANIMATION) == 0) {
-                    mWmService.mTaskSnapshotController.removeSnapshotCache(task.mTaskId);
-                    // Only use snapshot of home as starting window when unlocking directly.
-                    return false;
-                }
-                // Add a reference before removing snapshot from cache.
-                snapshot.addReference(TaskSnapshot.REFERENCE_WRITE_TO_PARCEL);
-                mWmService.mTaskSnapshotController.removeSnapshotCache(task.mTaskId);
-            } else if (from != null && (mActivityComponent.equals(from.mActivityComponent)
-                    || from.mStartingData instanceof SplashScreenStartingData)
-                    && transferStartingWindow(from)) {
-                return true;
+            if (type == STARTING_WINDOW_TYPE_SNAPSHOT) {
+                return createSnapshot(from, snapshot, typeParameter);
             }
-            return createSnapshot(snapshot, typeParameter);
+        } finally {
+            if (snapshot != null) {
+                snapshot.removeReference(TaskSnapshot.REFERENCE_ADD_STARTING);
+            }
         }
 
         // Original theme can be 0 if developer doesn't request any theme. So if resolved theme is 0
@@ -2452,8 +2543,26 @@ public final class ActivityRecord extends WindowToken {
         return true;
     }
 
-    private boolean createSnapshot(TaskSnapshot snapshot, int typeParams) {
+    private boolean createSnapshot(ActivityRecord from, TaskSnapshot snapshot, int typeParams) {
         if (snapshot == null) {
+            return false;
+        }
+        if (isActivityTypeHome()) {
+            // The snapshot of home is only used once because it won't be updated while screen
+            // is on (see {@link TaskSnapshotController#screenTurningOff}).
+            final Transition transition = mTransitionController.getCollectingTransition();
+            if (transition != null && (transition.getFlags()
+                    & WindowManager.TRANSIT_FLAG_KEYGUARD_GOING_AWAY_NO_ANIMATION) == 0) {
+                mWmService.mTaskSnapshotController.removeSnapshotCache(task.mTaskId);
+                // Only use snapshot of home as starting window when unlocking directly.
+                return false;
+            }
+            // Add a reference before removing snapshot from cache.
+            snapshot.addReference(TaskSnapshot.REFERENCE_WRITE_TO_PARCEL);
+            mWmService.mTaskSnapshotController.removeSnapshotCache(task.mTaskId);
+        } else if (from != null && (mActivityComponent.equals(from.mActivityComponent)
+                || from.mStartingData instanceof SplashScreenStartingData)
+                && transferStartingWindow(from)) {
             return false;
         }
 
@@ -2665,7 +2774,7 @@ public final class ActivityRecord extends WindowToken {
 
     private void requestCopySplashScreen() {
         mTransferringSplashScreenState = TRANSFER_SPLASH_SCREEN_COPYING;
-        if (mStartingSurface == null || !mAtmService.mTaskOrganizerController.copySplashScreenView(
+        if (mStartingSurface == null || !mWmService.mStartingSurfaceController.copySplashScreenView(
                 getTask(), mStartingSurface.mTaskOrganizer)) {
             mTransferringSplashScreenState = TRANSFER_SPLASH_SCREEN_FINISH;
             removeStartingWindow();
@@ -2683,7 +2792,7 @@ public final class ActivityRecord extends WindowToken {
                 || mTransferringSplashScreenState != TRANSFER_SPLASH_SCREEN_COPYING
                 || mStartingWindow == null || mStartingWindow.mRemoved
                 || finishing) ? null
-                : TaskOrganizerController.applyStartingWindowAnimation(mStartingWindow);
+                : StartingSurfaceController.applyStartingWindowAnimation(mStartingWindow);
         if (windowAnimationLeash == null) {
             // Unable to copy from shell, maybe it's not a splash screen, or something went wrong.
             // Either way, abort and reset the sequence.
@@ -2730,7 +2839,7 @@ public final class ActivityRecord extends WindowToken {
             removeTransferSplashScreenTimeout();
             mHandleExitSplashScreen = false;
             mTransferringSplashScreenState = TRANSFER_SPLASH_SCREEN_FINISH;
-            mAtmService.mTaskOrganizerController.onAppSplashScreenViewRemoved(getTask(),
+            mWmService.mStartingSurfaceController.onAppSplashScreenViewRemoved(getTask(),
                     mStartingSurface != null ? mStartingSurface.mTaskOrganizer : null);
         }
     }
@@ -2877,6 +2986,7 @@ public final class ActivityRecord extends WindowToken {
         final StartingSurfaceController.StartingSurface surface;
         final boolean animate;
         final boolean hasImeSurface;
+        final boolean withTransition;
         if (mStartingData != null) {
             if (mSyncState != SYNC_STATE_NONE) {
                 mStartingData.mRemoveAfterTransaction = AFTER_TRANSACTION_REMOVE_DIRECTLY;
@@ -2886,6 +2996,7 @@ public final class ActivityRecord extends WindowToken {
             animate = prepareAnimation && mStartingData.needRevealAnimation()
                     && mStartingWindow.isVisibleByPolicy();
             hasImeSurface = mStartingData.hasImeSurface();
+            withTransition = mStartingData.mTransitionId != 0;
             ProtoLog.v(WM_DEBUG_STARTING_WINDOW, "Schedule remove starting %s startingWindow=%s"
                             + " animate=%b Callers=%s", this, mStartingWindow, animate,
                     Debug.getCallers(5));
@@ -2903,19 +3014,23 @@ public final class ActivityRecord extends WindowToken {
                     this);
             return;
         }
-        surface.remove(animate, hasImeSurface);
+        surface.remove(animate, hasImeSurface, withTransition);
     }
 
     StartingWindowRemovalInfo getStartingWindowInfo() {
-        if (mStartingData == null || mStartingWindow == null) {
+        if (mStartingData == null || mStartingWindow == null
+                || (Flags.useInitialTaskWhenRemoveStartingWindow()
+                &&  mStartingSurface == null)) {
             return null;
         }
         final boolean animate = mStartingData.mPrepareRemoveAnimation
                 && mStartingData.needRevealAnimation()
                 && mStartingWindow.isVisibleByPolicy();
         final boolean hasImeSurface = mStartingData.hasImeSurface();
-        return mAtmService.mTaskOrganizerController.getStartingWindowRemovalInfo(
-                task, animate, hasImeSurface);
+        final boolean withTransition = mStartingData.mTransitionId != 0;
+        return mWmService.mStartingSurfaceController.getStartingWindowRemovalInfo(
+                Flags.useInitialTaskWhenRemoveStartingWindow() ? mStartingSurface.mTask
+                : task, animate, hasImeSurface, withTransition);
     }
 
     void cleanUpStartingInfo() {
@@ -2990,11 +3105,31 @@ public final class ActivityRecord extends WindowToken {
         return false;
     }
 
+    @VisibleForTesting
+    boolean isDefaultHome() {
+        if (mRootWindowContainer == null || mActivityComponent == null) {
+            return false;
+        }
+        return mRootWindowContainer.isDefaultHome(mActivityComponent, mUserId);
+    }
+
+    private boolean shouldSetHomeActivityType(boolean componentSpecified, int launchedFromUid,
+            Intent intent, ActivityRecord sourceRecord) {
+        if (isResolverOrDelegateActivity()) {
+            return false;
+        }
+        if (com.android.window.flags.Flags.defaultHomeActivityTypeClassification()
+                && isDefaultHome()) {
+            return true;
+        }
+        return isHomeIntent(intent)
+                && (!componentSpecified || canLaunchHomeActivity(launchedFromUid, sourceRecord));
+    }
+
     private void setActivityType(boolean componentSpecified, int launchedFromUid, Intent intent,
             ActivityOptions options, ActivityRecord sourceRecord) {
         int activityType = ACTIVITY_TYPE_UNDEFINED;
-        if ((!componentSpecified || canLaunchHomeActivity(launchedFromUid, sourceRecord))
-                && isHomeIntent(intent) && !isResolverOrDelegateActivity()) {
+        if (shouldSetHomeActivityType(componentSpecified, launchedFromUid, intent, sourceRecord)) {
             // This sure looks like a home activity!
             activityType = ACTIVITY_TYPE_HOME;
 
@@ -3049,6 +3184,13 @@ public final class ActivityRecord extends WindowToken {
     boolean isEmbedded() {
         final TaskFragment parent = getTaskFragment();
         return parent != null && parent.isEmbedded();
+    }
+
+    boolean hasVisibleDimmingWindow() {
+        if (!(isVisibleRequested() || isVisible())) {
+            return false;
+        }
+        return forAllWindows((w) -> (w.mAttrs.flags & LayoutParams.FLAG_DIM_BEHIND) != 0, true);
     }
 
     /**
@@ -3226,6 +3368,8 @@ public final class ActivityRecord extends WindowToken {
         // Exclude "locked" because it is not explicit portrait or landscape.
         return orientation != ActivityInfo.SCREEN_ORIENTATION_LOCKED
                 && ActivityInfo.isFixedOrientation(orientation)
+                && !mAppCompatController.getOrientationOverrides()
+                        .mOrientationOverridesState.mIsOptOutUniversalResizableOrientationEnabled
                 && isUniversalResizeable();
     }
 
@@ -3279,9 +3423,14 @@ public final class ActivityRecord extends WindowToken {
         return mAtmService.mForceResizableActivities
                 || ActivityInfo.isResizeableMode(info.resizeMode)
                 || info.supportsPictureInPicture()
-                || isUniversalResizeable()
+                || isUniversalResizeableWithoutForceNonResize()
                 // If the activity can be embedded, it should inherit the bounds of task fragment.
                 || isEmbedded();
+    }
+
+    boolean isUniversalResizeableWithoutForceNonResize() {
+        return isUniversalResizeable() && !mAppCompatController.getResizeOverrides()
+                .shouldOverrideForceNonResizeApp();
     }
 
     /** @return whether this activity is non-resizeable but is forced to be resizable. */
@@ -3368,10 +3517,6 @@ public final class ActivityRecord extends WindowToken {
         if (windowLayout == null) {
             return true;
         }
-        if (!Flags.runtimeDensityResolutionForWindowLayoutBugfix()) {
-            return tda.supportsActivityMinWidthHeightMultiWindow(windowLayout.minWidth,
-                    windowLayout.minHeight, info);
-        }
         final DisplayContent displayContent = tda.getDisplayContent();
         return displayContent == null
                 || tda.supportsActivityMinWidthHeightMultiWindow(
@@ -3387,8 +3532,8 @@ public final class ActivityRecord extends WindowToken {
      *         secondary screen.
      */
     boolean canBeLaunchedOnDisplay(int displayId) {
-        return mAtmService.mTaskSupervisor.canPlaceEntityOnDisplay(displayId, launchedFromPid,
-                launchedFromUid, info);
+        return mAtmService.mDisplayLaunchPermissionChecker.canPlaceEntityOnDisplay(
+                displayId, launchedFromPid, launchedFromUid, launchedFromInitiatorUid, info);
     }
 
     /**
@@ -3469,18 +3614,6 @@ public final class ActivityRecord extends WindowToken {
     }
 
     /**
-     * Sets if this {@link ActivityRecord} is in the process of closing or entering PIP.
-     * {@link #mWillCloseOrEnterPip}}
-     */
-    void setWillCloseOrEnterPip(boolean willCloseOrEnterPip) {
-        mWillCloseOrEnterPip = willCloseOrEnterPip;
-    }
-
-    boolean willCloseOrEnterPip() {
-        return mWillCloseOrEnterPip;
-    }
-
-    /**
      * @return Whether AppOps allows this package to enter picture-in-picture.
      */
     boolean checkEnterPictureInPictureAppOpsState() {
@@ -3506,7 +3639,8 @@ public final class ActivityRecord extends WindowToken {
         // Check isAttached() because the method may be called when removing this activity from
         // display, and WindowContainer#compareTo will throw exception if it doesn't have a parent
         // when updating focused window from DisplayContent#findFocusedWindow.
-        return canReceiveKeys() && isAttached();
+        return (Flags.enableHomeFocusWhilePeeking() ? isFocusable() : canReceiveKeys())
+                && isAttached();
     }
 
     /**
@@ -3594,7 +3728,7 @@ public final class ActivityRecord extends WindowToken {
      * started for result from this one, and clears new intents.
      */
     private void finishActivityResults(int resultCode, Intent resultData,
-            NeededUriGrants resultGrants) {
+            NeededUriGrants resultGrants, ActivityCallerState.CallerInfo resultCallerInfo) {
         // Send the result if needed
         if (resultTo != null) {
             if (DEBUG_RESULTS) {
@@ -3611,18 +3745,31 @@ public final class ActivityRecord extends WindowToken {
                 mAtmService.mUgmInternal.grantUriPermissionUncheckedFromIntent(resultGrants,
                         resultTo.getUriPermissionsLocked());
             }
-            IBinder callerToken = new Binder();
+            final IBinder callerToken = new Binder();
             if (android.security.Flags.contentUriPermissionApis()) {
-                try {
-                    resultTo.computeCallerInfo(callerToken, resultData, this.getUid(),
-                            mAtmService.getPackageManager().getNameForUid(this.getUid()),
-                            /* isShareIdentityEnabled */ false);
+                final int uid = this.getUid();
+                if (android.security.Flags.fixWmDeadlockInContentUriPermissionApis()) {
+                    // The CallerInfo was precomputed outside the WM lock before ActivityOptions
+                    // were processed. Now that the lock is held, options are parsed, and the
+                    // launch is confirmed, we finalize the CallerInfo.
+                    resultTo.validateAndAddPrecomputedCallerInfo(callerToken, resultCallerInfo,
+                            resultData, uid, /* isShareIdentityEnabled */ false);
                     // Result callers cannot share their identity via
                     // {@link ActivityOptions#setShareIdentityEnabled(boolean)} since
                     // {@link android.app.Activity#setResult} doesn't have a
                     // {@link android.os.Bundle}.
-                } catch (RemoteException e) {
-                    throw new RuntimeException(e);
+                } else {
+                    try {
+                        resultTo.computeAndAddCallerInfo(callerToken, resultData, uid,
+                                mAtmService.getPackageManager().getNameForUid(uid),
+                                /* isShareIdentityEnabled */ false);
+                        // Result callers cannot share their identity via
+                        // {@link ActivityOptions#setShareIdentityEnabled(boolean)} since
+                        // {@link android.app.Activity#setResult} doesn't have a
+                        // {@link android.os.Bundle}.
+                    } catch (RemoteException e) {
+                        throw new RuntimeException(e);
+                    }
                 }
             }
             if (mForceSendResultForMediaProjection || resultTo.isState(RESUMED)) {
@@ -3633,7 +3780,7 @@ public final class ActivityRecord extends WindowToken {
                     synchronized (mAtmService.mGlobalLock) {
                         resultToActivity.sendResult(this.getUid(), resultWho, requestCode,
                                 resultCode, resultData, callerToken, resultGrants,
-                                mForceSendResultForMediaProjection);
+                                mForceSendResultForMediaProjection, resultCallerInfo);
                     }
                 });
             } else {
@@ -3671,11 +3818,13 @@ public final class ActivityRecord extends WindowToken {
     @interface FinishRequest {}
 
     /**
-     * See {@link #finishIfPossible(int, Intent, NeededUriGrants, String, boolean)}
+     * See {@link #finishIfPossible(int, Intent, NeededUriGrants, String, boolean,
+     * ActivityCallerState.CallerInfo)}
      */
     @FinishRequest int finishIfPossible(String reason, boolean oomAdj) {
         return finishIfPossible(Activity.RESULT_CANCELED,
-                null /* resultData */, null /* resultGrants */, reason, oomAdj);
+                null /* resultData */, null /* resultGrants */, reason, oomAdj,
+                null /* resultCallerInfo */);
     }
 
     /**
@@ -3690,7 +3839,8 @@ public final class ActivityRecord extends WindowToken {
      * request to finish it was not ignored.
      */
     @FinishRequest int finishIfPossible(int resultCode, Intent resultData,
-            NeededUriGrants resultGrants, String reason, boolean oomAdj) {
+            NeededUriGrants resultGrants, String reason, boolean oomAdj,
+            ActivityCallerState.CallerInfo resultCallerInfo) {
         ProtoLog.v(WM_DEBUG_STATES, "Finishing activity r=%s, result=%d, data=%s, "
                 + "reason=%s", this, resultCode, resultData, reason);
 
@@ -3756,7 +3906,7 @@ public final class ActivityRecord extends WindowToken {
                 }
             }
 
-            finishActivityResults(resultCode, resultData, resultGrants);
+            finishActivityResults(resultCode, resultData, resultGrants, resultCallerInfo);
             final boolean wasVisibleRequested = mVisibleRequested;
             if (mVisibleRequested) {
                 setVisibility(false);
@@ -3792,16 +3942,16 @@ public final class ActivityRecord extends WindowToken {
                             null /* resuming */, "finish");
                 }
             } else if (!isState(PAUSING)) {
-                if (wasVisibleRequested) {
+                if (Flags.transitInvisibleExistenceChangeV2()) {
+                    setRemovalRequested(true);
+                }
+
+                if (wasVisibleRequested || Flags.transitInvisibleExistenceChangeV2()) {
                     // Prepare and execute close transition.
-                    if (mTransitionController.isShellTransitionsEnabled()) {
-                        if (newTransition != null) {
-                            // This is a transition specifically for this close operation, so set
-                            // ready now.
-                            newTransition.setReady(mDisplayContent, true);
-                        }
-                    } else {
-                        prepareActivityHideTransitionAnimation();
+                    if (newTransition != null) {
+                        // This is a transition specifically for this close operation, so set
+                        // ready now.
+                        newTransition.setReady(mDisplayContent, true);
                     }
                 }
 
@@ -3944,7 +4094,6 @@ public final class ActivityRecord extends WindowToken {
                 // Add this activity to the list of stopping activities. It will be processed and
                 // destroyed when the next activity reports idle.
                 addToStopping(false /* scheduleIdle */, "completeFinishing");
-                callServiceTrackeronActivityStatechange(STOPPING, true);
                 setState(STOPPING, "completeFinishing");
             } else if (addToFinishingAndWaitForIdle()) {
                 // We added this activity to the finishing list and something else is becoming
@@ -3971,9 +4120,6 @@ public final class ActivityRecord extends WindowToken {
      * destroying it until the next one starts.
      */
     boolean destroyIfPossible(String reason) {
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-        callServiceTrackeronActivityStatechange(FINISHING, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
         setState(FINISHING, "destroyIfPossible");
 
         // Make sure the record is cleaned out of other places.
@@ -3998,7 +4144,6 @@ public final class ActivityRecord extends WindowToken {
         }
         makeFinishingLocked();
 
-        getRootTask().onARStopTriggered(this);
         final boolean activityRemoved = destroyImmediately("finish-imm:" + reason);
 
         // If the display does not have running activity, the configuration may need to be
@@ -4029,9 +4174,6 @@ public final class ActivityRecord extends WindowToken {
     @VisibleForTesting
     boolean addToFinishingAndWaitForIdle() {
         ProtoLog.v(WM_DEBUG_STATES, "Enqueueing pending finish: %s", this);
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-        callServiceTrackeronActivityStatechange(FINISHING, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
         setState(FINISHING, "addToFinishingAndWaitForIdle");
         if (!mTaskSupervisor.mFinishingActivities.contains(this)) {
             mTaskSupervisor.mFinishingActivities.add(this);
@@ -4071,6 +4213,9 @@ public final class ActivityRecord extends WindowToken {
 
         cleanUp(false /* cleanServices */, false /* setState */);
         setVisibleRequested(false);
+        if (finishing && Flags.transitInvisibleExistenceChangeV2()) {
+            setRemovalRequested(true);
+        }
 
         if (hasProcess()) {
             app.removeActivity(this, true /* keepAssociation */);
@@ -4110,18 +4255,12 @@ public final class ActivityRecord extends WindowToken {
             // we are not removing it from the list.
             if (finishing && !skipDestroy) {
                 ProtoLog.v(WM_DEBUG_STATES, "Moving to DESTROYING: %s (destroy requested)", this);
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-                callServiceTrackeronActivityStatechange(DESTROYING, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
                 setState(DESTROYING,
                         "destroyActivityLocked. finishing and not skipping destroy");
                 mAtmService.mH.postDelayed(mDestroyTimeoutRunnable, DESTROY_TIMEOUT);
             } else {
                 ProtoLog.v(WM_DEBUG_STATES, "Moving to DESTROYED: %s "
                         + "(destroy skipped)", this);
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-                callServiceTrackeronActivityStatechange(DESTROYED, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
                 setState(DESTROYED,
                         "destroyActivityLocked. not finishing or skipping destroy");
                 if (DEBUG_APP) Slog.v(TAG_APP, "Clearing app during destroy for activity " + this);
@@ -4134,9 +4273,6 @@ public final class ActivityRecord extends WindowToken {
                 removedFromHistory = true;
             } else {
                 ProtoLog.v(WM_DEBUG_STATES, "Moving to DESTROYED: %s (no app)", this);
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-                callServiceTrackeronActivityStatechange(DESTROYED, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
                 setState(DESTROYED, "destroyActivityLocked. not finishing and had no app");
             }
         }
@@ -4147,7 +4283,7 @@ public final class ActivityRecord extends WindowToken {
     /** Note: call {@link #cleanUp(boolean, boolean)} before this method. */
     void removeFromHistory(String reason) {
         finishActivityResults(Activity.RESULT_CANCELED,
-                null /* resultData */, null /* resultGrants */);
+                null /* resultData */, null /* resultGrants */, null /* callerToken */);
         makeFinishingLocked();
 
         ProtoLog.i(WM_DEBUG_ADD_REMOVE, "Removing activity %s, reason= %s "
@@ -4157,9 +4293,6 @@ public final class ActivityRecord extends WindowToken {
         removeTimeouts();
         ProtoLog.v(WM_DEBUG_STATES, "Moving to DESTROYED: %s (removed from history)",
                 this);
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-        callServiceTrackeronActivityStatechange(DESTROYED, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
         setState(DESTROYED, "removeFromHistory");
         if (DEBUG_APP) Slog.v(TAG_APP, "Clearing app during remove for activity " + this);
         detachFromProcess();
@@ -4303,9 +4436,6 @@ public final class ActivityRecord extends WindowToken {
         cleanUpSplashScreen();
 
         if (setState) {
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-            callServiceTrackeronActivityStatechange(DESTROYED, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
             setState(DESTROYED, "cleanUp");
             if (DEBUG_APP) Slog.v(TAG_APP, "Clearing app during cleanUp for activity " + this);
             detachFromProcess();
@@ -4331,11 +4461,21 @@ public final class ActivityRecord extends WindowToken {
             cleanUpActivityServices();
         }
 
+        resolveStartInBgCompleteCallback(null);
+
         // Get rid of any pending idle timeouts.
         removeTimeouts();
         // Clean-up activities are no longer relaunching (e.g. app process died). Notify window
         // manager so it can update its bookkeeping.
         clearRelaunching();
+    }
+
+    private void resolveStartInBgCompleteCallback(Bundle result) {
+        if (mStartInBgCompleteCallback != null) {
+            mStartInBgCompleteCallback.sendResult(result);
+            mStartInBgCompleteCallback = null;
+        }
+        mPrewarming = false;
     }
 
     boolean isRelaunching() {
@@ -4477,8 +4617,7 @@ public final class ActivityRecord extends WindowToken {
         }
         // upgrade transition trigger to task if this is the last activity since it means we are
         // closing the task.
-        final WindowContainer trigger = remove && task != null && task.getChildCount() == 1
-                ? task : this;
+        final WindowContainer trigger = remove && isLastActivityInTask() ? task : this;
         final ActionChain chain = mAtmService.mChainTracker.startTransit("appDied");
         if (!chain.isCollecting()) {
             chain.attachTransition(mTransitionController.requestCloseTransitionIfNeeded(trigger));
@@ -4499,6 +4638,33 @@ public final class ActivityRecord extends WindowToken {
             removeFromHistory("appDied");
         }
         mAtmService.mChainTracker.end();
+    }
+
+    private boolean isLastActivityInTask() {
+        if (task == null) {
+            return false;
+        }
+        if (!Flags.transitInvisibleExistenceChangeV2()) {
+            return task.getChildCount() == 1;
+        }
+        // ignore activities already slated for removal from child count
+        for (int i = task.getChildCount() - 1; i >= 0; --i) {
+            WindowContainer<?> child = task.getChildAt(i);
+            if (child != this && child != null && !child.isRemovalRequested()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @Override
+    boolean shouldDeferRemoval() {
+        if (mState == DESTROYING && Flags.transitInvisibleExistenceChangeV2()) {
+            // still waiting for the App to process the onDestroy() IPC
+            // @see #destroyImmediately(String)
+            return true;
+        }
+        return super.shouldDeferRemoval();
     }
 
     @Override
@@ -4574,7 +4740,7 @@ public final class ActivityRecord extends WindowToken {
             // set the token aside because it has an active animation to be finished
             ProtoLog.v(WM_DEBUG_ADD_REMOVE,
                     "removeAppToken make exiting: %s", this);
-            mIsExiting = true;
+            setRemovalRequested(true);
         } else {
             // Make sure there is no animation running on this token, so any windows associated
             // with it will be removed as soon as their animations are complete
@@ -4762,9 +4928,6 @@ public final class ActivityRecord extends WindowToken {
                 // animating, we need to move that animation to the new one.
                 if (fromActivity.allDrawn) {
                     allDrawn = true;
-                }
-                if (!Flags.noTransferFirstWindowDrawn() && fromActivity.firstWindowDrawn) {
-                    firstWindowDrawn = true;
                 }
                 if (fromActivity.isVisible()) {
                     // Collect this activity in case it isn't yet visible from resume.
@@ -4989,8 +5152,7 @@ public final class ActivityRecord extends WindowToken {
      * @return Whether we are allowed to show non-starting windows at the moment.
      */
     boolean canShowWindows() {
-        return mTransitionController.isShellTransitionsEnabled()
-                ? mSyncState != SYNC_STATE_WAITING_FOR_DRAW : allDrawn;
+        return mSyncState != SYNC_STATE_WAITING_FOR_DRAW;
     }
 
     @Override
@@ -5056,25 +5218,39 @@ public final class ActivityRecord extends WindowToken {
     }
 
     void sendResult(int callingUid, String resultWho, int requestCode, int resultCode,
-            Intent data, IBinder callerToken, NeededUriGrants dataGrants) {
+            Intent data, IBinder callerToken, NeededUriGrants dataGrants,
+            ActivityCallerState.CallerInfo callerInfo) {
         sendResult(callingUid, resultWho, requestCode, resultCode, data, callerToken, dataGrants,
-                false /* forceSendForMediaProjection */);
+                false /* forceSendForMediaProjection */, callerInfo);
     }
 
     void sendResult(int callingUid, String resultWho, int requestCode, int resultCode,
             Intent data, IBinder callerToken, NeededUriGrants dataGrants,
-            boolean forceSendForMediaProjection) {
+            boolean forceSendForMediaProjection, ActivityCallerState.CallerInfo callerInfo) {
         if (android.security.Flags.contentUriPermissionApis()
                 && !mCallerState.hasCaller(callerToken)) {
-            try {
-                computeCallerInfo(callerToken, data, callingUid,
-                        mAtmService.getPackageManager().getNameForUid(callingUid),
+            if (android.security.Flags.fixWmDeadlockInContentUriPermissionApis()) {
+                // The CallerInfo was precomputed outside the WM lock before ActivityOptions
+                // were processed. Now that the lock is held, options are parsed, and the launch
+                // is confirmed, we finalize the CallerInfo.
+                validateAndAddPrecomputedCallerInfo(callerToken, callerInfo, data, callingUid,
                         false /* isShareIdentityEnabled */);
                 // Result callers cannot share their identity via
                 // {@link ActivityOptions#setShareIdentityEnabled(boolean)} since
-                // {@link android.app.Activity#setResult} doesn't have a {@link android.os.Bundle}.
-            } catch (RemoteException e) {
-                throw new RuntimeException(e);
+                // {@link android.app.Activity#setResult} doesn't have a
+                // {@link android.os.Bundle}.
+            } else {
+                try {
+                    computeAndAddCallerInfo(callerToken, data, callingUid,
+                            mAtmService.getPackageManager().getNameForUid(callingUid),
+                            false /* isShareIdentityEnabled */);
+                    // Result callers cannot share their identity via
+                    // {@link ActivityOptions#setShareIdentityEnabled(boolean)} since
+                    // {@link android.app.Activity#setResult} doesn't have a
+                    // {@link android.os.Bundle}.
+                } catch (RemoteException e) {
+                    throw new RuntimeException(e);
+                }
             }
         }
         if (callingUid > 0) {
@@ -5175,10 +5351,20 @@ public final class ActivityRecord extends WindowToken {
      * method will be called at the proper time.
      */
     final void deliverNewIntentLocked(int callingUid, Intent intent, NeededUriGrants intentGrants,
-            String referrer, boolean isShareIdentityEnabled, int userId, int recipientAppId) {
-        IBinder callerToken = new Binder();
+            String referrer, boolean isShareIdentityEnabled, int userId, int recipientAppId,
+            ActivityCallerState.CallerInfo callerInfo) {
+        final IBinder callerToken = new Binder();
         if (android.security.Flags.contentUriPermissionApis()) {
-            computeCallerInfo(callerToken, intent, callingUid, referrer, isShareIdentityEnabled);
+            if (android.security.Flags.fixWmDeadlockInContentUriPermissionApis()) {
+                // The CallerInfo was precomputed outside the WM lock before ActivityOptions were
+                // processed. Now that the lock is held, options are parsed, and the launch is
+                // confirmed, we finalize the CallerInfo, applying the correct share-identity state.
+                validateAndAddPrecomputedCallerInfo(callerToken, callerInfo, intent, callingUid,
+                        isShareIdentityEnabled);
+            } else {
+                computeAndAddCallerInfo(callerToken, intent, callingUid, referrer,
+                        isShareIdentityEnabled);
+            }
         }
         // The activity now gets access to the data associated with this Intent.
         mAtmService.mUgmInternal.grantUriPermissionUncheckedFromIntent(intentGrants,
@@ -5253,6 +5439,20 @@ public final class ActivityRecord extends WindowToken {
                 mTransitionController.setOverrideAnimation(
                         AnimationOptions.makeSceneTransitionAnimOptions(), this, null, null);
                 return;
+            } else if (mPendingOptions.getSharedSurfaceAnimationInfo() != null) {
+                final ActivityOptions.SharedSurfaceAnimationInfo sharedInfo =
+                        mPendingOptions.getSharedSurfaceAnimationInfo();
+                final IWindow client = sharedInfo.getPivotWindow();
+                if (client != null) {
+                    final IBinder clientToken = client.asBinder();
+                    final WindowState pivotWindow = mWmService.mWindowMap.get(clientToken);
+                    if (pivotWindow != null) {
+                        mTransitionController.setSharedAnimationProvider(
+                                sharedInfo.getISharedAnimationProvider(),
+                                sharedInfo.getSharedAnimationParams(),
+                                pivotWindow, this);
+                    }
+                }
             }
             applyOptionsAnimation(mPendingOptions, intent);
         }
@@ -5264,7 +5464,6 @@ public final class ActivityRecord extends WindowToken {
      */
     private void applyOptionsAnimation(ActivityOptions pendingOptions, Intent intent) {
         final int animationType = pendingOptions.getAnimationType();
-        final DisplayContent displayContent = getDisplayContent();
         AnimationOptions options = null;
         IRemoteCallback startCallback = null;
         IRemoteCallback finishCallback = null;
@@ -5468,6 +5667,7 @@ public final class ActivityRecord extends WindowToken {
         final TaskFragment taskFragment = getTaskFragment();
         return taskFragment != null && taskFragment.canAffectSystemUiFlags()
                 && isVisible()
+                && (!com.android.window.flags.Flags.affectSystemBarDuringTransition() || !finishing)
                 && !mWaitForEnteringPinnedMode && !inPinnedWindowingMode();
     }
 
@@ -5510,7 +5710,11 @@ public final class ActivityRecord extends WindowToken {
             mTaskSupervisor.onProcessActivityStateChanged(app, false /* forceBatch */);
         }
         logAppCompatState();
-        if (!visible) {
+        if (visible) {
+            if (mPrewarming) {
+                resolveStartInBgCompleteCallback(Bundle.EMPTY);
+            }
+        } else {
             final InputTarget imeInputTarget = mDisplayContent.getImeInputTarget();
             mLastImeShown = imeInputTarget != null && imeInputTarget.getWindowState() != null
                     && imeInputTarget.getWindowState().mActivityRecord == this
@@ -5588,29 +5792,27 @@ public final class ActivityRecord extends WindowToken {
         // Before setting mVisibleRequested so we can track changes.
         boolean isCollecting = false;
         boolean inFinishingTransition = false;
-        if (mTransitionController.isShellTransitionsEnabled()) {
-            if (mTransitionController.isCollecting()) {
-                if (app == null) {
-                    mTransitionController.collectExistenceChange(this);
-                } else {
-                    mTransitionController.collect(this);
-                }
-                isCollecting = true;
+        if (mTransitionController.isCollecting()) {
+            if (app == null) {
+                mTransitionController.collectExistenceChange(this);
             } else {
-                // Failsafe to make sure that we show any activities that were incorrectly hidden
-                // during a transition. If this vis-change is a result of finishing, ignore it.
-                // Finish should only ever commit visibility=false, so we can check full containment
-                // rather than just direct membership.
-                inFinishingTransition = mTransitionController.inFinishingTransition(this);
-                if (!inFinishingTransition) {
-                    if (visible) {
-                        if (!mDisplayContent.isSleeping() || canShowWhenLocked()) {
-                            mTransitionController.onVisibleWithoutCollectingTransition(this,
-                                    Debug.getCallers(1, 1));
-                        }
-                    } else if (!mDisplayContent.isSleeping()) {
-                        Slog.w(TAG, "Set invisible without transition " + this);
+                mTransitionController.collect(this);
+            }
+            isCollecting = true;
+        } else {
+            // Failsafe to make sure that we show any activities that were incorrectly hidden
+            // during a transition. If this vis-change is a result of finishing, ignore it.
+            // Finish should only ever commit visibility=false, so we can check full containment
+            // rather than just direct membership.
+            inFinishingTransition = mTransitionController.inFinishingTransition(this);
+            if (!inFinishingTransition) {
+                if (visible) {
+                    if (!mDisplayContent.isSleeping() || canShowWhenLocked()) {
+                        mTransitionController.onVisibleWithoutCollectingTransition(this,
+                                Debug.getCallers(1, 1));
                     }
+                } else if (!mDisplayContent.isSleeping()) {
+                    Slog.w(TAG, "Set invisible without transition " + this);
                 }
             }
         }
@@ -5625,8 +5827,16 @@ public final class ActivityRecord extends WindowToken {
             // been occluded by next activity. If it has added windows, set client visibility
             // immediately to avoid the client getting RELAYOUT_RES_FIRST_TIME from relayout and
             // drawing an unnecessary frame.
-            if (startingMoved && !firstWindowDrawn && hasChild()) {
-                setClientVisible(false);
+            // Or if no window has been added yet, set client visibility to false immediately so
+            // the client knows it is invisible when adding a window (e.g. behind keyguard).
+            if (com.android.window.flags.Flags.syncInvisibleToClientIfNoWindow()) {
+                if ((startingMoved && !firstWindowDrawn) || !hasChild()) {
+                    setClientVisible(false);
+                }
+            } else {
+                if (startingMoved && !firstWindowDrawn && hasChild()) {
+                    setClientVisible(false);
+                }
             }
         } else {
             startingMoved = false;
@@ -5837,10 +6047,6 @@ public final class ActivityRecord extends WindowToken {
         final State prevState = mState;
         mState = state;
 
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-        callServiceTrackeronActivityStatechange(state, false);
-
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
         final TaskFragment taskFragment = getTaskFragment();
         if (taskFragment != null) {
             taskFragment.onActivityStateChanged(this, state, reason);
@@ -5906,83 +6112,6 @@ public final class ActivityRecord extends WindowToken {
         }
     }
 
-    void callServiceTrackeronActivityStatechange(State state, boolean early_notify) {
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-        IServicetracker mServicetracker;
-        ActivityDetails aDetails = new ActivityDetails();
-        ActivityStats aStats = new ActivityStats();
-        int aState = ActivityStates.UNKNOWN;
-
-        aDetails.launchedFromPid = this.launchedFromPid;
-        aDetails.launchedFromUid = this.launchedFromUid;
-        aDetails.packageName = this.packageName;
-        aDetails.processName = (this.processName!= null)? this.processName:"none";
-        aDetails.intent = this.intent.getComponent().toString();
-        aDetails.className = this.intent.getComponent().getClassName();
-        aDetails.versioncode = this.info.applicationInfo.versionCode;
-
-        aStats.createTime = this.createTime;
-        aStats.lastVisibleTime = this.lastVisibleTime;
-        aStats.launchCount = this.launchCount;
-        aStats.lastLaunchTime = this.lastLaunchTime;
-
-        switch(state) {
-            case INITIALIZING :
-                aState = ActivityStates.INITIALIZING;
-                break;
-            case STARTED :
-                aState = ActivityStates.STARTED;
-                break;
-            case RESUMED :
-                aState = ActivityStates.RESUMED;
-                break;
-            case PAUSING :
-                aState = ActivityStates.PAUSING;
-                break;
-            case PAUSED :
-                aState = ActivityStates.PAUSED;
-                break;
-            case STOPPING :
-                aState = ActivityStates.STOPPING;
-                break;
-            case STOPPED:
-                aState = ActivityStates.STOPPED;
-                break;
-            case FINISHING :
-                aState = ActivityStates.FINISHING;
-                break;
-            case DESTROYING:
-                aState = ActivityStates.DESTROYING;
-                break;
-            case DESTROYED :
-                aState = ActivityStates.DESTROYED;
-                break;
-            case RESTARTING_PROCESS:
-                aState = ActivityStates.RESTARTING_PROCESS;
-                break;
-        }
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-// QTI_BEGIN: 2022-10-06: Core: Merge changes from topic "am-000f4089-22e1-4b8b-a1ba-7df6718ad762" into t-keystone-qcom-dev
-        if (!isLowRamDevice) {
-            if(DEBUG_SERVICETRACKER) {
-                Slog.v(TAG, "Calling mServicetracker.OnActivityStateChange with flag "
-                        + early_notify + " state " + state);
-            }
-            try {
-                mServicetracker = mAtmService.mTaskSupervisor.getServicetrackerInstance();
-                if (mServicetracker != null)
-                    mServicetracker.OnActivityStateChange(aState, aDetails, aStats, early_notify);
-            } catch (RemoteException e) {
-                    Slog.e(TAG, "Failed to send activity state change details to servicetracker HAL", e);
-                    mAtmService.mTaskSupervisor.destroyServicetrackerInstance();
-            }
-// QTI_END: 2022-10-06: Core: Merge changes from topic "am-000f4089-22e1-4b8b-a1ba-7df6718ad762" into t-keystone-qcom-dev
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-        }
-
-    }
-
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
     private void notifyActivityStartedToContentCaptureService() {
         final ContentCaptureManagerInternal contentCaptureService =
                 LocalServices.getService(ContentCaptureManagerInternal.class);
@@ -6145,10 +6274,9 @@ public final class ActivityRecord extends WindowToken {
             return false;
         }
 
-        // Check if the activity is on a sleeping display and keyguard is not going away (to
-        // align with TaskFragment#shouldSleepActivities), canTurnScreenOn will also check keyguard
-        // visibility
-        if (mDisplayContent.isSleeping() && !mDisplayContent.isKeyguardGoingAway()) {
+        // Align sleep check with TaskFragment#shouldSleepActivities(). Note that canTurnScreenOn()
+        // will also check keyguard visibility.
+        if (isSleeping()) {
             return canTurnScreenOn();
         } else {
             return mTaskSupervisor.getKeyguardController().checkKeyguardVisibility(this);
@@ -6287,30 +6415,24 @@ public final class ActivityRecord extends WindowToken {
             if (DEBUG_VISIBILITY) {
                 Slog.v(TAG_VISIBILITY, "Pause visible activity, " + this);
             }
-            if (com.android.window.flags.Flags.pauseActivityByTf()) {
-                getTaskFragment().startPausing(false /* userLeaving */, false /* uiSleeping */,
-                        this /* pausing */, null /* resuming */, "make-active");
-            } else {
-                // An activity must be in the {@link PAUSING} state for the system to validate
-                // the move to {@link PAUSED}.
-                callServiceTrackeronActivityStatechange(PAUSING, true);
-                setState(PAUSING, "makeActiveIfNeeded");
-                EventLogTags.writeWmPauseActivity(mUserId, System.identityHashCode(this),
-                        shortComponentName, "userLeaving=false", "make-active");
-                final PauseActivityItem item = new PauseActivityItem(token, finishing,
-                        false /* userLeaving */, false /* dontReport */, mAutoEnteringPip);
-                mAtmService.getLifecycleManager().scheduleTransactionItem(app.getThread(), item);
-                mAutoEnteringPip = false;
+            // An activity could transition from invisible to visible while paused
+            // (e.g., when a PIP window becomes visible after unlocking the device).
+            // Therefore, the process info must be updated to ensure the process state
+            // accurately reflects this visibility change.
+            // Notifying before `startPausing` to unfreeze the process before sending the
+            // TransactionItem to the client.
+            if (app != null) {
+                app.updateProcessInfo(false /* updateServiceConnectionActivities */,
+                        true /* activityChange */, true /* updateOomAdj */,
+                        true /* addPendingTopUid */);
             }
+            getTaskFragment().startPausing(false /* userLeaving */, false /* uiSleeping */,
+                    this /* pausing */, null /* resuming */, "make-active");
         } else if (shouldStartActivity()) {
             if (DEBUG_VISIBILITY) {
                 Slog.v(TAG_VISIBILITY, "Start visible activity, " + this);
             }
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-            callServiceTrackeronActivityStatechange(STARTED, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
             setState(STARTED, "makeActiveIfNeeded");
-            acquireActivityBoost();
 
             final StartActivityItem item = new StartActivityItem(token, takeSceneTransitionInfo());
             mAtmService.getLifecycleManager().scheduleTransactionItem(app.getThread(), item);
@@ -6455,6 +6577,7 @@ public final class ActivityRecord extends WindowToken {
         if (com.android.window.flags.Flags.reportMissedEnterAnimOnResume()) {
             r.scheduleEnterAnimationCompleteIfNeeded();
         }
+        r.mTaskSupervisor.getActivityMetricsLogger().mTrampolines.onActivityResumed(r);
     }
 
     void scheduleEnterAnimationCompleteIfNeeded() {
@@ -6511,13 +6634,6 @@ public final class ActivityRecord extends WindowToken {
         newIntents = null;
 
         mTaskSupervisor.updateHomeProcessIfNeeded(this);
-        try {
-            if (isActivityTypeHome()) {
-                mTaskSupervisor.new PreferredAppsTask().execute();
-            }
-        } catch (Exception e) {
-            Slog.v (TAG, "Exception: " + e);
-        }
 
         if (nowVisible) {
             mTaskSupervisor.stopWaitingForActivityVisible(this);
@@ -6574,9 +6690,6 @@ public final class ActivityRecord extends WindowToken {
                         shortComponentName, pausingActivity != null
                                 ? pausingActivity.shortComponentName : "(none)");
                 if (isState(PAUSING)) {
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-                    callServiceTrackeronActivityStatechange(PAUSED, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
                     setState(PAUSED, "activityPausedLocked");
                     if (finishing) {
                         ProtoLog.v(WM_DEBUG_STATES,
@@ -6642,6 +6755,12 @@ public final class ActivityRecord extends WindowToken {
         if (!attachedToProcess()) {
             return;
         }
+        // Reset firstWindowDrawn state before stopped. This is more accurate than resetting in
+        // activityStopped, because the activity could get resumed right after stopping request is
+        // sent (e.g. screen off-on quickly).
+        if (com.android.window.flags.Flags.resetFirstWindowDrawnOnStopping()) {
+            resetVisibleDrawingState();
+        }
         resumeKeyDispatchingLocked();
         ProtoLog.v(WM_DEBUG_STATES, "Moving to STOPPING: %s (stop requested)", this);
 
@@ -6655,9 +6774,6 @@ public final class ActivityRecord extends WindowToken {
         final boolean isSuccessful = mAtmService.getLifecycleManager().scheduleTransactionItem(
                 app.getThread(), item);
         if (isSuccessful) {
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-            callServiceTrackeronActivityStatechange(STOPPING, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
             final int lastReportedWinMode = mLastReportedConfiguration.getMergedConfiguration()
                     .windowConfiguration.getWindowingMode();
             if (isPip2ExperimentEnabled()
@@ -6673,9 +6789,6 @@ public final class ActivityRecord extends WindowToken {
             mAppStopped = true;
             mStoppedTime = SystemClock.uptimeMillis();
             ProtoLog.v(WM_DEBUG_STATES, "Stop failed; moving to STOPPED: %s", this);
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-            callServiceTrackeronActivityStatechange(STOPPED, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
             setState(STOPPED, "stopIfPossible");
         }
     }
@@ -6696,7 +6809,7 @@ public final class ActivityRecord extends WindowToken {
             return;
         }
         if (newPersistentState != null) {
-            if (Flags.enableAppRestartAfterUpdate() && isRootOfTask()
+            if (isRootOfTask()
                     && info.persistableMode == PERSIST_ACROSS_REBOOTS) {
                 // Only supporting for the root activity initially as supporting multiple activities
                 // makes the work more complex and there is no use case for it.
@@ -6722,16 +6835,11 @@ public final class ActivityRecord extends WindowToken {
         if (isStopping) {
             ProtoLog.v(WM_DEBUG_STATES, "Moving to STOPPED: %s (stop complete)", this);
             mStoppedTime = SystemClock.uptimeMillis();
-            callServiceTrackeronActivityStatechange(STOPPED, true);
             setState(STOPPED, "activityStopped");
         }
 
         mAppStopped = true;
-        firstWindowDrawn = false;
-        if (isClientVisible()) {
-            // Though this is usually unlikely to happen, still make sure the client is invisible.
-            setClientVisible(false);
-        }
+        resetVisibleDrawingState();
         destroySurfaces();
         // Remove any starting window that was added for this app if they are still around.
         removeStartingWindow();
@@ -6742,7 +6850,9 @@ public final class ActivityRecord extends WindowToken {
             Slog.i(TAG, "Clear pending relaunch count on stopped " + this);
             clearRelaunching();
         }
-        app.onActivityStopped(this);
+        if (app != null) {
+            app.onActivityStopped(this);
+        }
 
         if (finishing) {
             abortAndClearOptionsAnimation();
@@ -6750,6 +6860,15 @@ public final class ActivityRecord extends WindowToken {
             mAtmService.updatePreviousProcess(this);
         }
         mTaskSupervisor.checkReadyForSleepLocked();
+
+        resolveStartInBgCompleteCallback(Bundle.EMPTY);
+    }
+
+    private void resetVisibleDrawingState() {
+        firstWindowDrawn = false;
+        if (isClientVisible()) {
+            setClientVisible(false);
+        }
     }
 
     void addToStopping(boolean scheduleIdle, String reason) {
@@ -6843,61 +6962,8 @@ public final class ActivityRecord extends WindowToken {
         }
     }
 
-// QTI_BEGIN: 2023-06-28: Core: Perf:Fix the issue that activity boost duration abnormal.
-    protected void releaseActivityBoost() {
-// QTI_END: 2023-06-28: Core: Perf:Fix the issue that activity boost duration abnormal.
-        if (mPerf != null && perfActivityBoostHandler > 0) {
-            mPerf.perfLockReleaseHandler(perfActivityBoostHandler);
-            perfActivityBoostHandler = -1;
-        } else if (perfActivityBoostHandler > 0) {
-            Slog.w(TAG, "activity boost didn't release as expected");
-        }
-// QTI_BEGIN: 2023-06-28: Core: Perf:Fix the issue that activity boost duration abnormal.
-    }
-
-// QTI_END: 2023-06-28: Core: Perf:Fix the issue that activity boost duration abnormal.
-    protected void acquireActivityBoost() {
-        if (mPerf != null) {
-            if (mPerf.shouldUseUiPerf(mWmService.mContext, packageName)) {
-                return;
-            }
-            if (mPerf.getPerfHalVersion() >= BoostFramework.PERF_HAL_V23) {
-                int pkgType = mPerf.perfGetFeedback(BoostFramework.VENDOR_FEEDBACK_WORKLOAD_TYPE,
-                        packageName);
-                int pid = -1;
-                WindowProcessController wpc = null;
-                if (app == null) {
-                    if (info != null && info.applicationInfo != null && mAtmService != null) {
-                        wpc = mAtmService.getProcessController(processName,
-                                info.applicationInfo.uid);
-                    }
-                } else {
-                    wpc = app;
-                }
-                if (wpc != null && wpc.hasThread()) {
-                    pid = wpc.getPid();
-                }
-                perfActivityBoostHandler =
-                        mPerf.perfHintAcqRel(perfActivityBoostHandler,
-                                BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST, packageName,
-                                -1, BoostFramework.Launch.ACTIVITY_LAUNCH_BOOST, 2, pkgType, pid);
-            } else {
-                if (perfActivityBoostHandler > 0) {
-                    Slog.i(TAG, "Activity boosted, release it firstly");
-                    mPerf.perfLockReleaseHandler(perfActivityBoostHandler);
-                }
-                perfActivityBoostHandler =
-                         mPerf.perfHint(BoostFramework.VENDOR_HINT_FIRST_LAUNCH_BOOST,
-                                 packageName, -1, BoostFramework.Launch.BOOST_V1);
-            }
-        }
-    }
-
-// QTI_BEGIN: 2023-06-28: Core: Perf:Fix the issue that activity boost duration abnormal.
     /** Called when the windows associated app window container are drawn. */
     private void onWindowsDrawn() {
-        releaseActivityBoost();
-// QTI_END: 2023-06-28: Core: Perf:Fix the issue that activity boost duration abnormal.
         final TransitionInfoSnapshot info = mTaskSupervisor
                 .getActivityMetricsLogger().notifyWindowsDrawn(this);
         final boolean validInfo = info != null;
@@ -6921,28 +6987,11 @@ public final class ActivityRecord extends WindowToken {
 
     /** Called when the windows associated app window container are visible. */
     void onWindowsVisible() {
-        if (mPerf != null && mPerf.shouldUseUiPerf(mWmService.mContext, packageName)
-                          && mPerf.getLegacyUiPerfHint(mWmService.mContext, packageName) == -1) {
-            mPerf.handleUiPerfFullTest(mWmService.mContext, info.name);
-            int hint = mPerf.getUiPerfHint(mWmService.mContext, info.name);
-            if (hint != -1) {
-                int timeout_ms = 5 * 60 * 1000;
-                mPerfScenarioBoostHandler = mPerf.perfHintAcqRel(mPerfScenarioBoostHandler,
-                         hint, "android", timeout_ms);
-                mPerf.pickDisplayRefreshRate(mWmService.mContext, info.name);
-            } else {
-                mPerf.displayRefreshRateRestore(mWmService.mContext);
-            }
-        } else if (mPerf != null && mPerf.getLegacyUiPerfHint(mWmService.mContext, packageName) == -1) {
-            mPerf.displayRefreshRateRestore(mWmService.mContext);
-        }
-
         if (DEBUG_VISIBILITY) Slog.v(TAG_WM, "Reporting visible in " + token);
         mTaskSupervisor.stopWaitingForActivityVisible(this);
         if (DEBUG_SWITCH) Log.v(TAG_SWITCH, "windowsVisibleLocked(): " + this);
         if (!nowVisible) {
             nowVisible = true;
-            launching = false;
             lastVisibleTime = SystemClock.uptimeMillis();
             mAtmService.scheduleAppGcsLocked();
             // The nowVisible may be false in onAnimationFinished because the transition animation
@@ -6956,14 +7005,9 @@ public final class ActivityRecord extends WindowToken {
 
     /** Called when the windows associated app window container are no longer visible. */
     void onWindowsGone() {
-        if (mPerfScenarioBoostHandler != -1 && mPerf != null) {
-            mPerf.perfLockReleaseHandler(mPerfScenarioBoostHandler);
-            mPerfScenarioBoostHandler = -1;
-        }
         if (DEBUG_VISIBILITY) Slog.v(TAG_WM, "Reporting gone in " + token);
         if (DEBUG_SWITCH) Log.v(TAG_SWITCH, "windowsGone(): " + this);
         nowVisible = false;
-        launching = false;
     }
 
     void updateReportedVisibilityLocked() {
@@ -7227,18 +7271,19 @@ public final class ActivityRecord extends WindowToken {
     }
 
     void setTaskDescription(TaskDescription _taskDescription) {
-        Bitmap icon;
-        if (_taskDescription.getIconFilename() == null &&
-                (icon = _taskDescription.getIcon()) != null) {
+        final Bitmap icon = _taskDescription.getIcon();
+        if (icon != null) {
             final String iconFilename = createImageFilename(createTime, task.mTaskId);
             final File iconFile = new File(TaskPersister.getUserImagesDir(task.mUserId),
                     iconFilename);
             final String iconFilePath = iconFile.getAbsolutePath();
             mAtmService.getRecentTasks().saveImage(icon, iconFilePath);
             _taskDescription.setIconFilename(iconFilePath);
+        } else {
+            _taskDescription.setIconFilename(null);
         }
         taskDescription = _taskDescription;
-        getTask().updateTaskDescription();
+        task.updateTaskDescription();
     }
 
     void setLocusId(LocusId locusId) {
@@ -7514,7 +7559,9 @@ public final class ActivityRecord extends WindowToken {
             // reference anymore.
             if (mStartingSurface != null) {
                 // Ensure the reference in client side can be removed.
-                mStartingSurface.remove(false /* animate */, false /* hasImeSurface */);
+                mStartingSurface.remove(false /* animate */, false /* hasImeSurface */,
+                        mStartingData != null
+                                && mStartingData.mTransitionId != 0 /* withTransition */);
             }
             mStartingWindow = null;
             mStartingData = null;
@@ -7569,19 +7616,6 @@ public final class ActivityRecord extends WindowToken {
         return candidate;
     }
 
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-    public int isAppInfoGame() {
-        int isGame = 0;
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-        if (info.applicationInfo != null) {
-            isGame = (info.applicationInfo.category == ApplicationInfo.CATEGORY_GAME ||
-                      (info.applicationInfo.flags & ApplicationInfo.FLAG_IS_GAME) == ApplicationInfo.FLAG_IS_GAME) ? 1 : 0;
-// QTI_BEGIN: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
-        }
-        return isGame;
-    }
-
-// QTI_END: 2019-01-29: Core: Revert "Temporarily revert am, wm, and policy servers to upstream QP1A.181202.001"
     boolean isTransitionForward() {
         return (mStartingData != null && mStartingData.mIsTransitionForward)
                 || mDisplayContent.isNextTransitionForward();
@@ -7688,8 +7722,8 @@ public final class ActivityRecord extends WindowToken {
 
     /**
      * Returns the reversed configuration orientation.
-     * @hide
      */
+    @Hide
     @Configuration.Orientation
     public static int reverseConfigurationOrientation(@Configuration.Orientation int orientation) {
         switch (orientation) {
@@ -7837,6 +7871,11 @@ public final class ActivityRecord extends WindowToken {
     @Override
     @ActivityInfo.ScreenOrientation
     protected int getOverrideOrientation() {
+        return mCachedOverrideOrientation = calculateOverrideOrientation();
+    }
+
+    @ActivityInfo.ScreenOrientation
+    private int calculateOverrideOrientation() {
         int candidateOrientation = super.getOverrideOrientation();
         if (isRestrictedFixedOrientation(candidateOrientation)) {
             candidateOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
@@ -7967,17 +8006,11 @@ public final class ActivityRecord extends WindowToken {
 
         boolean shouldApplyLegacyInsets =
                 !isFloating(newParentConfiguration.windowConfiguration.getWindowingMode());
-        if (com.android.wm.shell.Flags.enableCreateAnyBubble()) {
-            final Task task = getTask();
-            if (task != null) {
-                if (com.android.window.flags.Flags.enableBubbleRootTask()) {
-                    final Task rootTask = task.getRootTask();
-                    if (rootTask != null) {
-                        shouldApplyLegacyInsets &= !rootTask.shouldIgnoreInsets();
-                    }
-                } else {
-                    shouldApplyLegacyInsets &= !task.mLaunchNextToBubble;
-                }
+        final Task task = getTask();
+        if (task != null) {
+            final Task rootTask = task.getRootTask();
+            if (rootTask != null) {
+                shouldApplyLegacyInsets &= !rootTask.shouldIgnoreInsets();
             }
         }
         final AppCompatSandboxingPolicy sandboxPolicy = mAppCompatController.getSandboxingPolicy();
@@ -8070,35 +8103,7 @@ public final class ActivityRecord extends WindowToken {
         getResolvedOverrideConfiguration().seq = mConfigurationSeq;
 
         sandboxPolicy.sandboxBoundsIfNeeded(resolvedConfig, newParentConfiguration);
-
-        // TODO(b/392069771): Move to AppCompatSandboxingPolicy.
-        // Sandbox max bounds by setting it to the activity bounds, if activity is letterboxed, or
-        // has or will have mAppCompatDisplayInsets for size compat. Also forces an activity to be
-        // sandboxed or not depending upon the configuration settings.
-        if (providesMaxBounds()) {
-            mTmpBounds.set(resolvedConfig.windowConfiguration.getBounds());
-            if (mTmpBounds.isEmpty()) {
-                // When there is no override bounds, the activity will inherit the bounds from
-                // parent.
-                mTmpBounds.set(newParentConfiguration.windowConfiguration.getBounds());
-            }
-            if (DEBUG_CONFIGURATION) {
-                ProtoLog.d(WM_DEBUG_CONFIGURATION, "Sandbox max bounds for uid %s to bounds %s. "
-                                + "config to never sandbox = %s, "
-                                + "config to always sandbox = %s, "
-                                + "letterboxing from mismatch with parent bounds = %s, "
-                                + "has mCompatDisplayInsets = %s, "
-                                + "should create compatDisplayInsets = %s",
-                        getUid(),
-                        mTmpBounds,
-                        info.neverSandboxDisplayApis(getConstrainDisplayApisConfig()),
-                        info.alwaysSandboxDisplayApis(getConstrainDisplayApisConfig()),
-                        !matchParentBounds(),
-                        scmPolicy.hasAppCompatDisplayInsetsWithoutInheritance(),
-                        shouldCreateAppCompatDisplayInsets());
-            }
-            resolvedConfig.windowConfiguration.setMaxBounds(mTmpBounds);
-        }
+        sandboxPolicy.sandboxMaxBoundsIfNeeded(resolvedConfig, newParentConfiguration);
 
         applySizeOverrideIfNeeded(
                 mDisplayContent,
@@ -8132,14 +8137,6 @@ public final class ActivityRecord extends WindowToken {
         sandboxPolicy.resetDisplayInfoOverride();
     }
 
-    /**
-     * Return {@code true} always since the activity is always filling parent bounds. The override
-     * is done because if the activity is letterboxed, the bounds may exclude the letterbox size.
-     */
-    @Override
-    boolean fillsParentBounds() {
-        return true;
-    }
 
      /**
      * Returns whether activity bounds are letterboxed and are sandboxed to within the safe region
@@ -8407,7 +8404,8 @@ public final class ActivityRecord extends WindowToken {
     }
 
     @Override
-    boolean handlesOrientationChangeFromDescendant(int orientation) {
+    boolean handlesOrientationChangeFromDescendant(
+            @ActivityInfo.ScreenOrientation int orientation) {
         if (shouldIgnoreOrientationRequests()) {
             return false;
         }
@@ -8441,7 +8439,6 @@ public final class ActivityRecord extends WindowToken {
             // orientation with insets applied.
             return;
         }
-        // TODO(b/232898850): always respect fixed-orientation request.
         // Ignore orientation request for activity in ActivityEmbedding split.
         final TaskFragment organizedTf = getOrganizedTaskFragment();
         if (organizedTf != null && !organizedTf.fillsParent()) {
@@ -8554,13 +8551,19 @@ public final class ActivityRecord extends WindowToken {
 
     @Override
     public Rect getBounds() {
-        // TODO(b/268458693): Refactor configuration inheritance in case of translucent activities
-        final Rect superBounds = super.getBounds();
-        final AppCompatSizeCompatModePolicy scmPolicy =
-                mAppCompatController.getSizeCompatModePolicy();
-        return mAppCompatController.getTransparentPolicy().findOpaqueNotFinishingActivityBelow()
-                .map(ActivityRecord::getBounds)
-                .orElseGet(() -> scmPolicy.getAppSizeCompatBoundsIfAvailable(superBounds));
+        // For translucent activities, the configuration (including bounds) is inherited from the
+        // first opaque activity below. See b/268458693 for context.
+        final ActivityRecord opaqueActivity = mAppCompatController
+                .getTransparentPolicy().getOpaqueNotFinishingActivityBelow();
+        if (opaqueActivity != null) {
+            return opaqueActivity.getBounds();
+        }
+        final Rect sizeCompatBounds = mAppCompatController
+                .getSizeCompatModePolicy().getSizeCompatBounds();
+        if (sizeCompatBounds != null) {
+            return sizeCompatBounds;
+        }
+        return super.getBounds();
     }
 
     @Override
@@ -8574,25 +8577,27 @@ public final class ActivityRecord extends WindowToken {
         if (mDisplayContent != null && !mDisplayContent.sandboxDisplayApis()) {
             return false;
         }
+
         // Never apply sandboxing to an app that should be explicitly excluded from the config.
         if (info.neverSandboxDisplayApis(getConstrainDisplayApisConfig())) {
-            return false;
-        }
+            mProvidesMaxBounds = false;
         // Always apply sandboxing to an app that should be explicitly included from the config.
-        if (info.alwaysSandboxDisplayApis(getConstrainDisplayApisConfig())) {
-            return true;
-        }
+        } else if (info.alwaysSandboxDisplayApis(getConstrainDisplayApisConfig())) {
+            mProvidesMaxBounds = true;
         // Max bounds should be sandboxed when an activity should have mAppCompatDisplayInsets,
         // and it will keep the same bounds and screen configuration when it was first launched
         // regardless how its parent window changes, so that the sandbox API will provide a
         // consistent result.
-        if (getAppCompatDisplayInsets() != null || shouldCreateAppCompatDisplayInsets()) {
-            return true;
-        }
+        } else if (getAppCompatDisplayInsets() != null || shouldCreateAppCompatDisplayInsets()) {
+            mProvidesMaxBounds = true;
         // No need to sandbox for resizable apps in (including in multi-window) because
         // resizableActivity=true indicates that they support multi-window. Likewise, do not sandbox
         // for activities in letterbox since the activity has declared it can handle resizing.
-        return false;
+        } else {
+            mProvidesMaxBounds = false;
+        }
+
+        return mProvidesMaxBounds;
     }
 
     @Override
@@ -8607,8 +8612,7 @@ public final class ActivityRecord extends WindowToken {
         // dispatch app transition finished event correctly at the end.
         // Check #isVisible() because we don't want to animate for activity that stays invisible.
         // Activity with #isVisibleRequested() changed should be collected when that is requested.
-        if (mTransitionController.isShellTransitionsEnabled() && isVisible()
-                && isVisibleRequested()) {
+        if (isVisible() && isVisibleRequested()) {
             final int projectedWindowingMode =
                     getRequestedOverrideWindowingMode() == WINDOWING_MODE_UNDEFINED
                             ? newParentConfig.windowConfiguration.getWindowingMode()
@@ -8957,24 +8961,26 @@ public final class ActivityRecord extends WindowToken {
         }
 
         // Figure out how to handle the changes between the configurations.
-        ProtoLog.v(WM_DEBUG_CONFIGURATION, "Checking to restart %s: changed=%s, "
-                + "handles=%s, not-handles=%s, new config=%s", this,
+        ProtoLog.v(
+                WM_DEBUG_CONFIGURATION,
+                "Checking to restart %s: changed=%s, "
+                        + "handles=%s, not-handles=%s, new config=%s",
+                this,
                 Configuration.configurationDiffToString(changes),
-                Configuration.configurationDiffToString(info.getRealConfigChanged()),
-                Configuration.configurationDiffToString(changes & ~(info.getRealConfigChanged())),
+                Configuration.configurationDiffToString(getHandledConfigChanges()),
+                Configuration.configurationDiffToString(changes & ~getHandledConfigChanges()),
                 mLastReportedConfiguration);
 
-        if (shouldRelaunchLocked(changes, mTmpConfig)) {
+        if (mAppCompatController.getRecreateOnConfigChangePolicy().shouldRelaunchLocked(
+                    changes, mTmpConfig)) {
             final boolean displayMayChange = mTmpConfig.windowConfiguration.getDisplayRotation()
                     != getWindowConfiguration().getDisplayRotation()
                     || !mTmpConfig.windowConfiguration.getMaxBounds().equals(
                             getWindowConfiguration().getMaxBounds());
-            final boolean isAppResizeOnly = !displayMayChange
-                    && (changes & ~(CONFIG_SCREEN_SIZE | CONFIG_SMALLEST_SCREEN_SIZE
-                            | CONFIG_ORIENTATION | CONFIG_SCREEN_LAYOUT)) == 0;
+            final boolean isAppResizeOnly = !displayMayChange && (changes & ~SIZE_CONFIG_MASK) == 0;
             // TODO(b/258618073): Always preserve if possible.
             final boolean preserveWindow = isAppResizeOnly;
-            final boolean hasResizeChange = hasResizeChange(changes & ~info.getRealConfigChanged());
+            final boolean hasResizeChange = hasResizeChange(changes & ~getHandledConfigChanges());
             if (hasResizeChange) {
                 final boolean isDragResizing = task.isDragResizing();
                 mRelaunchReason = isDragResizing ? RELAUNCH_REASON_FREE_RESIZE
@@ -9023,102 +9029,6 @@ public final class ActivityRecord extends WindowToken {
     }
 
     /**
-     * When assessing a configuration change, decide if the changes flags and the new configurations
-     * should cause the Activity to relaunch.
-     *
-     * @param changes the changes due to the given configuration.
-     * @param changesConfig the configuration that was used to calculate the given changes via a
-     *        call to getConfigurationChanges.
-     *
-     * TODO(b/464080038): Migrate this method to AppCompatRecreateOnConfigChangePolicy
-     */
-    private boolean shouldRelaunchLocked(int changes, Configuration changesConfig) {
-        // Bitmask of configuration changes that will be handled by the activity itself. If a
-        // configuration change occurs that is covered by this mask, skip relaunching the activity.
-        int skipRelaunchConfigMask = info.getRealConfigChanged();
-        if ((skipRelaunchConfigMask & CONFIG_RESOURCES_UNUSED) != 0) {
-            // Don't relaunch any activities that claim they do not use resources at all.
-            // If they still do, the onConfigurationChanged() callback will get called to
-            // let them know anyway.
-            return false;
-        }
-
-        boolean onlyVrUiModeChanged = onlyVrUiModeChanged(changes, changesConfig);
-
-        // Override for apps targeting pre-O sdks
-        // If a device is in VR mode, and we're transitioning into VR ui mode, add ignore ui mode
-        // to the config change.
-        // For O and later, apps will be required to add configChanges="uimode" to their manifest.
-        if (info.applicationInfo.targetSdkVersion < O
-                && requestedVrComponent != null
-                && onlyVrUiModeChanged) {
-            skipRelaunchConfigMask |= CONFIG_UI_MODE;
-        }
-
-        // Don't restart due to desk mode change if the app does not have desk resources.
-        if (shouldSkipActivityRelaunchWhenDocking() && onlyDeskInUiModeChanged(changesConfig)
-                && !hasDeskResources()) {
-            skipRelaunchConfigMask |= CONFIG_UI_MODE;
-        }
-
-        // Don't restart due to density changes when in picture-in-picture.
-        if (getWindowingMode() == WINDOWING_MODE_PINNED) {
-            skipRelaunchConfigMask |= CONFIG_DENSITY;
-        }
-
-        // Some apps relaunch unexpectedly with display move and crash.
-        skipRelaunchConfigMask |= mAppCompatController.getDisplayCompatPolicy()
-                .getDisplayCompatModeConfigMask();
-
-        // For CONFIG_ASSETS_PATHS change, check the constraints for the resource overlays which
-        // have been added/removed, and figure out if they are going to affect this activity at all.
-        // If the activity already handles CONFIG_ASSETS_PATHS changes, then nothing needs to be
-        // done.
-        // TODO(b/454293961): Explore if display-specific configuration changes can be applied for
-        // RROs with constraints, and if so, then remove this temporary solution.
-        if ((skipRelaunchConfigMask & CONFIG_ASSETS_PATHS) == 0
-                && (changes & CONFIG_ASSETS_PATHS) != 0
-                && !mAppCompatController.getResourceOverlayPolicy()
-                .doResourceOverlayChangesAffectActivity()) {
-            skipRelaunchConfigMask |= CONFIG_ASSETS_PATHS;
-        }
-
-        // If the app has resource for a specific config, relaunch the activity.
-        skipRelaunchConfigMask &= (~mAppCompatController.getRecreateOnConfigChangePolicy()
-                .getRecreateConfigMask());
-
-        return (changes & (~skipRelaunchConfigMask)) != 0;
-    }
-
-    /**
-     * Returns true if the configuration change is solely due to the UI mode switching into or out
-     * of UI_MODE_TYPE_VR_HEADSET.
-     */
-    private boolean onlyVrUiModeChanged(int changes, Configuration lastReportedConfig) {
-        final Configuration currentConfig = getConfiguration();
-        return changes == CONFIG_UI_MODE && (AppCompatUtils.isInVrUiMode(currentConfig)
-            != AppCompatUtils.isInVrUiMode(lastReportedConfig));
-    }
-
-    /**
-     * Returns true if the uiMode configuration changed, and desk mode
-     * ({@link android.content.res.Configuration#UI_MODE_TYPE_DESK}) was the only change to uiMode.
-     */
-    private boolean onlyDeskInUiModeChanged(Configuration lastReportedConfig) {
-        final Configuration currentConfig = getConfiguration();
-
-        boolean deskModeChanged = isInDeskUiMode(currentConfig) != isInDeskUiMode(
-                lastReportedConfig);
-        // UI mode contains fields other than the UI mode type, so determine if any other fields
-        // changed.
-        boolean uiModeOtherFieldsChanged =
-                (currentConfig.uiMode & ~UI_MODE_TYPE_MASK) != (lastReportedConfig.uiMode
-                        & ~UI_MODE_TYPE_MASK);
-
-        return deskModeChanged && !uiModeOtherFieldsChanged;
-    }
-
-    /**
      * Determines whether or not the application has desk mode resources.
      */
     boolean hasDeskResources() {
@@ -9133,7 +9043,7 @@ public final class ActivityRecord extends WindowToken {
                     packageName, 0, UserHandle.of(mUserId)).getResources();
             for (Configuration sizeConfiguration :
                     packageResources.getResourceConfigurations()) {
-                if (isInDeskUiMode(sizeConfiguration)) {
+                if (AppCompatUtils.isInDeskUiMode(sizeConfiguration)) {
                     mHasDeskResources = true;
                     break;
                 }
@@ -9152,6 +9062,38 @@ public final class ActivityRecord extends WindowToken {
         return (Flags.enableLessActivityRecreationOnConfigChange()
                 && info.isChangeEnabled(ActivityInfo.SKIP_ACTIVITY_RECREATION_ON_CONFIG_CHANGE))
                 || mWmService.mSkipActivityRelaunchWhenDocking;
+    }
+
+    /**
+     * Returns the bitmask of configuration changes handled by this activity.
+     *
+     * <p>If size config changes consolidation is enabled and the activity declared at least one
+     * size-related configuration flag (e.g. orientation), the returned bitmask is synthesized to
+     * handle all flags in {@link ActivityInfo#SIZE_CONFIG_MASK} to suppress activity relaunching.
+     */
+    int getHandledConfigChanges() {
+        int handled = info.getRealConfigChanged();
+        if (shouldConsolidateSizeConfigChanges()) {
+            handled |= ActivityInfo.SIZE_CONFIG_MASK;
+        }
+        return handled;
+    }
+
+    /**
+     * Returns true if size config changes should be consolidated for this activity.
+     *
+     * <p>Consolidation is active when {@link Flags#FLAG_CONSOLIDATE_SIZE_CONFIG_CHANGES} is
+     * enabled, the activity declared at least one size-related configuration flag, the app has not
+     * opted out via {@link ActivityInfo#PROPERTY_COMPAT_CONSOLIDATE_SIZE_CONFIG_CHANGES}, and
+     * {@link ActivityInfo#FORCE_CONSOLIDATE_SIZE_CONFIG_CHANGES} is enabled for the app.
+     */
+    private boolean shouldConsolidateSizeConfigChanges() {
+        return Flags.consolidateSizeConfigChanges()
+                && (info.getRealConfigChanged() & ActivityInfo.SIZE_CONFIG_MASK) != 0
+                && !mAppCompatController
+                        .getRecreateOnConfigChangePolicy()
+                        .isConsolidateSizeConfigChangesOptOut()
+                && info.isChangeEnabled(ActivityInfo.FORCE_CONSOLIDATE_SIZE_CONFIG_CHANGES);
     }
 
     private int getConfigurationChanges(Configuration lastReportedConfig) {
@@ -9291,9 +9233,6 @@ public final class ActivityRecord extends WindowToken {
             mAtmService.getAppWarningsLocked().onResumeActivity(this);
         } else {
             removePauseTimeout();
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-            callServiceTrackeronActivityStatechange(PAUSED, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
             setState(PAUSED, "relaunchActivityLocked");
         }
 
@@ -9325,39 +9264,29 @@ public final class ActivityRecord extends WindowToken {
         }
 
         // The restarting state avoids removing this record when process is died.
-// QTI_BEGIN: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
-        callServiceTrackeronActivityStatechange(RESTARTING_PROCESS, true);
-// QTI_END: 2020-06-27: Core: Passing every activity state change to Servicetracker HAL.
         setState(RESTARTING_PROCESS, "restartActivityProcess");
 
-        if (mTransitionController.isShellTransitionsEnabled()) {
-            final Transition transition = new Transition(TRANSIT_RELAUNCH, 0 /* flags */,
-                    mTransitionController, mWmService.mSyncEngine);
-            mTransitionController.startCollectOrQueue(transition, (deferred) -> {
-                if (killInvisibleProcessOrPrepareForRestart()) {
-                    transition.abort();
-                    return;
-                }
-                if (!attachedToProcess()) {
-                    transition.abort();
-                    return;
-                }
-                final ActionChain chain = mAtmService.mChainTracker.start(
-                        "restartProc", transition);
-                chain.collect(this);
-                // Make sure this will be a change in the transition.
-                transition.setKnownConfigChanges(this, CONFIG_WINDOW_CONFIGURATION);
-                mTransitionController.requestStartTransition(transition, task,
-                        null /* remoteTransition */, null /* displayChange */);
-                scheduleStopForRestartProcess();
-                mAtmService.mChainTracker.end();
-            });
-        } else {
+        final Transition transition = new Transition(TRANSIT_RELAUNCH, 0 /* flags */,
+                mTransitionController, mWmService.mSyncEngine);
+        mTransitionController.startCollectOrQueue(transition, (deferred) -> {
             if (killInvisibleProcessOrPrepareForRestart()) {
+                transition.abort();
                 return;
             }
+            if (!attachedToProcess()) {
+                transition.abort();
+                return;
+            }
+            final ActionChain chain = mAtmService.mChainTracker.start(
+                    "restartProc", transition);
+            chain.collect(this);
+            // Make sure this will be a change in the transition.
+            transition.setKnownConfigChanges(this, CONFIG_WINDOW_CONFIGURATION);
+            mTransitionController.requestStartTransition(transition, task,
+                    null /* remoteTransition */, null /* displayChange */);
             scheduleStopForRestartProcess();
-        }
+            mAtmService.mChainTracker.end();
+        });
     }
 
     /**
@@ -9378,7 +9307,8 @@ public final class ActivityRecord extends WindowToken {
                     }
                     wpc = app;
                 }
-                mAtmService.mAmInternal.killProcess(wpc.mName, wpc.mUid, "resetConfig");
+                mAtmService.mAmInternal.killProcess(wpc.mName, wpc.mUid, "resetConfig",
+                        ApplicationExitInfo.SUBREASON_CONFIG_RESET_RESTART);
             });
             return true;
         }
@@ -9452,6 +9382,7 @@ public final class ActivityRecord extends WindowToken {
     void saveToXml(TypedXmlSerializer out) throws IOException, XmlPullParserException {
         out.attributeLong(null, ATTR_ID, createTime);
         out.attributeInt(null, ATTR_LAUNCHEDFROMUID, launchedFromUid);
+        out.attributeInt(null, ATTR_LAUNCHEDFROMINITIATORUID, launchedFromInitiatorUid);
         if (launchedFromPackage != null) {
             out.attribute(null, ATTR_LAUNCHEDFROMPACKAGE, launchedFromPackage);
         }
@@ -9479,7 +9410,7 @@ public final class ActivityRecord extends WindowToken {
         }
 
         if (android.security.Flags.contentUriPermissionApis()) {
-            ActivityCallerState.CallerInfo initialCallerInfo = mCallerState.getCallerInfoOrNull(
+            ActivityCallerState.CallerInfo initialCallerInfo = mCallerState.getCallerInfo(
                     initialCallerInfoAccessToken);
             if (initialCallerInfo != null) {
                 out.startTag(null, TAG_INITIAL_CALLER_INFO);
@@ -9494,6 +9425,8 @@ public final class ActivityRecord extends WindowToken {
         Intent intent = null;
         PersistableBundle persistentState = null;
         int launchedFromUid = in.getAttributeInt(null, ATTR_LAUNCHEDFROMUID, 0);
+        int launchedFromInitiatorUid = in.getAttributeInt(null, ATTR_LAUNCHEDFROMINITIATORUID,
+                launchedFromUid);
         String launchedFromPackage = in.getAttributeValue(null, ATTR_LAUNCHEDFROMPACKAGE);
         String launchedFromFeature = in.getAttributeValue(null, ATTR_LAUNCHEDFROMFEATURE);
         String resolvedType = in.getAttributeValue(null, ATTR_RESOLVEDTYPE);
@@ -9544,6 +9477,7 @@ public final class ActivityRecord extends WindowToken {
         }
         final ActivityRecord r = new ActivityRecord.Builder(service)
                 .setLaunchedFromUid(launchedFromUid)
+                .setLaunchedFromInitiatorUid(launchedFromInitiatorUid)
                 .setLaunchedFromPackage(launchedFromPackage)
                 .setLaunchedFromFeature(launchedFromFeature)
                 .setIntent(intent)
@@ -9559,10 +9493,6 @@ public final class ActivityRecord extends WindowToken {
             r.mCallerState.add(r.initialCallerInfoAccessToken, initialCallerInfo);
         }
         return r;
-    }
-
-    private static boolean isInDeskUiMode(Configuration config) {
-        return (config.uiMode & UI_MODE_TYPE_MASK) == UI_MODE_TYPE_DESK;
     }
 
     String getProcessName() {
@@ -9710,8 +9640,9 @@ public final class ActivityRecord extends WindowToken {
     @Override
     public String toString() {
         if (stringName != null) {
-            return stringName + " t" + (task == null ? INVALID_TASK_ID : task.mTaskId) +
-                    (finishing ? " f}" : "") + (mIsExiting ? " isExiting" : "") + "}";
+            return stringName + " t" + (task == null ? INVALID_TASK_ID : task.mTaskId)
+                    + (finishing ? " f" : "")
+                    + (isRemovalRequested() ? " isRemovalRequested" : "") + "}";
         }
         StringBuilder sb = new StringBuilder(128);
         sb.append("ActivityRecord{");
@@ -9769,10 +9700,12 @@ public final class ActivityRecord extends WindowToken {
         proto.write(PIP_AUTO_ENTER_ENABLED, pictureInPictureArgs.isAutoEnterEnabled());
         // Only record if max bounds sandboxing is applied, if the caller has the necessary
         // permission to access the device configs.
-        proto.write(PROVIDES_MAX_BOUNDS, providesMaxBounds());
+        proto.write(PROVIDES_MAX_BOUNDS, mProvidesMaxBounds);
         proto.write(ENABLE_RECENTS_SCREENSHOT, mEnableRecentsScreenshot);
         proto.write(LAST_DROP_INPUT_MODE, mLastDropInputMode);
-        proto.write(OVERRIDE_ORIENTATION, getOverrideOrientation());
+        proto.write(OVERRIDE_ORIENTATION, Flags.appCompatPropertiesCaching()
+                ? mCachedOverrideOrientation
+                : getOverrideOrientation());
         proto.write(REQUEST_OPEN_IN_BROWSER_EDUCATION_TIMESTAMP,
                 mRequestOpenInBrowserEducationTimestamp);
 
@@ -9889,9 +9822,6 @@ public final class ActivityRecord extends WindowToken {
         if (windowLayout == null) {
             return null;
         }
-        if (!Flags.runtimeDensityResolutionForWindowLayoutBugfix()) {
-            return new Point(windowLayout.minWidth, windowLayout.minHeight);
-        }
         if (displayContent == null) {
             return null;
         }
@@ -9924,19 +9854,17 @@ public final class ActivityRecord extends WindowToken {
             pictureInPictureArgs.getSourceRectHint().offset(windowBounds.left, windowBounds.top);
         }
 
-        if (android.app.Flags.enableTvImplicitEnterPipRestriction()) {
-            PackageManager pm = mAtmService.mContext.getPackageManager();
-            if (pictureInPictureArgs.isAutoEnterEnabled()
-                    && pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-                    && pm.checkPermission(Manifest.permission.TV_IMPLICIT_ENTER_PIP, packageName)
-                    == PackageManager.PERMISSION_DENIED) {
-                Log.i(TAG,
-                        "Auto-enter PiP only allowed on TV if android.permission"
-                                + ".TV_IMPLICIT_ENTER_PIP permission is held by the app.");
-                PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder();
-                builder.setAutoEnterEnabled(false);
-                pictureInPictureArgs.copyOnlySet(builder.build());
-            }
+        PackageManager pm = mAtmService.mContext.getPackageManager();
+        if (pictureInPictureArgs.isAutoEnterEnabled()
+                && pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                && pm.checkPermission(Manifest.permission.TV_IMPLICIT_ENTER_PIP, packageName)
+                == PackageManager.PERMISSION_DENIED) {
+            Log.i(TAG,
+                    "Auto-enter PiP only allowed on TV if android.permission"
+                            + ".TV_IMPLICIT_ENTER_PIP permission is held by the app.");
+            PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder();
+            builder.setAutoEnterEnabled(false);
+            pictureInPictureArgs.copyOnlySet(builder.build());
         }
     }
 
@@ -10104,6 +10032,7 @@ public final class ActivityRecord extends WindowToken {
         private WindowProcessController mCallerApp;
         private int mLaunchedFromPid;
         private int mLaunchedFromUid;
+        private int mLaunchedFromInitiatorUid = Process.INVALID_UID;
         private String mLaunchedFromPackage;
         private String mLaunchedFromFeature;
         private Intent mIntent;
@@ -10137,6 +10066,11 @@ public final class ActivityRecord extends WindowToken {
 
         Builder setLaunchedFromUid(int uid) {
             mLaunchedFromUid = uid;
+            return this;
+        }
+
+        Builder setLaunchedFromInitiatorUid(int uid) {
+            mLaunchedFromInitiatorUid = uid;
             return this;
         }
 
@@ -10205,7 +10139,8 @@ public final class ActivityRecord extends WindowToken {
             return this;
         }
 
-        private Builder setPersistentState(PersistableBundle persistentState) {
+        @VisibleForTesting
+        Builder setPersistentState(PersistableBundle persistentState) {
             mPersistentState = persistentState;
             return this;
         }
@@ -10224,10 +10159,12 @@ public final class ActivityRecord extends WindowToken {
             if (mConfiguration == null) {
                 mConfiguration = mAtmService.getConfiguration();
             }
+            int launchedFromInitiatorUid = mLaunchedFromInitiatorUid == Process.INVALID_UID
+                    ? mLaunchedFromUid : mLaunchedFromInitiatorUid;
             return new ActivityRecord(mAtmService, mCallerApp, mLaunchedFromPid,
-                    mLaunchedFromUid, mLaunchedFromPackage, mLaunchedFromFeature, mIntent,
-                    mResolvedType, mActivityInfo, mConfiguration, mResultTo, mResultWho,
-                    mRequestCode, mComponentSpecified, mRootVoiceInteraction,
+                    mLaunchedFromUid, launchedFromInitiatorUid, mLaunchedFromPackage,
+                    mLaunchedFromFeature, mIntent, mResolvedType, mActivityInfo, mConfiguration,
+                    mResultTo, mResultWho, mRequestCode, mComponentSpecified, mRootVoiceInteraction,
                     mAtmService.mTaskSupervisor, mOptions, mSourceRecord, mPersistentState,
                     mTaskDescription, mCreateTime);
         }

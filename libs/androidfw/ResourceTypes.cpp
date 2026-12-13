@@ -673,7 +673,8 @@ status_t ResStringPool::setTo(incfs::map_ptr<void> data, size_t size, bool copyD
         const size_t styleOffsetsStart =
             mEntryStyles.convert<uint8_t>() - mHeader.convert<uint8_t>();
         // Check for integer overflow before calculating styleOffsetsSize.
-        if (mHeader->styleCount > SIZE_MAX / sizeof(uint32_t)) {
+        if (mHeader->styleCount >
+            std::numeric_limits<decltype(mHeader->styleCount)>::max() / sizeof(uint32_t)) {
             ALOGW("Bad string block: integer overflow calculating style offsets size\n");
             return (mError = BAD_TYPE);
         }
@@ -2399,6 +2400,10 @@ int ResTable_config::diff(const ResTable_config& o) const {
     if (diff) diffs |= CONFIG_LOCALE;
 
     return diffs;
+}
+
+bool ResTable_config::hasSameLocale(const ResTable_config& o) const {
+    return compareLocales(*this, o) == 0;
 }
 
 // There isn't a well specified "importance" order between variants and
@@ -7178,8 +7183,7 @@ status_t ResTable::parsePackage(const ResTable_package* const pkg,
 
             const uint32_t typeSize = dtohl(type->header.size);
             const size_t newEntryCount = dtohl(type->entryCount);
-            const size_t entrySize = type->flags & ResTable_type::FLAG_OFFSET16 ?
-                                       sizeof(uint16_t) : sizeof(uint32_t);
+            const size_t entrySize = type_offset_size(type->flags);
             if (kDebugLoadTableNoisy) {
                 printf("Type off %p: type=0x%x, headerSize=0x%x, size=%u\n",
                         (void*)(base-(const uint8_t*)chunk),

@@ -243,11 +243,6 @@ sealed class WifiNetworkModel : Diffable<WifiNetworkModel> {
          * isn't a hotspot connection.
          */
         val hotspotDeviceType: HotspotDeviceType,
-
-        /** See [android.net.wifi.WifiInfo.getWifiStandard]. */
-// QTI_BEGIN: 2025-02-26: Data: SystemUI: Show wifistandard in SystemUI.
-        val wifiStandard: Int?,
-// QTI_END: 2025-02-26: Data: SystemUI: Show wifistandard in SystemUI.
     ) : WifiNetworkModel() {
         companion object {
             /**
@@ -260,14 +255,11 @@ sealed class WifiNetworkModel : Diffable<WifiNetworkModel> {
                 level: Int,
                 ssid: String? = null,
                 hotspotDeviceType: HotspotDeviceType = HotspotDeviceType.NONE,
-// QTI_BEGIN: 2025-02-26: Data: SystemUI: Show wifistandard in SystemUI.
-                wifiStandard: Int? = 0,
-// QTI_END: 2025-02-26: Data: SystemUI: Show wifistandard in SystemUI.
             ): WifiNetworkModel {
                 if (!level.isValid()) {
                     return Inactive(getInvalidLevelErrorString(level))
                 }
-                return Active(showExclamation, level, ssid, hotspotDeviceType, wifiStandard)
+                return Active(showExclamation, level, ssid, hotspotDeviceType)
             }
 
             private fun Int.isValid(): Boolean {

@@ -36,6 +36,7 @@ import android.util.Log;
 import androidx.annotation.RequiresApi;
 
 import com.android.settingslib.R;
+import com.android.settingslib.flags.Flags;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -43,19 +44,17 @@ import java.util.List;
 
 public class A2dpProfile implements LocalBluetoothProfile {
     private static final String TAG = "A2dpProfile";
-    private static boolean V = true;
 
     private Context mContext;
 
     private BluetoothA2dp mService;
-    private boolean mIsProfileReady;
+    private volatile boolean mIsProfileReady;
 
     private final CachedBluetoothDeviceManager mDeviceManager;
     private final BluetoothAdapter mBluetoothAdapter;
 
     static final ParcelUuid[] SINK_UUIDS = {
-        BluetoothUuid.A2DP_SINK,
-        BluetoothUuid.ADV_AUDIO_DIST,
+        BluetoothUuid.A2DP_SINK, BluetoothUuid.ADV_AUDIO_DIST,
     };
 
     static final String NAME = "A2DP";
@@ -65,8 +64,7 @@ public class A2dpProfile implements LocalBluetoothProfile {
     private static final int ORDINAL = 1;
 
     // These callbacks run on the main thread.
-    private final class A2dpServiceListener
-            implements BluetoothProfile.ServiceListener {
+    private final class A2dpServiceListener implements BluetoothProfile.ServiceListener {
 
         public void onServiceConnected(int profile, BluetoothProfile proxy) {
             mService = (BluetoothA2dp) proxy;
@@ -102,14 +100,16 @@ public class A2dpProfile implements LocalBluetoothProfile {
         return BluetoothProfile.A2DP;
     }
 
-    A2dpProfile(Context context, CachedBluetoothDeviceManager deviceManager,
+    A2dpProfile(
+            Context context,
+            CachedBluetoothDeviceManager deviceManager,
             LocalBluetoothProfileManager profileManager) {
         mContext = context;
         mDeviceManager = deviceManager;
         mProfileManager = profileManager;
         mBluetoothAdapter = BluetoothAdapter.getDefaultAdapter();
-        mBluetoothAdapter.getProfileProxy(context, new A2dpServiceListener(),
-                BluetoothProfile.A2DP);
+        mBluetoothAdapter.getProfileProxy(
+                context, new A2dpServiceListener(), BluetoothProfile.A2DP);
     }
 
     public boolean accessProfileEnabled() {
@@ -122,34 +122,38 @@ public class A2dpProfile implements LocalBluetoothProfile {
 
     /**
      * Get A2dp devices matching connection states{
+     *
      * @code BluetoothProfile.STATE_CONNECTED,
      * @code BluetoothProfile.STATE_CONNECTING,
      * @code BluetoothProfile.STATE_DISCONNECTING}
-     *
      * @return Matching device list
      */
     public List<BluetoothDevice> getConnectedDevices() {
-        return getDevicesByStates(new int[] {
-                BluetoothProfile.STATE_CONNECTED,
-                BluetoothProfile.STATE_CONNECTING,
-                BluetoothProfile.STATE_DISCONNECTING});
+        return getDevicesByStates(
+                new int[] {
+                    BluetoothProfile.STATE_CONNECTED,
+                    BluetoothProfile.STATE_CONNECTING,
+                    BluetoothProfile.STATE_DISCONNECTING
+                });
     }
 
     /**
      * Get A2dp devices matching connection states{
+     *
      * @code BluetoothProfile.STATE_DISCONNECTED,
      * @code BluetoothProfile.STATE_CONNECTED,
      * @code BluetoothProfile.STATE_CONNECTING,
      * @code BluetoothProfile.STATE_DISCONNECTING}
-     *
      * @return Matching device list
      */
     public List<BluetoothDevice> getConnectableDevices() {
-        return getDevicesByStates(new int[] {
-                BluetoothProfile.STATE_DISCONNECTED,
-                BluetoothProfile.STATE_CONNECTED,
-                BluetoothProfile.STATE_CONNECTING,
-                BluetoothProfile.STATE_DISCONNECTING});
+        return getDevicesByStates(
+                new int[] {
+                    BluetoothProfile.STATE_DISCONNECTED,
+                    BluetoothProfile.STATE_CONNECTED,
+                    BluetoothProfile.STATE_CONNECTING,
+                    BluetoothProfile.STATE_DISCONNECTING
+                });
     }
 
     private List<BluetoothDevice> getDevicesByStates(int[] states) {
@@ -177,8 +181,8 @@ public class A2dpProfile implements LocalBluetoothProfile {
 
     public BluetoothDevice getActiveDevice() {
         if (mBluetoothAdapter == null) return null;
-        final List<BluetoothDevice> activeDevices = mBluetoothAdapter
-                .getActiveDevices(BluetoothProfile.A2DP);
+        final List<BluetoothDevice> activeDevices =
+                mBluetoothAdapter.getActiveDevices(BluetoothProfile.A2DP);
         return (activeDevices.size() > 0) ? activeDevices.get(0) : null;
     }
 
@@ -214,6 +218,7 @@ public class A2dpProfile implements LocalBluetoothProfile {
 
         return isSuccessful;
     }
+
     boolean isA2dpPlaying() {
         if (mService == null) return false;
         List<BluetoothDevice> sinks = mService.getConnectedDevices();
@@ -226,11 +231,6 @@ public class A2dpProfile implements LocalBluetoothProfile {
     }
 
     public boolean supportsHighQualityAudio(BluetoothDevice device) {
-        if (V) Log.d(TAG, " execute supportsHighQualityAudio()");
-        if (mService == null) {
-            if (V) Log.d(TAG,"mService is null.");
-            return false;
-        }
         BluetoothDevice bluetoothDevice = (device != null) ? device : getActiveDevice();
         if (bluetoothDevice == null) {
             return false;
@@ -244,11 +244,6 @@ public class A2dpProfile implements LocalBluetoothProfile {
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     public boolean isHighQualityAudioEnabled(BluetoothDevice device) {
-        if (V) Log.d(TAG, " execute isHighQualityAudioEnabled()");
-        if (mService == null) {
-            if (V) Log.d(TAG,"mService is null.");
-            return false;
-        }
         BluetoothDevice bluetoothDevice = (device != null) ? device : getActiveDevice();
         if (bluetoothDevice == null) {
             return false;
@@ -267,47 +262,22 @@ public class A2dpProfile implements LocalBluetoothProfile {
         if (mService.getCodecStatus(bluetoothDevice) != null) {
             codecConfig = mService.getCodecStatus(bluetoothDevice).getCodecConfig();
         }
-        if (codecConfig != null)  {
+        if (codecConfig != null) {
             return !codecConfig.isMandatoryCodec();
         } else {
             return false;
         }
     }
 
-    public boolean isMandatoryCodec(BluetoothDevice device) {
-        if (V) Log.d(TAG, " execute isMandatoryCodec()");
-        if (mService == null) {
-            if (V) Log.d(TAG,"mService is null.");
-            return false;
-        }
-        BluetoothDevice bluetoothDevice = (device != null) ? device : getActiveDevice();
-        if (bluetoothDevice == null) {
-            return false;
-        }
-        BluetoothCodecConfig codecConfig = null;
-        if (mService.getCodecStatus(bluetoothDevice) != null) {
-            codecConfig = mService.getCodecStatus(bluetoothDevice).getCodecConfig();
-        }
-        if (codecConfig != null)  {
-            return codecConfig.isMandatoryCodec();
-        } else {
-            return false;
-        }
-    }
-
     public void setHighQualityAudioEnabled(BluetoothDevice device, boolean enabled) {
-        if (V) Log.d(TAG, " execute setHighQualityAudioEnabled()");
-        int prefValue = enabled
-                ? BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED
-                : BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED;
-        if (mService == null) {
-            if (V) Log.d(TAG,"mService is null.");
-            return;
-        }
         BluetoothDevice bluetoothDevice = (device != null) ? device : getActiveDevice();
         if (bluetoothDevice == null) {
             return;
         }
+        int prefValue =
+                enabled
+                        ? BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED
+                        : BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED;
         mService.setOptionalCodecsEnabled(bluetoothDevice, prefValue);
         if (getConnectionStatus(bluetoothDevice) != BluetoothProfile.STATE_CONNECTED) {
             return;
@@ -327,27 +297,28 @@ public class A2dpProfile implements LocalBluetoothProfile {
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     public String getHighQualityAudioOptionLabel(BluetoothDevice device) {
-        if (V) Log.d(TAG, " execute getHighQualityAudioOptionLabel()");
         BluetoothDevice bluetoothDevice = (device != null) ? device : getActiveDevice();
         int unknownCodecId = R.string.bluetooth_profile_a2dp_high_quality_unknown_codec;
-        if (bluetoothDevice == null || !supportsHighQualityAudio(device)
+        if (bluetoothDevice == null
+                || !supportsHighQualityAudio(device)
                 || getConnectionStatus(device) != BluetoothProfile.STATE_CONNECTED) {
             return mContext.getString(unknownCodecId);
         }
         // We want to get the highest priority codec, since that's the one that will be used with
         // this device, and see if it is high-quality (ie non-mandatory).
         List<BluetoothCodecConfig> selectable = null;
-        if (mService != null && mService.getCodecStatus(device) != null) {
+        if (mService.getCodecStatus(device) != null) {
             selectable = mService.getCodecStatus(device).getCodecsSelectableCapabilities();
             // To get the highest priority, we sort in reverse.
-            Collections.sort(selectable,
+            Collections.sort(
+                    selectable,
                     (a, b) -> {
                         return b.getCodecPriority() - a.getCodecPriority();
                     });
         }
 
-        final BluetoothCodecConfig codecConfig = (selectable == null || selectable.size() < 1)
-                ? null : selectable.get(0);
+        final BluetoothCodecConfig codecConfig =
+                (selectable == null || selectable.size() < 1) ? null : selectable.get(0);
         if (codecConfig == null || codecConfig.isMandatoryCodec()) {
             return mContext.getString(unknownCodecId);
         }
@@ -386,6 +357,18 @@ public class A2dpProfile implements LocalBluetoothProfile {
     }
 
     public int getDrawableResource(BluetoothClass btClass) {
+        if (Flags.enableBluetoothDeviceTypeIcon() && btClass != null) {
+            if (BluetoothUtils.BLUETOOTH_DEVICE_CLASS_WATCH.contains(
+                    btClass.getDeviceClass())) {
+                return R.drawable.ic_media_smartwatch;
+            }
+            if (BluetoothUtils.BLUETOOTH_DEVICE_CLASS_CAR.contains(btClass.getDeviceClass())) {
+                return R.drawable.ic_media_car;
+            }
+            if (BluetoothUtils.BLUETOOTH_DEVICE_CLASS_SPEAKER.contains(btClass.getDeviceClass())) {
+                return R.drawable.ic_media_speaker_device;
+            }
+        }
         return com.android.internal.R.drawable.ic_bt_headphones_a2dp;
     }
 
@@ -393,10 +376,10 @@ public class A2dpProfile implements LocalBluetoothProfile {
         Log.d(TAG, "finalize()");
         if (mService != null) {
             try {
-                BluetoothAdapter.getDefaultAdapter().closeProfileProxy(BluetoothProfile.A2DP,
-                                                                       mService);
+                BluetoothAdapter.getDefaultAdapter()
+                        .closeProfileProxy(BluetoothProfile.A2DP, mService);
                 mService = null;
-            }catch (Throwable t) {
+            } catch (Throwable t) {
                 Log.w(TAG, "Error cleaning up A2DP proxy", t);
             }
         }

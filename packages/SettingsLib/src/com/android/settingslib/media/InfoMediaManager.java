@@ -689,9 +689,6 @@ public abstract class InfoMediaManager {
 
     protected void notifyDeviceSuggestionUpdated(
             String suggestingPackageName, @Nullable List<SuggestedDeviceInfo> suggestions) {
-        if (!com.android.media.flags.Flags.enableSuggestedDeviceApi()) {
-            return;
-        }
         synchronized (mLock) {
             if (suggestions == null) {
                 mSuggestedDeviceMap.remove(suggestingPackageName);
@@ -745,9 +742,6 @@ public abstract class InfoMediaManager {
 
     // Go through all current MediaDevices, and update the ones that are suggested.
     private boolean updateMediaDevicesSuggestionState() {
-        if (!com.android.media.flags.Flags.enableSuggestedDeviceApi()) {
-            return false;
-        }
         Set<String> suggestedDevices = new HashSet<>();
         // Prioritize suggestions from the package, otherwise pick any.
         Map.Entry<String, List<SuggestedDeviceInfo>> deviceSuggestionsByPackage =
@@ -790,21 +784,11 @@ public abstract class InfoMediaManager {
             for (MediaRoute2Info route : getAvailableRoutes(activeSession)) {
                 addMediaDeviceLocked(route, activeSession, rlpItemMap.get(route.getId()));
             }
+
             // In practice, mMediaDevices should always have at least one route.
             if (!mMediaDevices.isEmpty()) {
-                for (MediaDevice mediaDevice : mMediaDevices) {
-                    // First selected route device on the list
-                    if (mediaDevice.getState() == STATE_SELECTED) {
-                        Log.d(TAG, "buildAvailableRoutes() first selected device : "
-                                + mediaDevice.getDeviceType());
-                        mCurrentConnectedDevice = mediaDevice;
-                        break;
-                    }
-                }
-                if (mCurrentConnectedDevice == null) {
-                    // First device on the list is always the first selected route.
-                    mCurrentConnectedDevice = mMediaDevices.get(0);
-                }
+                // First device on the list is always the first selected route.
+                mCurrentConnectedDevice = mMediaDevices.get(0);
             }
         }
     }

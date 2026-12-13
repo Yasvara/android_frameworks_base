@@ -65,16 +65,12 @@ import static android.app.AppOpsManager.opAllowSystemBypassRestriction;
 import static android.app.AppOpsManager.opRestrictsRead;
 import static android.app.AppOpsManager.opToName;
 import static android.app.AppOpsManager.opToPublicName;
-import static android.app.privatecompute.flags.Flags.enablePccFrameworkSupport;
 import static android.companion.virtual.VirtualDeviceManager.PERSISTENT_DEVICE_ID_DEFAULT;
 import static android.content.Intent.ACTION_PACKAGE_REMOVED;
 import static android.content.Intent.EXTRA_REPLACING;
 import static android.content.pm.PermissionInfo.PROTECTION_DANGEROUS;
 import static android.content.pm.PermissionInfo.PROTECTION_FLAG_APPOP;
-import static android.os.Flags.binderFrozenStateChangeCallback;
-import static android.permission.flags.Flags.checkOpValidatePackage;
 import static android.permission.flags.Flags.deviceAwareAppOpNewSchemaEnabled;
-import static android.permission.flags.Flags.useFrozenAwareRemoteCallbackList;
 
 import static com.android.internal.util.FrameworkStatsLog.APP_OP_NOTE_OP_OR_CHECK_OP_BINDER_API_CALLED;
 import static com.android.internal.util.FrameworkStatsLog.APP_OP_NOTE_OP_OR_CHECK_OP_BINDER_API_CALLED__BINDER_API__CHECK_OPERATION;
@@ -736,7 +732,8 @@ public class AppOpsService extends IAppOpsService.Stub {
             return new OpEntry(
                     op,
                     mAppOpsCheckingService.getPackageMode(
-                            this.packageName, this.op, UserHandle.getUserId(this.uid)),
+                            this.packageName, this.op, UserHandle.getUserId(this.uid),
+                            isPccUidAndPccOnlyFlagEnabled(this.uid)),
                     attributionEntries);
         }
 
@@ -757,7 +754,8 @@ public class AppOpsService extends IAppOpsService.Stub {
             return new OpEntry(
                     op,
                     mAppOpsCheckingService.getPackageMode(
-                            this.packageName, this.op, UserHandle.getUserId(this.uid)),
+                            this.packageName, this.op, UserHandle.getUserId(this.uid),
+                            isPccUidAndPccOnlyFlagEnabled(this.uid)),
                     attributionEntries);
         }
 
@@ -1340,7 +1338,8 @@ public class AppOpsService extends IAppOpsService.Stub {
         }
 
         SparseIntArray packageModes =
-                mAppOpsCheckingService.getNonDefaultPackageModes(packageName, userId);
+                mAppOpsCheckingService.getNonDefaultPackageModes(packageName, userId,
+                        isPccUidAndPccOnlyFlagEnabled(uid));
         for (int k = 0; k < packageModes.size(); k++) {
             int code = packageModes.keyAt(k);
 
@@ -1566,7 +1565,8 @@ public class AppOpsService extends IAppOpsService.Stub {
                 int userId = UserHandle.getUserId(uid);
                 for (String packageName : uidPackageNames) {
                     SparseBooleanArray packageForegroundOps =
-                            mAppOpsCheckingService.getForegroundOps(packageName, userId);
+                            mAppOpsCheckingService.getForegroundOps(packageName, userId,
+                            isPccUidAndPccOnlyFlagEnabled(uid));
                     for (int i = 0; i < packageForegroundOps.size(); i++) {
                         foregroundOps.put(packageForegroundOps.keyAt(i), true);
                     }
@@ -1610,7 +1610,8 @@ public class AppOpsService extends IAppOpsService.Stub {
                                     if (mAppOpsCheckingService.getPackageMode(
                                                     op.packageName,
                                                     op.op,
-                                                    UserHandle.getUserId(op.uid))
+                                                    UserHandle.getUserId(op.uid),
+                                                    isPccUidAndPccOnlyFlagEnabled(op.uid))
                                             == AppOpsManager.MODE_FOREGROUND) {
                                         mHandler.sendMessage(PooledLambda.obtainMessage(
                                                 AppOpsService::notifyOpChanged,
@@ -2172,7 +2173,7 @@ public class AppOpsService extends IAppOpsService.Stub {
         enforceManageAppOpsModes(Binder.getCallingPid(), Binder.getCallingUid(), uid);
         verifyIncomingOp(code);
 
-        if (enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid)) {
+        if (Process.isPrivateComputeCoreUid(uid)) {
             Slog.wtf(TAG, "setUidMode() must not be called for PCC UIDs. uid: " + uid
                     + ". Please use the app UID instead.");
             return;
@@ -2513,11 +2514,13 @@ public class AppOpsService extends IAppOpsService.Stub {
             Op op = getOpLocked(code, uid, packageName, null, false, pvr.bypass, /* edit */ true);
             if (op != null) {
                 if (mAppOpsCheckingService.getPackageMode(
-                                op.packageName, op.op, UserHandle.getUserId(op.uid))
+                                op.packageName, op.op, UserHandle.getUserId(op.uid),
+                                isPccUidAndPccOnlyFlagEnabled(op.uid))
                         != mode) {
                     previousMode =
                             mAppOpsCheckingService.getPackageMode(
-                                    op.packageName, op.op, UserHandle.getUserId(op.uid));
+                                    op.packageName, op.op, UserHandle.getUserId(op.uid),
+                                    isPccUidAndPccOnlyFlagEnabled(op.uid));
                     mIgnoredCallback = permissionPolicyCallback;
                     mAppOpsCheckingService.setPackageMode(op.packageName, op.op, mode,
                             UserHandle.getUserId(op.uid));
@@ -2750,7 +2753,8 @@ public class AppOpsService extends IAppOpsService.Stub {
                                     mAppOpsCheckingService.getPackageMode(
                                             curOp.packageName,
                                             curOp.op,
-                                            UserHandle.getUserId(curOp.uid));
+                                            UserHandle.getUserId(curOp.uid),
+                                            isPccUidAndPccOnlyFlagEnabled(curOp.uid));
                             int newMode = isPackageOpGrantedByRole(packageName, uidState.uid,
                                     curOp.op) ? MODE_ALLOWED : AppOpsManager.opToDefaultMode(
                                     curOp.op);
@@ -3033,29 +3037,12 @@ public class AppOpsService extends IAppOpsService.Stub {
     private int checkOperationImpl(int code, int uid, String packageName,
              @Nullable String attributionTag, int virtualDeviceId, boolean raw) {
         String resolvedPackageName;
-        if (!shouldUseNewCheckOp()) {
-            verifyIncomingOp(code);
-            if (!isValidVirtualDeviceId(virtualDeviceId)) {
-                Slog.w(TAG, "checkOperationImpl returned MODE_IGNORED as virtualDeviceId "
-                        + virtualDeviceId + " is invalid");
-                return AppOpsManager.MODE_IGNORED;
-            }
-            if (!isIncomingPackageValid(packageName, UserHandle.getUserId(uid))) {
-                return AppOpsManager.opToDefaultMode(code);
-            }
-
-            resolvedPackageName = AppOpsManager.resolvePackageName(uid, packageName);
-            if (resolvedPackageName == null) {
-                return AppOpsManager.MODE_IGNORED;
-            }
-        } else {
-            // Note, this flag changes the behavior in this case: invalid packages now don't
-            // succeed checkOp
-            resolvedPackageName = validateOpRequest(code, uid, packageName,
-                    virtualDeviceId, false, "checkOperation");
-            if (resolvedPackageName == null) {
-                return AppOpsManager.MODE_IGNORED;
-            }
+        // Note, this flag changes the behavior in this case: invalid packages now don't
+        // succeed checkOp
+        resolvedPackageName = validateOpRequest(code, uid, packageName,
+                virtualDeviceId, false, "checkOperation");
+        if (resolvedPackageName == null) {
+            return AppOpsManager.MODE_IGNORED;
         }
 
         if (Flags.appopModeCachingEnabled()) {
@@ -3122,7 +3109,8 @@ public class AppOpsService extends IAppOpsService.Stub {
             var packageMode = mAppOpsCheckingService.getPackageMode(
                     op.packageName,
                     op.op,
-                    UserHandle.getUserId(op.uid));
+                    UserHandle.getUserId(op.uid),
+                    isPccUidAndPccOnlyFlagEnabled(op.uid));
             return raw ? packageMode :
                     evaluateForegroundMode(
                         /* uid= */ uid,
@@ -3173,7 +3161,8 @@ public class AppOpsService extends IAppOpsService.Stub {
             }
 
             int rawPackageMode = mAppOpsCheckingService.getPackageMode(packageName, switchCode,
-                    UserHandle.getUserId(uid));
+                    UserHandle.getUserId(uid),
+                    isPccUidAndPccOnlyFlagEnabled(uid));
             return raw ? rawPackageMode : evaluateForegroundMode(uid, switchCode, rawPackageMode);
         }
     }
@@ -3402,39 +3391,13 @@ public class AppOpsService extends IAppOpsService.Stub {
             @Nullable String attributionTag, int virtualDeviceId, boolean shouldCollectAsyncNotedOp,
             @Nullable String message, boolean shouldCollectMessage, int notedCount) {
         String resolvedPackageName;
-        if (!shouldUseNewCheckOp()) {
-            verifyIncomingUid(uid);
-            verifyIncomingOp(code);
-            if (!isValidVirtualDeviceId(virtualDeviceId)) {
-                Slog.w(TAG, "checkOperationImpl returned MODE_IGNORED as virtualDeviceId "
-                        + virtualDeviceId + " is invalid");
-                return new SyncNotedAppOp(AppOpsManager.MODE_IGNORED, code, attributionTag,
-                        packageName);
-            }
-            if (!isIncomingPackageValid(packageName, UserHandle.getUserId(uid))) {
-                // TODO(b/333931259): Remove extra logging after this issue is diagnosed.
-                if (code == OP_BLUETOOTH_CONNECT) {
-                    Slog.e(TAG, "noting OP_BLUETOOTH_CONNECT returned MODE_ERRORED as incoming "
-                            + "package: " + packageName + " and uid: " + uid + " is invalid");
-                }
-                return new SyncNotedAppOp(AppOpsManager.MODE_ERRORED, code, attributionTag,
-                        packageName);
-            }
-
-            resolvedPackageName = AppOpsManager.resolvePackageName(uid, packageName);
-            if (resolvedPackageName == null) {
-                return new SyncNotedAppOp(AppOpsManager.MODE_IGNORED, code, attributionTag,
-                        packageName);
-            }
-        } else {
-            // Note, this flag changes the behavior in this case:
-            // invalid package is now IGNORE instead of ERROR for consistency
-            resolvedPackageName = validateOpRequest(code, uid, packageName,
-                    virtualDeviceId, true, "noteOperation");
-            if (resolvedPackageName == null) {
-                return new SyncNotedAppOp(AppOpsManager.MODE_IGNORED, code, attributionTag,
-                        packageName);
-            }
+        // Note, this flag changes the behavior in this case:
+        // invalid package is now IGNORE instead of ERROR for consistency
+        resolvedPackageName = validateOpRequest(code, uid, packageName,
+                virtualDeviceId, true, "noteOperation");
+        if (resolvedPackageName == null) {
+            return new SyncNotedAppOp(AppOpsManager.MODE_IGNORED, code, attributionTag,
+                    packageName);
         }
 
         return noteOperationUnchecked(code, uid, resolvedPackageName, attributionTag,
@@ -3557,7 +3520,8 @@ public class AppOpsService extends IAppOpsService.Stub {
                                 mAppOpsCheckingService.getPackageMode(
                                         switchOp.packageName,
                                         switchOp.op,
-                                        UserHandle.getUserId(switchOp.uid)));
+                                        UserHandle.getUserId(switchOp.uid),
+                                        isPccUidAndPccOnlyFlagEnabled(switchOp.uid)));
                 if (mode != AppOpsManager.MODE_ALLOWED) {
                     if (DEBUG) Slog.d(TAG, "noteOperation: reject #" + mode + " for code "
                             + switchCode + " (" + code + ") uid " + uid + " package "
@@ -3834,21 +3798,12 @@ public class AppOpsService extends IAppOpsService.Stub {
 
         synchronized (this) {
             RemoteCallbackList<IAppOpsAsyncNotedCallback> callbacks = mAsyncOpWatchers.get(key);
-            if (callbacks == null && binderFrozenStateChangeCallback()
-                    && useFrozenAwareRemoteCallbackList()) {
+            if (callbacks == null) {
                 callbacks = new RemoteCallbackList.Builder<IAppOpsAsyncNotedCallback>(
                         RemoteCallbackList.FROZEN_CALLEE_POLICY_DROP)
                         .setInterfaceDiedCallback((rcl, cb, cookie) ->
                             stopWatchingAsyncNoted(packageName, callback)
                         ).build();
-            }
-            if (callbacks == null) {
-                callbacks = new RemoteCallbackList<IAppOpsAsyncNotedCallback>() {
-                        @Override
-                        public void onCallbackDied(IAppOpsAsyncNotedCallback cb) {
-                            stopWatchingAsyncNoted(packageName, callback);
-                        }
-                    };
             }
             mAsyncOpWatchers.put(key, callbacks);
             callbacks.register(callback);
@@ -3920,34 +3875,13 @@ public class AppOpsService extends IAppOpsService.Stub {
             boolean shouldCollectMessage, @AttributionFlags int attributionFlags,
             int attributionChainId) {
         String resolvedPackageName;
-        if (!shouldUseNewCheckOp()) {
-            verifyIncomingUid(uid);
-            verifyIncomingOp(code);
-            if (!isValidVirtualDeviceId(virtualDeviceId)) {
-                Slog.w(TAG, "startOperationImpl returned MODE_IGNORED as virtualDeviceId "
-                        + virtualDeviceId + " is invalid");
-                return new SyncNotedAppOp(AppOpsManager.MODE_IGNORED, code, attributionTag,
-                        packageName);
-            }
-            if (!isIncomingPackageValid(packageName, UserHandle.getUserId(uid))) {
-                return new SyncNotedAppOp(AppOpsManager.MODE_ERRORED, code, attributionTag,
-                        packageName);
-            }
-
-            resolvedPackageName = AppOpsManager.resolvePackageName(uid, packageName);
-            if (resolvedPackageName == null) {
-                return new SyncNotedAppOp(AppOpsManager.MODE_IGNORED, code, attributionTag,
-                        packageName);
-            }
-        } else {
-            // Note, this flag changes the behavior in this case:
-            // invalid package is now IGNORE instead of ERROR for consistency
-            resolvedPackageName = validateOpRequest(code, uid, packageName,
-                    virtualDeviceId, true, "startOperation");
-            if (resolvedPackageName == null) {
-                return new SyncNotedAppOp(AppOpsManager.MODE_IGNORED, code, attributionTag,
-                        packageName);
-            }
+        // Note, this flag changes the behavior in this case:
+        // invalid package is now IGNORE instead of ERROR for consistency
+        resolvedPackageName = validateOpRequest(code, uid, packageName,
+                virtualDeviceId, true, "startOperation");
+        if (resolvedPackageName == null) {
+            return new SyncNotedAppOp(AppOpsManager.MODE_IGNORED, code, attributionTag,
+                    packageName);
         }
 
         // As a special case for OP_RECORD_AUDIO_HOTWORD, OP_RECEIVE_AMBIENT_TRIGGER_AUDIO and
@@ -4198,7 +4132,8 @@ public class AppOpsService extends IAppOpsService.Stub {
                                 mAppOpsCheckingService.getPackageMode(
                                         switchOp.packageName,
                                         switchOp.op,
-                                        UserHandle.getUserId(switchOp.uid)));
+                                        UserHandle.getUserId(switchOp.uid),
+                                        isPccUidAndPccOnlyFlagEnabled(switchOp.uid)));
                 if (mode != AppOpsManager.MODE_ALLOWED
                         && (!startIfModeDefault || mode != MODE_DEFAULT)) {
                     if (DEBUG) {
@@ -4330,7 +4265,8 @@ public class AppOpsService extends IAppOpsService.Stub {
                                 mAppOpsCheckingService.getPackageMode(
                                         switchOp.packageName,
                                         switchOp.op,
-                                        UserHandle.getUserId(switchOp.uid)));
+                                        UserHandle.getUserId(switchOp.uid),
+                                        isPccUidAndPccOnlyFlagEnabled(switchOp.uid)));
                 if (mode != AppOpsManager.MODE_ALLOWED
                         && (!startIfModeDefault || mode != MODE_DEFAULT)) {
                     if (DEBUG) {
@@ -4750,17 +4686,6 @@ public class AppOpsService extends IAppOpsService.Stub {
                 || (permInfo.getProtectionFlags() & PROTECTION_FLAG_APPOP) != 0;
     }
 
-    private boolean shouldUseNewCheckOp() {
-        final long identity = Binder.clearCallingIdentity();
-        try {
-            return checkOpValidatePackage();
-        } catch (Exception e) {
-            // before device provider init, only on old storage
-            return true;
-        } finally {
-            Binder.restoreCallingIdentity(identity);
-        }
-    }
 
     /**
      * Validates arguments for a particular op request
@@ -4793,7 +4718,7 @@ public class AppOpsService extends IAppOpsService.Stub {
     }
 
     private void verifyIncomingProxyUid(@NonNull AttributionSource attributionSource) {
-        if (attributionSource.getUid() == Binder.getCallingUid()) {
+        if (Process.areUidsForSameApplication(attributionSource.getUid(), Binder.getCallingUid())) {
             return;
         }
         if (Binder.getCallingPid() == Process.myPid()) {
@@ -4807,7 +4732,7 @@ public class AppOpsService extends IAppOpsService.Stub {
     }
 
     private void verifyIncomingUid(int uid) {
-        if (uid == Binder.getCallingUid()) {
+        if (Process.areUidsForSameApplication(uid, Binder.getCallingUid())) {
             return;
         }
         if (Binder.getCallingPid() == Process.myPid()) {
@@ -4925,14 +4850,9 @@ public class AppOpsService extends IAppOpsService.Stub {
         if (UserHandle.getAppId(uid) < Process.FIRST_APPLICATION_UID) {
             return;
         }
-        final int sandboxUid = Process.toSdkSandboxUid(uid);
-        if (knownUids != null) {
-            knownUids.put(sandboxUid, true);
-        }
-        getUidStateLocked(sandboxUid, true);
 
         int pccId = packageState.getPccId();
-        if (enablePccFrameworkSupport() && pccId != Process.INVALID_UID) {
+        if (pccId != Process.INVALID_UID) {
             final int pccUid = UserHandle.getUid(UserHandle.getUserId(uid), pccId);
             if (knownUids != null) {
                 knownUids.put(pccUid, true);
@@ -5024,44 +4944,32 @@ public class AppOpsService extends IAppOpsService.Stub {
     }
 
     private int resolveSpecialUidIfNeeded(int uid, String packageName) {
-        final PackageManager pm = mContext.getPackageManager();
-        if (Process.isSdkSandboxUid(uid)) {
-            // SDK sandbox processes run in their own UID range, but their associated
-            // UID for checks should always be the UID of the package implementing SDK sandbox
-            // service.
-            // TODO: We will need to modify the callers of this function instead, so
-            // modifications and checks against the app ops state are done with the
-            // correct UID.
-            try {
-                final String supplementalPackageName = pm.getSdkSandboxPackageName();
-                if (Objects.equals(packageName, supplementalPackageName)) {
-                    uid = pm.getPackageUidAsUser(supplementalPackageName,
-                            PackageManager.PackageInfoFlags.of(0), UserHandle.getUserId(uid));
-                }
-            } catch (PackageManager.NameNotFoundException e) {
-                // Shouldn't happen for the supplemental package
-                e.printStackTrace();
-            }
-        } else if (Process.isPrivateComputeCoreUid(uid)) {
+        if (Process.isPrivateComputeCoreUid(uid)) {
             uid = Process.getAppUidForPrivateComputeCoreUid(uid);
         }
         return uid;
     }
 
     private int getUidMode(int uid, String persistentDeviceId, int op) {
-        if (enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid)) {
+        if (Process.isPrivateComputeCoreUid(uid)) {
             int pccMode = AppOpsManager.opToPccMode(op);
             if (AppOpsManager.isModeValid(pccMode)) {
                 return pccMode;
             }
         }
-        return mAppOpsCheckingService.getUidMode(resolveToAppUid(uid), persistentDeviceId, op);
+        return mAppOpsCheckingService.getUidMode(
+                resolveToAppUid(uid),
+                persistentDeviceId,
+                op,
+                isPccUidAndPccOnlyFlagEnabled(uid));
     }
 
     private SparseBooleanArray getForegroundOps(int uid, String persistentDeviceId) {
-        SparseBooleanArray ops = mAppOpsCheckingService.getForegroundOps(resolveToAppUid(uid),
-                persistentDeviceId);
-        if (enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid)) {
+        SparseBooleanArray ops = mAppOpsCheckingService.getForegroundOps(
+                resolveToAppUid(uid),
+                persistentDeviceId,
+                isPccUidAndPccOnlyFlagEnabled(uid));
+        if (Process.isPrivateComputeCoreUid(uid)) {
             for (int op : mPccOverriddenOps) {
                 int pccMode = AppOpsManager.opToPccMode(op);
                 if (pccMode == AppOpsManager.MODE_FOREGROUND) {
@@ -5075,9 +4983,11 @@ public class AppOpsService extends IAppOpsService.Stub {
     }
 
     private SparseIntArray getNonDefaultUidModes(int uid, String persistentDeviceId) {
-        SparseIntArray modes = mAppOpsCheckingService.getNonDefaultUidModes(resolveToAppUid(uid),
-                persistentDeviceId);
-        if (enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid)) {
+        SparseIntArray modes = mAppOpsCheckingService.getNonDefaultUidModes(
+                resolveToAppUid(uid),
+                persistentDeviceId,
+                isPccUidAndPccOnlyFlagEnabled(uid));
+        if (Process.isPrivateComputeCoreUid(uid)) {
             for (int op : mPccOverriddenOps) {
                 int pccMode = AppOpsManager.opToPccMode(op);
                 if (pccMode == AppOpsManager.opToDefaultMode(op)) {
@@ -5090,8 +5000,13 @@ public class AppOpsService extends IAppOpsService.Stub {
         return modes;
     }
 
+    private static boolean isPccUidAndPccOnlyFlagEnabled(int uid) {
+        return android.app.privatecompute.flags.Flags.pccPermissionChangesV2()
+            && Process.isPrivateComputeCoreUid(uid);
+    }
+
     private int resolveToAppUid(int uid) {
-        if (enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid)) {
+        if (Process.isPrivateComputeCoreUid(uid)) {
             return Process.getAppUidForPrivateComputeCoreUid(uid);
         }
         return uid;
@@ -5187,11 +5102,14 @@ public class AppOpsService extends IAppOpsService.Stub {
         try {
             PackageManagerInternal pmInt = LocalServices.getService(PackageManagerInternal.class);
             var pkgState = pmInt.getPackageStateInternal(packageName);
-            var pkg = pkgState == null ? null : pkgState.getAndroidPackage();
-            if (pkg != null) {
-                isAttributionTagValid = isAttributionInPackage(pkg, attributionTag);
+            AndroidPackage pkg = null;
+            if (pkgState != null) {
                 pkgUid = UserHandle.getUid(userId, pkgState.getAppId());
                 bypass = getBypassforPackage(pkgState);
+                pkg = pkgState.getAndroidPackage();
+                if (pkg != null) {
+                    isAttributionTagValid = isAttributionInPackage(pkg, attributionTag);
+                }
             }
             if (!isAttributionTagValid) {
                 AndroidPackage proxyPkg = proxyPackageName != null
@@ -5231,9 +5149,6 @@ public class AppOpsService extends IAppOpsService.Stub {
     private boolean isPackageNullOrSystem(String packageName, int uid) {
         if (packageName == null) {
             return true;
-        }
-        if (Process.isSdkSandboxUid(uid)) {
-            return false;
         }
         int appId = UserHandle.getAppId(uid);
         if (appId > 0 && appId < Process.FIRST_APPLICATION_UID) {
@@ -5425,8 +5340,14 @@ public class AppOpsService extends IAppOpsService.Stub {
     private boolean isOpRestrictedLocked(int uid, int code, String packageName,
             String attributionTag, int virtualDeviceId, @Nullable RestrictionBypass appBypass,
             boolean isCheckOp) {
-        // Restrictions only apply to the default device.
+        if (android.companion.virtualdevice.flags.Flags.vdmAppOps()
+                && mVirtualDeviceManagerInternal != null
+                && mVirtualDeviceManagerInternal.isAppOpRestricted(
+                        uid, virtualDeviceId, code)) {
+            return true;
+        }
         if (virtualDeviceId != Context.DEVICE_ID_DEFAULT) {
+            // Global restrictions only apply to the default device.
             return false;
         }
         int restrictionSetCount = mOpGlobalRestrictions.size();
@@ -6927,9 +6848,9 @@ public class AppOpsService extends IAppOpsService.Stub {
                                     for (int opi = 0; !hasMode && opi < ops.size(); opi++) {
                                         final Op op = ops.valueAt(opi);
                                         if (mAppOpsCheckingService.getPackageMode(
-                                                        op.packageName,
-                                                        op.op,
-                                                        UserHandle.getUserId(op.uid))
+                                                op.packageName, op.op,
+                                                UserHandle.getUserId(op.uid),
+                                                isPccUidAndPccOnlyFlagEnabled(op.uid))
                                                 == dumpMode) {
                                             hasMode = true;
                                         }
@@ -6982,10 +6903,10 @@ public class AppOpsService extends IAppOpsService.Stub {
                             }
                             if (dumpMode >= 0
                                     && dumpMode
-                                            != mAppOpsCheckingService.getPackageMode(
-                                                    op.packageName,
-                                                    op.op,
-                                                    UserHandle.getUserId(op.uid))) {
+                                    != mAppOpsCheckingService.getPackageMode(
+                                            op.packageName, op.op,
+                                            UserHandle.getUserId(op.uid),
+                                            isPccUidAndPccOnlyFlagEnabled(op.uid))) {
                                 continue;
                             }
                             if (!printedPackage) {
@@ -6998,9 +6919,9 @@ public class AppOpsService extends IAppOpsService.Stub {
                             pw.print(
                                     AppOpsManager.modeToName(
                                             mAppOpsCheckingService.getPackageMode(
-                                                    op.packageName,
-                                                    op.op,
-                                                    UserHandle.getUserId(op.uid))));
+                                                    op.packageName, op.op,
+                                                    UserHandle.getUserId(op.uid),
+                                                    isPccUidAndPccOnlyFlagEnabled(op.uid))));
                             final int switchOp = AppOpsManager.opToSwitch(opCode);
                             if (switchOp != opCode) {
                                 pw.print(" / switch ");
@@ -7010,9 +6931,10 @@ public class AppOpsService extends IAppOpsService.Stub {
                                         switchObj == null
                                                 ? AppOpsManager.opToDefaultMode(switchOp)
                                                 : mAppOpsCheckingService.getPackageMode(
-                                                        switchObj.packageName,
-                                                        switchObj.op,
-                                                        UserHandle.getUserId(switchObj.uid));
+                                                        switchObj.packageName, switchObj.op,
+                                                        UserHandle.getUserId(switchObj.uid),
+                                                        isPccUidAndPccOnlyFlagEnabled(
+                                                                switchObj.uid));
                                 pw.print("="); pw.print(AppOpsManager.modeToName(mode));
                             }
                             pw.println("): ");
@@ -7128,7 +7050,8 @@ public class AppOpsService extends IAppOpsService.Stub {
             }
             final int mode =
                     mAppOpsCheckingService.getPackageMode(
-                            op.packageName, op.op, UserHandle.getUserId(op.uid));
+                            op.packageName, op.op, UserHandle.getUserId(op.uid),
+                            isPccUidAndPccOnlyFlagEnabled(op.uid));
             if (mode != MODE_ALLOWED && mode != MODE_FOREGROUND) {
                 continue;
             }
@@ -7875,6 +7798,16 @@ public class AppOpsService extends IAppOpsService.Stub {
                     mOpGlobalRestrictions.remove(token);
                     restrictionState.destroy();
                 }
+            }
+        }
+
+        @Override
+        public void notifyAppOpsChangedForUid(@NonNull int[] codes, int uid) {
+            AppOpsManager.invalidateAppOpModeCache();
+            for (int code : codes) {
+                mHandler.sendMessage(PooledLambda.obtainMessage(
+                        AppOpsService::notifyOpChangedForAllPkgsInUid, AppOpsService.this,
+                        code, uid, false, PERSISTENT_DEVICE_ID_DEFAULT));
             }
         }
 

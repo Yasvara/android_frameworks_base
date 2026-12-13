@@ -16,6 +16,9 @@
 
 package android.widget;
 
+import static android.view.flags.Flags.noMoreResync;
+
+import android.annotation.Hide;
 import android.companion.virtualdevice.flags.Flags;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.content.Context;
@@ -64,9 +67,6 @@ public class Scroller  {
     @UnsupportedAppUsage
     private final Interpolator mInterpolator;
 
-// QTI_BEGIN: 2018-02-20: Performance: BoostFramework: To Enhance performance.
-    private Context mContext;
-// QTI_END: 2018-02-20: Performance: BoostFramework: To Enhance performance.
     private int mMode;
 
     private int mStartX;
@@ -178,9 +178,6 @@ public class Scroller  {
      */
     public Scroller(Context context, Interpolator interpolator, boolean flywheel) {
         mFinished = true;
-// QTI_BEGIN: 2018-02-20: Performance: BoostFramework: To Enhance performance.
-        mContext = context;
-// QTI_END: 2018-02-20: Performance: BoostFramework: To Enhance performance.
         if (interpolator == null) {
             mInterpolator = new ViscousFluidInterpolator();
         } else {
@@ -317,8 +314,12 @@ public class Scroller  {
             return false;
         }
 
-        int timePassed = (int)(AnimationUtils.currentAnimationTimeMillis() - mStartTime);
-    
+        long now = noMoreResync()
+                ? AnimationUtils.getAnimationTimeNanosOrNowOutsideOfAnimations()
+                        / android.util.TimeUtils.NANOS_PER_MS
+                : AnimationUtils.currentAnimationTimeMillis();
+        int timePassed = (int) (now - mStartTime);
+
         if (timePassed < mDuration) {
             switch (mMode) {
             case SCROLL_MODE:
@@ -403,7 +404,10 @@ public class Scroller  {
         mMode = SCROLL_MODE;
         mFinished = false;
         mDuration = duration;
-        mStartTime = AnimationUtils.currentAnimationTimeMillis();
+        mStartTime = noMoreResync()
+                ? AnimationUtils.getAnimationTimeNanosOrNowOutsideOfAnimations()
+                        / android.util.TimeUtils.NANOS_PER_MS
+                : AnimationUtils.currentAnimationTimeMillis();
         mStartX = startX;
         mStartY = startY;
         mFinalX = startX + dx;
@@ -461,7 +465,10 @@ public class Scroller  {
      
         mVelocity = velocity;
         mDuration = getSplineFlingDuration(velocity);
-        mStartTime = AnimationUtils.currentAnimationTimeMillis();
+        mStartTime = noMoreResync()
+                ? AnimationUtils.getAnimationTimeNanosOrNowOutsideOfAnimations()
+                        / android.util.TimeUtils.NANOS_PER_MS
+                : AnimationUtils.currentAnimationTimeMillis();
         mStartX = startX;
         mStartY = startY;
 
@@ -537,7 +544,11 @@ public class Scroller  {
      * @return The elapsed time in milliseconds.
      */
     public int timePassed() {
-        return (int)(AnimationUtils.currentAnimationTimeMillis() - mStartTime);
+        long now = noMoreResync()
+                ? AnimationUtils.getAnimationTimeNanosOrNowOutsideOfAnimations()
+                        / android.util.TimeUtils.NANOS_PER_MS
+                : AnimationUtils.currentAnimationTimeMillis();
+        return (int)(now - mStartTime);
     }
 
     /**
@@ -566,9 +577,7 @@ public class Scroller  {
         mFinished = false;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public boolean isScrollingInDirection(float xvel, float yvel) {
         return !mFinished && Math.signum(xvel) == Math.signum(mFinalX - mStartX) &&
                 Math.signum(yvel) == Math.signum(mFinalY - mStartY);

@@ -19,6 +19,7 @@ package com.android.server;
 import static com.android.internal.util.ArrayUtils.appendInt;
 
 import android.Manifest;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.ActivityManager;
@@ -38,6 +39,10 @@ import android.os.VintfRuntimeInfo;
 import android.os.incremental.IncrementalManager;
 import android.os.storage.StorageManager;
 import android.permission.PermissionManager.SplitPermissionInfo;
+import android.ravenwood.annotation.RavenwoodIgnore;
+import android.ravenwood.annotation.RavenwoodKeepWholeClass;
+import android.ravenwood.annotation.RavenwoodRedirect;
+import android.ravenwood.annotation.RavenwoodRedirectionClass;
 import android.text.TextUtils;
 import android.util.ArrayMap;
 import android.util.ArraySet;
@@ -77,9 +82,10 @@ import java.util.Set;
  * Loads global system configuration info.
  * Note: Initializing this class hits the disk and is slow.  This class should generally only be
  * accessed by the system_server process.
- *
- * @hide
  */
+@Hide
+@RavenwoodKeepWholeClass
+@RavenwoodRedirectionClass("SystemConfig_ravenwood")
 public class SystemConfig {
     static final String TAG = "SystemConfig";
 
@@ -107,16 +113,11 @@ public class SystemConfig {
     // property for runtime configuration differentiation
     private static final String SKU_PROPERTY = "ro.boot.product.hardware.sku";
 
-// QTI_BEGIN: 2020-03-09: Core: SystemConfig: Allow runtime differentiation of vendor configurations
     // property for runtime configuration differentiation in vendor
     private static final String VENDOR_SKU_PROPERTY = "ro.boot.product.vendor.sku";
 
-// QTI_END: 2020-03-09: Core: SystemConfig: Allow runtime differentiation of vendor configurations
     // property for runtime configuration differentation in product
     private static final String PRODUCT_SKU_PROPERTY = "ro.boot.hardware.sku";
-
-    // property for runtime configuration differentiation based on baseband type
-    private static final String NO_RIL_PROPERTY = "ro.radio.noril";
 
     private static final ArrayMap<String, ArraySet<String>> EMPTY_PERMISSIONS =
             new ArrayMap<>();
@@ -134,6 +135,8 @@ public class SystemConfig {
     final SparseArray<ArraySet<String>> mSystemPermissions = new SparseArray<>();
 
     final ArrayList<SplitPermissionInfo> mSplitPermissions = new ArrayList<>();
+
+    private final AconfigFlags mAconfigFlags = AconfigFlags.getInstance();
 
     private static boolean isAtLeastSdkLevel(String version) {
         try {
@@ -228,8 +231,8 @@ public class SystemConfig {
 
     /**
      * Utility class for testing interaction with compile-time defined system features.
-     * @hide
     */
+    @Hide
     @VisibleForTesting
     public static class Injector {
         /** Whether a system feature is defined as enabled and available at compile-time. */
@@ -292,6 +295,9 @@ public class SystemConfig {
     // background while in data-usage save mode, as read from the configuration files.
     final ArraySet<String> mAllowInDataUsageSave = new ArraySet<>();
 
+    // These are the packages that are immutable for background data and data-usage save mode.
+    final ArraySet<String> mImmutableBackgroundAndDataSaver = new ArraySet<>();
+
     // These are the packages that are white-listed to be able to run background location
     // without throttling, as read from the configuration files.
     final ArraySet<String> mAllowUnthrottledLocation = new ArraySet<>();
@@ -307,6 +313,10 @@ public class SystemConfig {
     // These are the packages that are allow-listed to be able to access camera when
     // the camera privacy state is enabled.
     final ArraySet<String> mAllowlistCameraPrivacy = new ArraySet<>();
+
+    // These are the Wear OS packages that are allow-listed to be prewarmed,
+    // as read from the configuration files.
+    final ArraySet<String> mWearPrewarmPackages = new ArraySet<>();
 
     // These are the action strings of broadcasts which are whitelisted to
     // be delivered anonymously even to apps which target O+.
@@ -375,11 +385,6 @@ public class SystemConfig {
     private ArrayMap<String, Set<String>> mPackageToUserTypeAllowlist = new ArrayMap<>();
     private ArrayMap<String, Set<String>> mPackageToUserTypeDenylist = new ArrayMap<>();
 
-// QTI_BEGIN: 2025-03-13: Core: Enable configuration of whitelist packages for restricted implicit intents
-    // Map of intent actions to the list of packages that want to receive those broadcast actions
-    private ArrayMap<String, Set<String>> mQtiAllowImplicitBroadcasts = new ArrayMap<>();
-
-// QTI_END: 2025-03-13: Core: Enable configuration of whitelist packages for restricted implicit intents
     private final ArraySet<String> mRollbackWhitelistedPackages = new ArraySet<>();
     private final ArraySet<String> mWhitelistedStagedInstallers = new ArraySet<>();
     // A map from package name of vendor APEXes that can be updated to an installer package name
@@ -478,7 +483,7 @@ public class SystemConfig {
         for (int i = 0; i < mSplitPermissions.size(); i++) {
             SplitPermissionInfo info = mSplitPermissions.get(i);
             String featureFlag = info.getFeatureFlag();
-            if (featureFlag == null || !AconfigFlags.getInstance().skip(
+            if (featureFlag == null || !mAconfigFlags.skip(
                     /* pkg= */ null, featureFlag, info.isFeatureFlagNegated())) {
                 filteredSplitPermissions.add(info);
             }
@@ -510,8 +515,16 @@ public class SystemConfig {
         return mAllowInPowerSave;
     }
 
+    public ArraySet<String> getWearPrewarmPackages() {
+        return mWearPrewarmPackages;
+    }
+
     public ArraySet<String> getAllowInDataUsageSave() {
         return mAllowInDataUsageSave;
+    }
+
+    public ArraySet<String> getImmutableBackgroundAndDataSaver() {
+        return mImmutableBackgroundAndDataSaver;
     }
 
     public ArraySet<String> getAllowUnthrottledLocation() {
@@ -625,17 +638,6 @@ public class SystemConfig {
         return r;
     }
 
-// QTI_BEGIN: 2025-03-13: Core: Enable configuration of whitelist packages for restricted implicit intents
-    /**
-     * Gets map of intents to list of packages that want to receive those broadcast actions
-     */
-    public ArrayMap<String, Set<String>> getQtiAllowImplicitBroadcasts() {
-        ArrayMap<String, Set<String>> r = mQtiAllowImplicitBroadcasts;
-        mQtiAllowImplicitBroadcasts = new ArrayMap<>(0);
-        return r;
-    }
-
-// QTI_END: 2025-03-13: Core: Enable configuration of whitelist packages for restricted implicit intents
     /**
      * Gets map of packagesNames to userTypes, dictating on which user types each package should NOT
      * be initially installed, even if they are allowlisted, and then removes this map from
@@ -745,6 +747,7 @@ public class SystemConfig {
         }
     }
 
+    @RavenwoodRedirect
     private void readAllPermissionsFromXml() {
         final XmlPullParser parser = Xml.newPullParser();
 
@@ -769,31 +772,14 @@ public class SystemConfig {
         readPermissions(parser, Environment.buildPath(
                 Environment.getVendorDirectory(), "etc", "permissions"), vendorPermissionFlag);
 
-// QTI_BEGIN: 2020-03-09: Core: SystemConfig: Allow runtime differentiation of vendor configurations
         String vendorSkuProperty = SystemProperties.get(VENDOR_SKU_PROPERTY, "");
         if (!vendorSkuProperty.isEmpty()) {
             String vendorSkuDir = "sku_" + vendorSkuProperty;
-// QTI_END: 2020-03-09: Core: SystemConfig: Allow runtime differentiation of vendor configurations
             readPermissions(parser, Environment.buildPath(
-// QTI_BEGIN: 2020-03-09: Core: SystemConfig: Allow runtime differentiation of vendor configurations
                     Environment.getVendorDirectory(), "etc", "sysconfig", vendorSkuDir),
                     vendorPermissionFlag);
-// QTI_END: 2020-03-09: Core: SystemConfig: Allow runtime differentiation of vendor configurations
             readPermissions(parser, Environment.buildPath(
-// QTI_BEGIN: 2020-03-09: Core: SystemConfig: Allow runtime differentiation of vendor configurations
                     Environment.getVendorDirectory(), "etc", "permissions", vendorSkuDir),
-                    vendorPermissionFlag);
-        }
-
-// QTI_END: 2020-03-09: Core: SystemConfig: Allow runtime differentiation of vendor configurations
-        boolean noRilSupport = SystemProperties.getBoolean(NO_RIL_PROPERTY, false);
-        if (noRilSupport) {
-            String noRilDir = "noRil";
-            readPermissions(parser, Environment.buildPath(
-                    Environment.getVendorDirectory(), "etc", "sysconfig", noRilDir),
-                    vendorPermissionFlag);
-            readPermissions(parser, Environment.buildPath(
-                    Environment.getVendorDirectory(), "etc", "permissions", noRilDir),
                     vendorPermissionFlag);
         }
 
@@ -825,8 +811,9 @@ public class SystemConfig {
                 Environment.getOemDirectory(), "etc", "permissions"), oemPermissionFlag);
 
         // Allow Product to customize these configs
-        // TODO(b/157203468): ALLOW_HIDDENAPI_WHITELISTING must be removed because we prohibited
-        // the use of hidden APIs from the product partition.
+        // Hidden API whitelisting is allowed for the product partition for partner compatibility,
+        // despite the general prohibition of hidden APIs in that partition.
+        // See b/157203468 for context.
         int productPermissionFlag = ALLOW_FEATURES | ALLOW_LIBS | ALLOW_PERMISSIONS
                 | ALLOW_APP_CONFIGS | ALLOW_PRIVAPP_PERMISSIONS | ALLOW_SIGNATURE_PERMISSIONS
                 | ALLOW_HIDDENAPI_WHITELISTING | ALLOW_ASSOCIATIONS
@@ -899,7 +886,7 @@ public class SystemConfig {
             }
 
             // We'll read platform.xml last
-            if (f.getPath().endsWith("etc/permissions/platform.xml")) {
+            if (f.getName().equals("platform.xml")) {
                 platformFile = f;
                 continue;
             }
@@ -1020,8 +1007,17 @@ public class SystemConfig {
                     case "allow-in-power-save":
                         readAllowInPowerSave(parser, permFile, allowOverrideAppRestrictions, name);
                         break;
+                    case "wear-prewarm-packages":
+                    case "wear-prewarm-package":
+                        readWearPrewarmPackages(
+                                parser, permFile, allowOverrideAppRestrictions, name);
+                        break;
                     case "allow-in-data-usage-save":
                         readAllowInDataUsageSave(
+                                parser, permFile, allowOverrideAppRestrictions, name);
+                        break;
+                    case "immutable-background-and-data-saver":
+                        readImmutableBackgroundAndDataSaver(
                                 parser, permFile, allowOverrideAppRestrictions, name);
                         break;
                     case "allow-unthrottled-location":
@@ -1145,12 +1141,6 @@ public class SystemConfig {
                     case "enhanced-confirmation-trusted-installer":
                         readEnhancedConfirmationTrustedInstaller(parser, permFile, name);
                         break;
-// QTI_BEGIN: 2025-03-13: Core: Enable configuration of whitelist packages for restricted implicit intents
-                    case "qti-allow-implicit-broadcast": {
-                        MapOfImplicitBroadcastToPackageNames(parser,
-                                mQtiAllowImplicitBroadcasts);
-                    } break;
-// QTI_END: 2025-03-13: Core: Enable configuration of whitelist packages for restricted implicit intents
                     default:
                         Slog.w(
                                 TAG,
@@ -1222,8 +1212,8 @@ public class SystemConfig {
     private void readAssignPermission(XmlPullParser parser, File permFile, boolean isVendor)
             throws IOException, XmlPullParserException {
         // If trunkstable feature flag disabled for this permission, skip this tag.
-        if (AconfigFlags.getInstance()
-                .skipCurrentElement(/* pkg= */ null, parser, /* allowNoNamespace= */ true)) {
+        if (mAconfigFlags.skipCurrentElement(
+                /* pkg= */ null, parser, /* allowNoNamespace= */ true)) {
             XmlUtils.skipCurrentTag(parser);
             return;
         }
@@ -1342,7 +1332,8 @@ public class SystemConfig {
             if (fname == null) {
                 Slog.w(TAG, "<" + name + "> without name in " + permFile + " at "
                         + parser.getPositionDescription());
-            } else if (allowed) {
+            } else if (allowed && !mAconfigFlags.skipCurrentElement(
+                    /* pkg= */ null, parser, /* allowNoNamespace= */ true)) {
                 addFeature(fname, fversion);
             }
         } else {
@@ -1400,6 +1391,22 @@ public class SystemConfig {
         XmlUtils.skipCurrentTag(parser);
     }
 
+    private void readWearPrewarmPackages(XmlPullParser parser, File permFile, boolean allow,
+            String name) throws IOException, XmlPullParserException {
+        if (allow) {
+            String pkgname = parser.getAttributeValue(null, "package");
+            if (pkgname == null) {
+                Slog.w(TAG, "<" + name + "> without package in "
+                        + permFile + " at " + parser.getPositionDescription());
+            } else {
+                mWearPrewarmPackages.add(pkgname);
+            }
+        } else {
+            logNotAllowedInPartition(name, permFile, parser);
+        }
+        XmlUtils.skipCurrentTag(parser);
+    }
+
     private void readAllowInDataUsageSave(XmlPullParser parser, File permFile, boolean allow,
             String name) throws IOException, XmlPullParserException {
         if (allow) {
@@ -1410,6 +1417,22 @@ public class SystemConfig {
             }
             else {
                 mAllowInDataUsageSave.add(pkgname);
+            }
+        } else {
+            logNotAllowedInPartition(name, permFile, parser);
+        }
+        XmlUtils.skipCurrentTag(parser);
+    }
+
+    private void readImmutableBackgroundAndDataSaver(XmlPullParser parser, File permFile,
+            boolean allow, String name) throws IOException, XmlPullParserException {
+        if (allow) {
+            String pkgname = parser.getAttributeValue(null, "package");
+            if (pkgname == null) {
+                Slog.w(TAG, "<" + name + "> without package in "
+                        + permFile + " at " + parser.getPositionDescription());
+            } else {
+                mImmutableBackgroundAndDataSaver.add(pkgname);
             }
         } else {
             logNotAllowedInPartition(name, permFile, parser);
@@ -2148,6 +2171,7 @@ public class SystemConfig {
     // opposed to XML permission files).
     // This only needs to be called once after all features have been parsed
     // from various partition/apex sources.
+    @RavenwoodIgnore(reason = "Environment-dependent feature detection is not supported")
     private void readAllPermissionsFromEnvironment() {
         // Some devices can be field-converted to FBE, so offer to splice in
         // those features if not already defined by the static config
@@ -2356,41 +2380,6 @@ public class SystemConfig {
         }
     }
 
-// QTI_BEGIN: 2025-03-13: Core: Enable configuration of whitelist packages for restricted implicit intents
-    private void MapOfImplicitBroadcastToPackageNames(XmlPullParser parser,
-            Map<String, Set<String>> broadcastPackagesMap)
-            throws IOException, XmlPullParserException {
-        final String actionName = parser.getAttributeValue(null, "action");
-        if (TextUtils.isEmpty(actionName)) {
-            Slog.w(TAG, "actionName is required for <qti-allow-implicit-broadcast> in "
-                    + parser.getPositionDescription());
-            return;
-        }
-
-        Set<String> actionInSet = broadcastPackagesMap.get(actionName);
-        final int depth = parser.getDepth();
-        while (XmlUtils.nextElementWithin(parser, depth)) {
-            final String name = parser.getName();
-            if ("package-name".equals(name)) {
-                final String realPackageName = parser.getAttributeValue(null, "packagename");
-                if (TextUtils.isEmpty(realPackageName)) {
-                    Slog.w(TAG, "package-name is required for <qti-allow-implicit-broadcast> in "
-                            + parser.getPositionDescription());
-                    continue;
-                }
-                if (actionInSet == null) {
-                    actionInSet = new ArraySet<>();
-                    broadcastPackagesMap.put(actionName, actionInSet);
-                }
-                actionInSet.add(realPackageName);
-            } else {
-                Slog.w(TAG, "unrecognized tag in <qti-allow-implicit-broadcast> in "
-                        + parser.getPositionDescription());
-            }
-        }
-    }
-
-// QTI_END: 2025-03-13: Core: Enable configuration of whitelist packages for restricted implicit intents
     void readOemPermissions(XmlPullParser parser) throws IOException, XmlPullParserException {
         readPermissionAllowlist(parser, mPermissionAllowlist.getOemAppAllowlist(),
                 "oem-permissions");
@@ -2536,6 +2525,7 @@ public class SystemConfig {
         }
     }
 
+    @RavenwoodRedirect
     private void readPublicNativeLibrariesList() {
         readPublicLibrariesListFile(new File("/vendor/etc/public.libraries.txt"));
         String[] dirs = {"/system/etc", "/system_ext/etc", "/product/etc"};
@@ -2554,7 +2544,7 @@ public class SystemConfig {
         }
     }
 
-    private void readPublicLibrariesListFile(File listFile) {
+    void readPublicLibrariesListFile(File listFile) {
         try (BufferedReader br = new BufferedReader(new FileReader(listFile))) {
             String line;
             while ((line = br.readLine()) != null) {
@@ -2609,6 +2599,7 @@ public class SystemConfig {
         readPrivAppPermissions(parser, allowlist);
     }
 
+    @RavenwoodRedirect
     private static boolean isSystemProcess() {
         return Process.myUid() == Process.SYSTEM_UID;
     }

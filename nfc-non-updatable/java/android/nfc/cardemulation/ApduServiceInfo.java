@@ -1,7 +1,4 @@
 /*
- * Copyright (c) 2018, The Linux Foundation. All rights reserved.
- * Not a Contribution.
- *
  * Copyright (C) 2013 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -24,6 +21,7 @@
 package android.nfc.cardemulation;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.SystemApi;
@@ -65,13 +63,11 @@ import java.util.regex.Pattern;
 
 /**
  * Class holding APDU service info.
- *
- * @hide
  */
 @SystemApi
 @FlaggedApi(Flags.FLAG_ENABLE_NFC_MAINLINE)
 public final class ApduServiceInfo implements Parcelable {
-    static final String TAG = "ApduServiceInfo";
+    private static final String TAG = "ApduServiceInfo";
 
     private static final Pattern PLPF_PATTERN =
             Pattern.compile("[0-9A-Fa-f]{2,}[0-9A-Fa-f,\\?,\\*\\.]*");
@@ -94,7 +90,6 @@ public final class ApduServiceInfo implements Parcelable {
      *          android:value="true"/&gt;
      * &lt/service&gt;
      * </pre>
-     * @hide
      */
     @SystemApi
     @FlaggedApi(android.permission.flags.Flags.FLAG_WALLET_ROLE_ICON_PROPERTY_ENABLED)
@@ -104,17 +99,17 @@ public final class ApduServiceInfo implements Parcelable {
     /**
      * The service that implements this
      */
-    final  ResolveInfo mService;
+    private final ResolveInfo mService;
 
     /**
      * Description of the service
      */
-    final String mDescription;
+    private final String mDescription;
 
     /**
      * Whether this service represents AIDs running on the host CPU
      */
-    final boolean mOnHost;
+    private final boolean mOnHost;
 
     /**
      * Offhost reader name.
@@ -131,12 +126,12 @@ public final class ApduServiceInfo implements Parcelable {
     /**
      * Mapping from category to static AID group
      */
-    final  HashMap<String, AidGroup> mStaticAidGroups;
+    private final HashMap<String, AidGroup> mStaticAidGroups;
 
     /**
      * Mapping from category to dynamic AID group
      */
-    final  HashMap<String, AidGroup> mDynamicAidGroups;
+    private final HashMap<String, AidGroup> mDynamicAidGroups;
 
 
     private final Map<String, Boolean> mAutoTransact;
@@ -146,7 +141,7 @@ public final class ApduServiceInfo implements Parcelable {
     /**
      * Whether this service should only be started when the device is unlocked.
      */
-    boolean mRequiresDeviceUnlock;
+    private boolean mRequiresDeviceUnlock;
 
     /**
      * Whether this service should only be started when the device is screen on.
@@ -156,17 +151,17 @@ public final class ApduServiceInfo implements Parcelable {
     /**
      * The id of the service banner specified in XML.
      */
-    final int mBannerResourceId;
+    private final int mBannerResourceId;
 
     /**
      * The uid of the package the service belongs to
      */
-    final int mUid;
+    private final int mUid;
 
     /**
      * Settings Activity for this service
      */
-    final String mSettingsActivityName;
+    private final String mSettingsActivityName;
 
     /**
      * State of the service for CATEGORY_OTHER selection
@@ -200,12 +195,9 @@ public final class ApduServiceInfo implements Parcelable {
      * @param settingsActivityName Settings Activity for this service
      * @param offHost Off-host reader name
      * @param staticOffHost Off-host reader name from manifest file
-     *
-     * @hide
      */
     @UnsupportedAppUsage
     @SystemApi
-    @FlaggedApi(Flags.FLAG_NFC_APDU_SERVICE_INFO_CONSTRUCTOR)
     public ApduServiceInfo(@NonNull ResolveInfo info, boolean onHost, @NonNull String description,
             @NonNull List<AidGroup> staticAidGroups, @NonNull List<AidGroup> dynamicAidGroups,
             boolean requiresUnlock, int bannerResource, int uid,
@@ -216,9 +208,7 @@ public final class ApduServiceInfo implements Parcelable {
                 offHost, staticOffHost, false);
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public ApduServiceInfo(ResolveInfo info, boolean onHost, String description,
             List<AidGroup> staticAidGroups, List<AidGroup> dynamicAidGroups,
             boolean requiresUnlock, int bannerResource, int uid,
@@ -229,9 +219,7 @@ public final class ApduServiceInfo implements Parcelable {
                 settingsActivityName, offHost, staticOffHost, isEnabled);
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public ApduServiceInfo(ResolveInfo info, boolean onHost, String description,
             List<AidGroup> staticAidGroups, List<AidGroup> dynamicAidGroups,
             boolean requiresUnlock, boolean requiresScreenOn, int bannerResource, int uid,
@@ -243,9 +231,7 @@ public final class ApduServiceInfo implements Parcelable {
                         Comparator.comparing(Pattern::toString)));
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public ApduServiceInfo(ResolveInfo info, boolean onHost, String description,
             List<AidGroup> staticAidGroups, List<AidGroup> dynamicAidGroups,
             boolean requiresUnlock, boolean requiresScreenOn, int bannerResource, int uid,
@@ -263,9 +249,17 @@ public final class ApduServiceInfo implements Parcelable {
         this.mRequiresDeviceUnlock = requiresUnlock;
         this.mRequiresDeviceScreenOn = requiresScreenOn;
         for (AidGroup aidGroup : staticAidGroups) {
+            if (this.mStaticAidGroups.containsKey(aidGroup.getCategory())) {
+                throw new IllegalArgumentException("Duplicate static AID group category: "
+                        + aidGroup.getCategory());
+            }
             this.mStaticAidGroups.put(aidGroup.getCategory(), aidGroup);
         }
         for (AidGroup aidGroup : dynamicAidGroups) {
+            if (this.mDynamicAidGroups.containsKey(aidGroup.getCategory())) {
+                throw new IllegalArgumentException("Duplicate dynamic AID group category: "
+                        + aidGroup.getCategory());
+            }
             this.mDynamicAidGroups.put(aidGroup.getCategory(), aidGroup);
         }
         this.mBannerResourceId = bannerResource;
@@ -1242,10 +1236,11 @@ public final class ApduServiceInfo implements Parcelable {
     }
 
     private static final Pattern AID_PATTERN = Pattern.compile("[0-9A-Fa-f]{10,32}\\*?\\#?");
+
     /**
      * Copied over from {@link CardEmulation#isValidAid(String)}
-     * @hide
      */
+    @Hide
     private static boolean isValidAid(String aid) {
         if (aid == null)
             return false;

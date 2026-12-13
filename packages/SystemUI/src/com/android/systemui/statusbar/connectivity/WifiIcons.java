@@ -12,10 +12,6 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- *
- * Changes from Qualcomm Innovation Center are provided under the following license:
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
- * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
 package com.android.systemui.statusbar.connectivity;
@@ -23,7 +19,7 @@ package com.android.systemui.statusbar.connectivity;
 import static com.android.settingslib.flags.Flags.newStatusBarIcons;
 
 import com.android.settingslib.AccessibilityContentDescriptions;
-import com.android.systemui.res.R;
+import com.android.settingslib.R;
 import com.android.settingslib.SignalIcon.IconGroup;
 
 /** */
@@ -42,11 +38,11 @@ public class WifiIcons {
             // level, we can simulate the range squash by mapping both level 3 to drawn-level 2, and
             // level 4 to drawn-level 3
             return new int[] {
-                com.android.settingslib.R.drawable.ic_wifi_0,
-                com.android.settingslib.R.drawable.ic_wifi_1,
-                com.android.settingslib.R.drawable.ic_wifi_2,
-                com.android.settingslib.R.drawable.ic_wifi_2,
-                com.android.settingslib.R.drawable.ic_wifi_3
+                R.drawable.ic_wifi_0,
+                R.drawable.ic_wifi_1,
+                R.drawable.ic_wifi_2,
+                R.drawable.ic_wifi_2,
+                R.drawable.ic_wifi_3
             };
         } else {
             return new int[] {
@@ -59,161 +55,63 @@ public class WifiIcons {
         }
     }
 
+    public static int[] getWifiConnectionStrengthBasedOnFlag() {
+        if (newStatusBarIcons()) {
+            return new int[] {
+                R.string.accessibility_no_wifi,
+                R.string.accessibility_wifi_one_bar,
+                R.string.accessibility_wifi_two_bars,
+                R.string.accessibility_wifi_two_bars,
+                R.string.accessibility_wifi_signal_full
+            };
+        } else {
+            return new int[] {
+                R.string.accessibility_no_wifi,
+                R.string.accessibility_wifi_one_bar,
+                R.string.accessibility_wifi_two_bars,
+                R.string.accessibility_wifi_three_bars,
+                R.string.accessibility_wifi_signal_full
+            };
+        }
+    }
+
     public static final int[] WIFI_NO_INTERNET_ICONS = getErrorIconsBasedOnFlag();
 
     private static int [] getErrorIconsBasedOnFlag() {
         if (newStatusBarIcons()) {
             // See above note, new wifi icons only have 3 bars, so levels 2 and 3 are the same
             return new int[] {
-                com.android.settingslib.R.drawable.ic_wifi_0_error,
-                com.android.settingslib.R.drawable.ic_wifi_1_error,
-                com.android.settingslib.R.drawable.ic_wifi_2_error,
-                com.android.settingslib.R.drawable.ic_wifi_2_error,
-                com.android.settingslib.R.drawable.ic_wifi_3_error
+                R.drawable.ic_wifi_0_error,
+                R.drawable.ic_wifi_1_error,
+                R.drawable.ic_wifi_2_error,
+                R.drawable.ic_wifi_2_error,
+                R.drawable.ic_wifi_3_error,
             };
         } else {
             return new int[] {
-                com.android.settingslib.R.drawable.ic_no_internet_wifi_signal_0,
-                com.android.settingslib.R.drawable.ic_no_internet_wifi_signal_1,
-                com.android.settingslib.R.drawable.ic_no_internet_wifi_signal_2,
-                com.android.settingslib.R.drawable.ic_no_internet_wifi_signal_3,
-                com.android.settingslib.R.drawable.ic_no_internet_wifi_signal_4
+                R.drawable.ic_no_internet_wifi_signal_0,
+                R.drawable.ic_no_internet_wifi_signal_1,
+                R.drawable.ic_no_internet_wifi_signal_2,
+                R.drawable.ic_no_internet_wifi_signal_3,
+                R.drawable.ic_no_internet_wifi_signal_4
             };
         }
     }
 
-    public static final int[] WIFI_4_FULL_ICONS = {
-// QTI_BEGIN: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-            com.android.internal.R.drawable.ic_wifi_4_signal_0,
-            com.android.internal.R.drawable.ic_wifi_4_signal_1,
-            com.android.internal.R.drawable.ic_wifi_4_signal_2,
-            com.android.internal.R.drawable.ic_wifi_4_signal_3,
-            com.android.internal.R.drawable.ic_wifi_4_signal_4
-    };
-
-// QTI_END: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-    public static final int[] WIFI_4_NO_INTERNET_ICONS = {
-// QTI_BEGIN: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-            R.drawable.ic_qs_wifi_4_0,
-            R.drawable.ic_qs_wifi_4_1,
-            R.drawable.ic_qs_wifi_4_2,
-            R.drawable.ic_qs_wifi_4_3,
-            R.drawable.ic_qs_wifi_4_4
-    };
-
-// QTI_END: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-    public static final int[] WIFI_5_FULL_ICONS = {
-// QTI_BEGIN: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-            com.android.internal.R.drawable.ic_wifi_5_signal_0,
-            com.android.internal.R.drawable.ic_wifi_5_signal_1,
-            com.android.internal.R.drawable.ic_wifi_5_signal_2,
-            com.android.internal.R.drawable.ic_wifi_5_signal_3,
-            com.android.internal.R.drawable.ic_wifi_5_signal_4
-    };
-
-// QTI_END: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-    public static final int[] WIFI_5_NO_INTERNET_ICONS = {
-// QTI_BEGIN: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-            R.drawable.ic_qs_wifi_5_0,
-            R.drawable.ic_qs_wifi_5_1,
-            R.drawable.ic_qs_wifi_5_2,
-            R.drawable.ic_qs_wifi_5_3,
-            R.drawable.ic_qs_wifi_5_4
-    };
-
-// QTI_END: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-    public static final int[] WIFI_6_FULL_ICONS = {
-// QTI_BEGIN: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-            com.android.internal.R.drawable.ic_wifi_6_signal_0,
-            com.android.internal.R.drawable.ic_wifi_6_signal_1,
-            com.android.internal.R.drawable.ic_wifi_6_signal_2,
-            com.android.internal.R.drawable.ic_wifi_6_signal_3,
-            com.android.internal.R.drawable.ic_wifi_6_signal_4
-    };
-
-// QTI_END: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-    public static final int[] WIFI_6_NO_INTERNET_ICONS = {
-// QTI_BEGIN: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-            R.drawable.ic_qs_wifi_6_0,
-            R.drawable.ic_qs_wifi_6_1,
-            R.drawable.ic_qs_wifi_6_2,
-            R.drawable.ic_qs_wifi_6_3,
-            R.drawable.ic_qs_wifi_6_4
-    };
-
-// QTI_END: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-    public static final int[] WIFI_7_FULL_ICONS = {
-// QTI_BEGIN: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-            com.android.internal.R.drawable.ic_wifi_7_signal_0,
-            com.android.internal.R.drawable.ic_wifi_7_signal_1,
-            com.android.internal.R.drawable.ic_wifi_7_signal_2,
-            com.android.internal.R.drawable.ic_wifi_7_signal_3,
-            com.android.internal.R.drawable.ic_wifi_7_signal_4
-    };
-
-// QTI_END: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-    public static final int[] WIFI_7_NO_INTERNET_ICONS = {
-// QTI_BEGIN: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-            R.drawable.ic_qs_wifi_7_0,
-            R.drawable.ic_qs_wifi_7_1,
-            R.drawable.ic_qs_wifi_7_2,
-            R.drawable.ic_qs_wifi_7_3,
-            R.drawable.ic_qs_wifi_7_4
-    };
-
-// QTI_END: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
     public static final int[][] QS_WIFI_SIGNAL_STRENGTH = {
             WIFI_NO_INTERNET_ICONS,
             WIFI_FULL_ICONS
     };
 
-// QTI_BEGIN: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
     static final int[][] WIFI_SIGNAL_STRENGTH = QS_WIFI_SIGNAL_STRENGTH;
-// QTI_END: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
 
-    public static final int[][] QS_WIFI_4_SIGNAL_STRENGTH = {
-// QTI_BEGIN: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-            WIFI_4_NO_INTERNET_ICONS,
-            WIFI_4_FULL_ICONS
-    };
-
-    static final int[][] WIFI_4_SIGNAL_STRENGTH = QS_WIFI_4_SIGNAL_STRENGTH;
-// QTI_END: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-
-    public static final int[][] QS_WIFI_5_SIGNAL_STRENGTH = {
-// QTI_BEGIN: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-            WIFI_5_NO_INTERNET_ICONS,
-            WIFI_5_FULL_ICONS
-    };
-
-    static final int[][] WIFI_5_SIGNAL_STRENGTH = QS_WIFI_5_SIGNAL_STRENGTH;
-// QTI_END: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-
-    public static final int[][] QS_WIFI_6_SIGNAL_STRENGTH = {
-// QTI_BEGIN: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-            WIFI_6_NO_INTERNET_ICONS,
-            WIFI_6_FULL_ICONS
-    };
-
-    static final int[][] WIFI_6_SIGNAL_STRENGTH = QS_WIFI_6_SIGNAL_STRENGTH;
-// QTI_END: 2019-05-30: Core: wifi: Resolve issue with Wi-Fi icon in status bar.
-
-// QTI_BEGIN: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
-    public static final int[][] QS_WIFI_7_SIGNAL_STRENGTH = {
-            WIFI_7_NO_INTERNET_ICONS,
-            WIFI_7_FULL_ICONS
-    };
-
-    static final int[][] WIFI_7_SIGNAL_STRENGTH = QS_WIFI_7_SIGNAL_STRENGTH;
-
-// QTI_END: 2023-02-17: Core: wifi: Display Wi-Fi standard in signal icons for Wi-Fi 7 APs
     public static final int QS_WIFI_NO_NETWORK = com.android.internal.R.drawable.ic_wifi_signal_0;
 
     public static final int WIFI_NO_NETWORK = getNoNetworkBasedOnFlag();
 
     private static int getNoNetworkBasedOnFlag() {
         if (newStatusBarIcons()) {
-            return com.android.settingslib.R.drawable.ic_wifi_0;
+            return R.drawable.ic_wifi_0;
         } else {
             return QS_WIFI_NO_NETWORK;
         }
@@ -225,7 +123,7 @@ public class WifiIcons {
             "Wi-Fi Icons",
             WifiIcons.WIFI_SIGNAL_STRENGTH,
             WifiIcons.QS_WIFI_SIGNAL_STRENGTH,
-            AccessibilityContentDescriptions.WIFI_CONNECTION_STRENGTH,
+            WifiIcons.getWifiConnectionStrengthBasedOnFlag(),
             WifiIcons.WIFI_NO_NETWORK,
             WifiIcons.QS_WIFI_NO_NETWORK,
             WifiIcons.WIFI_NO_NETWORK,
