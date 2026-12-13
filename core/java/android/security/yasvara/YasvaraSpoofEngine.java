@@ -551,6 +551,9 @@ public final class YasvaraSpoofEngine {
                     }
                     sPropSpoofGate = 2;
                 }
+                if (isVending && isMainPackageProcess) {
+                    YasvaraPlayIntegrityBridge.register(context);
+                }
                 return;
             }
 
