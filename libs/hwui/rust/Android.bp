@@ -19,6 +19,7 @@ rust_ffi_shared {
     ],
     visibility: [
         "//frameworks/base/libs/hwui:__subpackages__",
+        "//frameworks/base/services/imagedecoder",
         "//hardware/interfaces/graphics/allocator/aidl/vts",
     ],
 }
