@@ -201,6 +201,9 @@ void ShaderCache::store(const SkData& key, const SkData& data, const SkString& /
     size_t keySize = key.size();
     if (keySize == 0 || valueSize == 0 || valueSize >= maxValueSize) {
         ALOGW("ShaderCache::store: sizes %d %d not allowed", (int)keySize, (int)valueSize);
+        if (mInStoreVkPipelineInProgress) {
+            mTryToStorePipelineCache = false;
+        }
         return;
     }
 
@@ -253,8 +256,12 @@ void ShaderCache::onVkFrameFlushed(GrDirectContext* context) {
         }
         mMutex.unlock_shared();
     }
+    {
+        std::lock_guard lock(mMutex);
+        mTryToStorePipelineCache = false;
+    }
     mInStoreVkPipelineInProgress = true;
-    context->storeVkPipelineCacheData();
+    context->storeVkPipelineCacheData(maxValueSize - 1);
     mInStoreVkPipelineInProgress = false;
 }
 
