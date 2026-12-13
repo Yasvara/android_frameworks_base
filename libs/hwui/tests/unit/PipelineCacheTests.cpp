@@ -101,8 +101,9 @@ TEST(PipelineCacheTest, existingFile_backgroundWrite_overwritesData) {
     auto result = acquire(file->path(), mem);
     auto _ = android::base::make_scope_guard([=]() { release(mem); });
     ASSERT_EQ(AcquireResult::Success, result.outcome);
-    // Data is prefixed with the size of the key as uint32_t
-    // Strings are null-terminated
-    ASSERT_THAT(std::span(static_cast<const uint8_t*>(mem.data), mem.size),
-                ElementsAre(2, 0, 0, 0, 'a', '\0', 'b', '\0'));
+    // Verify YVPC v1 framed record roundtrips through PipelineCache::tryLoad
+    PipelineCache reloaded(file->path(), 0);
+    auto loaded = reloaded.tryLoad(*SkData::MakeWithCString("a"));
+    ASSERT_NE(nullptr, loaded);
+    ASSERT_THAT(std::span(loaded->bytes(), loaded->size()), ElementsAre('b', '\0'));
 }

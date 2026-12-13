@@ -55,7 +55,8 @@ public:
     // creates a new one and returns true. Otherwise does nothing and returns false.
     bool createOrUpdateLayer(RenderNode* node, const DamageAccumulator& damageAccumulator,
                              ErrorHandler* errorHandler) override;
-    void renderLayersImpl(const LayerUpdateQueue& layers, bool opaque) override;
+    void renderLayersImpl(const LayerUpdateQueue& layers, bool opaque,
+                          bool flush = true) override;
     void setHardwareBuffer(AHardwareBuffer* hardwareBuffer) override {}
     bool hasHardwareBuffer() override { return false; }
 

@@ -306,6 +306,7 @@ int WebViewFunctorManager::createFunctor(void* data, const WebViewFunctorCallbac
         std::lock_guard _lock{mLock};
         mActiveFunctors.push_back(std::move(handle));
         mFunctors.push_back(std::move(object));
+        mActiveFunctorGeneration.fetch_add(1, std::memory_order_release);
     }
     return id;
 }
@@ -318,6 +319,7 @@ void WebViewFunctorManager::releaseFunctor(int functor) {
             if ((*iter)->id() == functor) {
                 toRelease = std::move(*iter);
                 mActiveFunctors.erase(iter);
+                mActiveFunctorGeneration.fetch_add(1, std::memory_order_release);
                 break;
             }
         }
@@ -362,6 +364,7 @@ void WebViewFunctorManager::reportRenderingThreads(int functor, const pid_t* thr
     for (auto& iter : mFunctors) {
         if (iter->id() == functor) {
             iter->reportRenderingThreads(thread_ids, size);
+            mActiveFunctorGeneration.fetch_add(1, std::memory_order_release);
             break;
         }
     }

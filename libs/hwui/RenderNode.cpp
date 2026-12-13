@@ -392,22 +392,23 @@ std::optional<RenderNode::SnapshotResult> RenderNode::updateSnapshotIfRequired(
         return std::nullopt;
     }
 
-    sk_sp<SkImage> snapshot = layerSurface->makeImageSnapshot();
     const auto subset = SkIRect::MakeWH(properties().getWidth(),
                                         properties().getHeight());
-    uint32_t layerSurfaceGenerationId = layerSurface->generationID();
-    // If we don't have an ImageFilter just return the snapshot
+    // If we don't have an ImageFilter, clear any cached filtered snapshot and return
+    // a transient snapshot directly so mSnapshotResult does not retain the layer surface.
     if (imageFilter == nullptr) {
-        mSnapshotResult.snapshot = snapshot;
-        mSnapshotResult.outSubset = subset;
-        mSnapshotResult.outOffset = SkIPoint::Make(0.0f, 0.0f);
-        mImageFilterClipBounds = clipBounds;
+        mSnapshotResult.snapshot = nullptr;
         mTargetImageFilter = nullptr;
         mTargetImageFilterLayerSurfaceGenerationId = 0;
-    } else if (mSnapshotResult.snapshot == nullptr || imageFilter != mTargetImageFilter.get() ||
-               mImageFilterClipBounds != clipBounds ||
-               mTargetImageFilterLayerSurfaceGenerationId != layerSurfaceGenerationId) {
-        // Otherwise create a new snapshot with the given filter and snapshot
+        return SnapshotResult{layerSurface->makeImageSnapshot(), subset, SkIPoint::Make(0, 0)};
+    }
+
+    uint32_t layerSurfaceGenerationId = layerSurface->generationID();
+    if (mSnapshotResult.snapshot == nullptr || imageFilter != mTargetImageFilter.get() ||
+        mImageFilterClipBounds != clipBounds ||
+        mTargetImageFilterLayerSurfaceGenerationId != layerSurfaceGenerationId) {
+        // Otherwise create a new filtered snapshot on cache miss.
+        sk_sp<SkImage> snapshot = layerSurface->makeImageSnapshot();
 #ifdef __ANDROID__
         if (context) {
             mSnapshotResult.snapshot = SkImages::MakeWithFilter(

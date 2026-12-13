@@ -98,8 +98,7 @@ void AutoBackendTextureRelease::unref(bool releaseImage) {
         mImage.reset();
     }
 
-    mUsageCount--;
-    if (mUsageCount <= 0) {
+    if (mUsageCount.fetch_sub(1, std::memory_order_acq_rel) <= 1) {
         if (mBackendTexture.isValid()) {
             mDeleteProc(mImageCtx);
             mBackendTexture = {};
@@ -145,7 +144,11 @@ void AutoBackendTextureRelease::releaseQueueOwnership(GrDirectContext* context) 
     if (!RenderThread::isCurrent()) {
         // releaseQueueOwnership needs to run on RenderThread to prevent multithread calling
         // setBackendTextureState will operate skia resource cache which need single owner
-        RenderThread::getInstance().queue().post([this, context]() { releaseQueueOwnership(context); });
+        ref();
+        RenderThread::getInstance().queue().post([this, context]() {
+            releaseQueueOwnership(context);
+            unref(false);
+        });
         return;
     }
 

@@ -89,7 +89,8 @@ void SkiaIpcPipeline::setSurfaceControl(const sp<SurfaceControl>& surfaceControl
     mSurfaceControl = surfaceControl;
 }
 
-void SkiaIpcPipeline::renderLayersImpl(const LayerUpdateQueue& layers, bool opaque) {
+void SkiaIpcPipeline::renderLayersImpl(const LayerUpdateQueue& layers, bool opaque,
+                                       bool /*flush*/) {
     // Render all layers that need to be updated, in order.
     ATRACE_CALL();
     for (size_t i = 0; i < layers.entries().size(); i++) {

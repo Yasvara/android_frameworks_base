@@ -77,6 +77,11 @@ SkM44 VulkanSurface::GetPixelSnapMatrix(SkISize windowSize, int transform) {
             .preConcat(SkM44(invert));
 }
 
+static void DisconnectWindow(ANativeWindow* window) {
+    int err = native_window_api_disconnect(window, NATIVE_WINDOW_API_EGL);
+    ALOGW_IF(err != 0, "native_window_api_disconnect failed: %s (%d)", strerror(-err), err);
+}
+
 static bool ConnectAndSetWindowDefaults(ANativeWindow* window) {
     ATRACE_CALL();
 
@@ -90,18 +95,21 @@ static bool ConnectAndSetWindowDefaults(ANativeWindow* window) {
     err = window->setSwapInterval(window, 1);
     if (err != 0) {
         ALOGE("native_window->setSwapInterval(1) failed: %s (%d)", strerror(-err), err);
+        DisconnectWindow(window);
         return false;
     }
 
     err = native_window_set_shared_buffer_mode(window, false);
     if (err != 0) {
         ALOGE("native_window_set_shared_buffer_mode(false) failed: %s (%d)", strerror(-err), err);
+        DisconnectWindow(window);
         return false;
     }
 
     err = native_window_set_auto_refresh(window, false);
     if (err != 0) {
         ALOGE("native_window_set_auto_refresh(false) failed: %s (%d)", strerror(-err), err);
+        DisconnectWindow(window);
         return false;
     }
 
@@ -109,6 +117,7 @@ static bool ConnectAndSetWindowDefaults(ANativeWindow* window) {
     if (err != 0) {
         ALOGE("native_window_set_scaling_mode(NATIVE_WINDOW_SCALING_MODE_FREEZE) failed: %s (%d)",
               strerror(-err), err);
+        DisconnectWindow(window);
         return false;
     }
 
@@ -116,6 +125,7 @@ static bool ConnectAndSetWindowDefaults(ANativeWindow* window) {
     err = native_window_set_buffers_dimensions(window, 0, 0);
     if (err != 0) {
         ALOGE("native_window_set_buffers_dimensions(0,0) failed: %s (%d)", strerror(-err), err);
+        DisconnectWindow(window);
         return false;
     }
 
@@ -127,6 +137,7 @@ static bool ConnectAndSetWindowDefaults(ANativeWindow* window) {
     if (err != 0) {
         ALOGE("VulkanSurface::UpdateWindow() native_window_set_auto_prerotation failed: %s (%d)",
               strerror(-err), err);
+        DisconnectWindow(window);
         return false;
     }
 
@@ -146,11 +157,13 @@ VulkanSurface* VulkanSurface::Create(ANativeWindow* window, ColorMode colorMode,
     WindowInfo windowInfo;
     if (!InitializeWindowInfoStruct(window, colorMode, colorType, colorSpace, vkManager,
                                     extraBuffers, &windowInfo)) {
+        DisconnectWindow(window);
         return nullptr;
     }
 
     // Now we attempt to modify the window.
     if (!UpdateWindow(window, windowInfo)) {
+        DisconnectWindow(window);
         return nullptr;
     }
 
@@ -236,6 +249,9 @@ bool VulkanSurface::InitializeWindowInfoStruct(ANativeWindow* window, ColorMode 
             break;
         case kRGBA_1010102_SkColorType:
             vkPixelFormat = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+            break;
+        case kRGBA_10x6_SkColorType:
+            vkPixelFormat = VK_FORMAT_R10X6G10X6B10X6A10X6_UNORM_4PACK16;
             break;
         case kAlpha_8_SkColorType:
             vkPixelFormat = VK_FORMAT_R8_UNORM;
@@ -353,8 +369,48 @@ VulkanSurface::~VulkanSurface() {
     releaseBuffers();
 
     // release the native window to be available for use by other clients
-    int err = native_window_api_disconnect(mNativeWindow.get(), NATIVE_WINDOW_API_EGL);
-    ALOGW_IF(err != 0, "native_window_api_disconnect failed: %s (%d)", strerror(-err), err);
+    if (mNativeWindow) {
+        DisconnectWindow(mNativeWindow.get());
+    }
+}
+
+void VulkanSurface::detachForDeferredDestroy(std::vector<RetiredBuffer>& outRetired) {
+    if (!mNativeWindow) {
+        return;
+    }
+
+    for (uint32_t i = 0; i < mWindowInfo.bufferCount; i++) {
+        VulkanSurface::NativeBufferInfo& bufferInfo = mNativeBuffers[i];
+
+        if (bufferInfo.buffer.get() != nullptr && bufferInfo.dequeued) {
+            int err = mNativeWindow->cancelBuffer(mNativeWindow.get(), bufferInfo.buffer.get(),
+                                                  bufferInfo.dequeue_fence.release());
+            if (err != 0) {
+                ALOGE("cancelBuffer[%u] failed during destroy: %s (%d)", i, strerror(-err), err);
+            }
+            bufferInfo.dequeued = false;
+            bufferInfo.dequeue_fence.reset();
+        }
+
+        LOG_ALWAYS_FATAL_IF(bufferInfo.dequeued);
+        LOG_ALWAYS_FATAL_IF(bufferInfo.dequeue_fence.ok());
+
+        if (bufferInfo.skSurface || bufferInfo.buffer.get() != nullptr) {
+            outRetired.push_back(RetiredBuffer{
+                    .skSurface = std::move(bufferInfo.skSurface),
+                    .buffer = std::move(bufferInfo.buffer),
+            });
+            bufferInfo.skSurface = nullptr;
+            bufferInfo.buffer = nullptr;
+        }
+        bufferInfo.hasValidContents = false;
+        bufferInfo.lastPresentedCount = 0;
+    }
+
+    mCurrentBufferInfo = nullptr;
+
+    DisconnectWindow(mNativeWindow.get());
+    mNativeWindow = nullptr;
 }
 
 void VulkanSurface::releaseBuffers() {
@@ -470,7 +526,10 @@ VulkanSurface::NativeBufferInfo* VulkanSurface::dequeueNativeBuffer() {
 
     VulkanSurface::NativeBufferInfo* bufferInfo = &mNativeBuffers[idx];
 
-    if (bufferInfo->skSurface.get() == nullptr) {
+    if (!bufferInfo->skSurface ||
+        !SkColorSpace::Equals(bufferInfo->skSurface->imageInfo().colorSpace(),
+                              mWindowInfo.colorspace.get())) {
+        bufferInfo->skSurface.reset();
         SkSurfaceProps surfaceProps;
         if (mWindowInfo.colorMode != ColorMode::Default) {
             surfaceProps = SkSurfaceProps(SkSurfaceProps::kAlwaysDither_Flag | surfaceProps.flags(),
@@ -543,27 +602,31 @@ int VulkanSurface::getCurrentBuffersAge() {
 }
 
 void VulkanSurface::setColorSpace(sk_sp<SkColorSpace> colorSpace) {
-    mWindowInfo.colorspace = std::move(colorSpace);
-    for (int i = 0; i < kNumBufferSlots; i++) {
-        mNativeBuffers[i].skSurface.reset();
+    if (SkColorSpace::Equals(mWindowInfo.colorspace.get(), colorSpace.get())) {
+        return;
     }
+    mWindowInfo.colorspace = std::move(colorSpace);
 
+    android_dataspace newDataspace;
     if (mWindowInfo.colorMode == ColorMode::Hdr || mWindowInfo.colorMode == ColorMode::Hdr10) {
-        mWindowInfo.dataspace = P3_XRB;
+        newDataspace = P3_XRB;
     } else {
-        mWindowInfo.dataspace = ColorSpaceToADataSpace(
+        newDataspace = ColorSpaceToADataSpace(
                 mWindowInfo.colorspace.get(), BufferFormatToColorType(mWindowInfo.bufferFormat));
     }
-    LOG_ALWAYS_FATAL_IF(mWindowInfo.dataspace == HAL_DATASPACE_UNKNOWN &&
+    LOG_ALWAYS_FATAL_IF(newDataspace == HAL_DATASPACE_UNKNOWN &&
                                 mWindowInfo.bufferFormat != AHARDWAREBUFFER_FORMAT_R8_UNORM,
                         "Unsupported colorspace");
 
-    if (mNativeWindow) {
-        int err = ANativeWindow_setBuffersDataSpace(mNativeWindow.get(), mWindowInfo.dataspace);
-        if (err != 0) {
-            ALOGE("VulkanSurface::setColorSpace() native_window_set_buffers_data_space(%d) "
-                  "failed: %s (%d)",
-                  mWindowInfo.dataspace, strerror(-err), err);
+    if (newDataspace != mWindowInfo.dataspace) {
+        mWindowInfo.dataspace = newDataspace;
+        if (mNativeWindow) {
+            int err = ANativeWindow_setBuffersDataSpace(mNativeWindow.get(), mWindowInfo.dataspace);
+            if (err != 0) {
+                ALOGE("VulkanSurface::setColorSpace() native_window_set_buffers_data_space(%d) "
+                      "failed: %s (%d)",
+                      mWindowInfo.dataspace, strerror(-err), err);
+            }
         }
     }
 }

@@ -115,6 +115,8 @@ void DrawFrameTask::run() {
 
     // Grab a copy of everything we need
     CanvasContext* context = mContext;
+    const int syncResult = mSyncResult;
+    [[maybe_unused]] RenderThread* renderThread = mRenderThread;
     std::function<std::function<void(bool)>(int32_t, int64_t)> frameCallback =
             std::move(mFrameCallback);
     std::function<void()> frameCompleteCallback = std::move(mFrameCompleteCallback);
@@ -128,7 +130,7 @@ void DrawFrameTask::run() {
 
     // Even if we aren't drawing this vsync pulse the next frame number will still be accurate
     if (CC_UNLIKELY(frameCallback)) {
-        context->enqueueFrameWork([frameCallback, context, syncResult = mSyncResult,
+        context->enqueueFrameWork([frameCallback, context, syncResult,
                                    frameNr = context->getFrameNumber()]() {
             auto frameCommitCallback = frameCallback(syncResult, frameNr);
             if (frameCommitCallback) {
@@ -144,7 +146,7 @@ void DrawFrameTask::run() {
         // Do a flush in case syncFrameState performed any texture uploads. Since we skipped
         // the draw() call, those uploads (or deletes) will end up sitting in the queue.
         // Do them now
-        if (GrDirectContext* grContext = mRenderThread->getGrContext()) {
+        if (GrDirectContext* grContext = renderThread->getGrContext()) {
             grContext->flushAndSubmit();
         }
 #endif

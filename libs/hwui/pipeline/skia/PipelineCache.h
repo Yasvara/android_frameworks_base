@@ -21,17 +21,14 @@
 #include <SkString.h>
 #include <sys/types.h>
 
-#include <atomic>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
-#include <optional>
 #include <string>
-#include <thread>
-#include <vector>
 
 #include "PipelineCacheStats.h"
+
+struct HwuiPipelineCacheStore;
 
 struct Memory {
     void* data;
@@ -77,32 +74,16 @@ public:
     PipelineCacheStore& operator=(PipelineCacheStore&&) = delete;
 
     void store(std::string path, sk_sp<SkData> key, sk_sp<SkData> data);
+    void flush();
 
     void fillStats(PipelineCacheStats& stats) const;
 
 private:
-    void runThread();
+    uint64_t mWriteThrottleMs;
 
-    useconds_t mWriteThrottleInterval;
-
-    std::mutex mMutex;
-    std::condition_variable mConditionVariable;
-
-    struct StoreRequest {
-        std::string path;
-        sk_sp<SkData> key;
-        sk_sp<SkData> data;
-    };
-    std::optional<StoreRequest> mStoreRequest;
-
-    std::atomic_size_t mLastSizeBytes;
-    std::atomic_uint64_t mFileOpenAndTruncateFailedCount;
-    std::atomic_uint64_t mFileWriteFailedCount;
-    std::atomic_uint64_t mZeroByteWriteCount;
-    std::atomic_uint64_t mPartialWriteCount;
-
-    bool mExit;
-    std::thread mThread;
+    mutable std::mutex mStoreMutex;
+    std::string mStorePath;
+    HwuiPipelineCacheStore* mStore = nullptr;
 };
 
 class PipelineCache {
@@ -112,6 +93,7 @@ public:
     sk_sp<SkData> tryLoad(const SkData& key);
     bool canStore(const SkString& description) const;
     void store(const SkData& key, const SkData& data);
+    void flush();
 
     void fillStats(PipelineCacheStats& stats) const;
 

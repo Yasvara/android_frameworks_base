@@ -42,8 +42,12 @@ void BackdropFilterDrawable::forceDraw(SkCanvas* canvas) const {
 
     float alphaMultiplier = 1.0f;
     RenderNodeDrawable::setViewProperties(mTargetRenderNode, canvas, &alphaMultiplier, true, false);
+    const float effectiveAlpha = properties.layerProperties().alpha() * alphaMultiplier;
+    if (effectiveAlpha <= 0.0f) {
+        return;
+    }
     SkPaint paint;
-    paint.setAlpha(properties.layerProperties().alpha() * alphaMultiplier);
+    paint.setAlpha(effectiveAlpha);
 
     SkRect surfaceSubset;
     canvas->getTotalMatrix().mapRect(&surfaceSubset, srcBounds);
@@ -52,6 +56,9 @@ void BackdropFilterDrawable::forceDraw(SkCanvas* canvas) const {
     }
 
     auto backdropImage = surface->makeImageSnapshot(surfaceSubset.roundOut());
+    if (!backdropImage) {
+        return;
+    }
 
     // Draw shadow and apply clips after snapshotting
     if (mInReorderingSection && properties.getZ() > MathUtils::NON_ZERO_EPSILON) {

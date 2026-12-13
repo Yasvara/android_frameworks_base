@@ -80,6 +80,7 @@ void HintSessionWrapper::destroy() {
         mSessionValid = true;
         mHintSession = nullptr;
     }
+    mActiveFunctorTids.clear();
     mResetsSinceLastReport = 0;
 }
 

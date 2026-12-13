@@ -351,7 +351,7 @@ void SkiaPipeline::renderFrame(const LayerUpdateQueue& layers, const SkRect& cli
     SkCanvas* canvas = tryCapture(surface.get(), nodes[0].get(), layers);
 
     // draw all layers up front
-    renderLayersImpl(layers, opaque);
+    renderLayersImpl(layers, opaque, false);
 
     renderFrameImpl(clip, nodes, opaque, contentDrawBounds, canvas, preTransform);
 

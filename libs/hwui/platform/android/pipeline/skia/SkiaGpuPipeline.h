@@ -37,7 +37,8 @@ public:
     bool pinImages(std::vector<SkImage*>& mutableImages) override;
     bool pinImages(LsaVector<sk_sp<Bitmap>>& images) override { return false; }
     void unpinImages() override;
-    void renderLayersImpl(const LayerUpdateQueue& layers, bool opaque) override;
+    void renderLayersImpl(const LayerUpdateQueue& layers, bool opaque,
+                          bool flush = true) override;
     void setHardwareBuffer(AHardwareBuffer* hardwareBuffer) override;
     bool hasHardwareBuffer() override { return mHardwareBuffer != nullptr; }
 

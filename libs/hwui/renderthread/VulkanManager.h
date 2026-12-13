@@ -47,6 +47,11 @@ typedef void(VKAPI_PTR* PFN_vkFrameBoundaryANDROID)(VkDevice device, VkSemaphore
 #include <SkColorSpace.h>
 #include <SkRefCnt.h>
 
+#include <mutex>
+#include <vector>
+
+struct HwuiVkSemPool;
+
 namespace android {
 namespace uirenderer {
 namespace renderthread {
@@ -77,6 +82,8 @@ public:
                                  GrDirectContext* grContext,
                                  uint32_t extraBuffers);
     void destroySurface(VulkanSurface* surface);
+    void reapDeferredCleanups();
+    void drainDeferredCleanups();
 
     Frame dequeueNextBuffer(VulkanSurface* surface);
 
@@ -124,6 +131,8 @@ private:
     // Sets up the VkInstance and VkDevice objects. Fills out mPhysicalDeviceFeatures2 and
     // other feature structs.
     void setupDevice();
+    VkResult acquireExportSemaphore(VkSemaphore* outSemaphore);
+    static void destroySemaphoreTrampoline(void* userData, uint64_t handle);
 
     // simple wrapper class that exists only to initialize a pointer to NULL
     template <typename FNPTR_TYPE>
@@ -179,6 +188,7 @@ private:
     VkPtr<PFN_vkDestroyFence> mDestroyFence;
     VkPtr<PFN_vkWaitForFences> mWaitForFences;
     VkPtr<PFN_vkResetFences> mResetFences;
+    VkPtr<PFN_vkGetFenceStatus> mGetFenceStatus;
     VkPtr<PFN_vkFrameBoundaryANDROID> mFrameBoundaryANDROID;
 
     VkInstance mInstance = VK_NULL_HANDLE;
@@ -207,6 +217,15 @@ private:
     skgpu::VulkanExtensions mExtensions;
     skgpu::VulkanPreferredFeatures mVulkanFeatures;
     uint32_t mDriverVersion = 0;
+
+    struct DeferredSurfaceCleanup {
+        std::vector<VulkanSurface::RetiredBuffer> buffers;
+        VkFence fence = VK_NULL_HANDLE;
+    };
+    std::mutex mDeferredCleanupsLock;
+    std::vector<DeferredSurfaceCleanup> mDeferredCleanups;
+
+    HwuiVkSemPool* mSignalSemaphorePool = nullptr;
 
     std::once_flag mInitFlag;
     std::atomic_bool mInitialized = false;

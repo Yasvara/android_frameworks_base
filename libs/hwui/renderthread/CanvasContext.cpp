@@ -170,6 +170,7 @@ CanvasContext::~CanvasContext() {
     mRenderThread.cacheManager().unregisterCanvasContext(this);
     mRenderThread.renderState().removeContextCallback(this);
     mHintSessionWrapper->destroy();
+    mLastFunctorGeneration.reset();
 }
 
 void CanvasContext::addRenderNode(RenderNode* node, bool placeFront) {
@@ -197,6 +198,7 @@ void CanvasContext::destroy() {
     mAnimationContext->destroy();
     mRenderThread.cacheManager().onContextStopped(this);
     mHintSessionWrapper->delayedDestroy(mRenderThread, 2_s, mHintSessionWrapper);
+    mLastFunctorGeneration.reset();
 }
 
 static void setBufferCount(ANativeWindow* window) {
@@ -922,8 +924,15 @@ void CanvasContext::draw(bool solelyTextureViewUpdates) {
                                  (std::min(syncDelayDuration, mLastDequeueBufferDuration)) -
                                  dequeueBufferDuration - idleDuration;
         mHintSessionWrapper->reportActualWorkDuration(actualDuration);
-        mHintSessionWrapper->setActiveFunctorThreads(
-                WebViewFunctorManager::instance().getRenderingThreadsForActiveFunctors());
+        const uint64_t functorGeneration =
+                WebViewFunctorManager::instance().getActiveFunctorGeneration();
+        if (mLastFunctorGeneration != functorGeneration) {
+            mHintSessionWrapper->setActiveFunctorThreads(
+                    WebViewFunctorManager::instance().getRenderingThreadsForActiveFunctors());
+            if (mHintSessionWrapper->alive()) {
+                mLastFunctorGeneration = functorGeneration;
+            }
+        }
     }
 
     mLastDequeueBufferDuration = dequeueBufferDuration;
@@ -1354,6 +1363,9 @@ void CanvasContext::setSyncDelayDuration(nsecs_t duration) {
 }
 
 void CanvasContext::startHintSession() {
+    if (!mIsHintSessionEnabled) {
+        mLastFunctorGeneration.reset();
+    }
     mHintSessionWrapper->setHintSessionEnabled(mIsHintSessionEnabled);
 }
 

@@ -38,7 +38,8 @@
 
 #include "Properties.h"
 #include "RenderThread.h"
-#include "pipeline/skia/PersistentGraphicsCache.h"
+#include "utils/TimeUtils.h"
+#include "hwui_vk_sem_pool.h"
 #include "renderstate/RenderState.h"
 
 namespace android {
@@ -100,10 +101,41 @@ sp<VulkanManager> VulkanManager::peekInstance() {
     return sWeakInstance.promote();
 }
 
+void VulkanManager::destroySemaphoreTrampoline(void* userData, uint64_t handle) {
+    auto* self = static_cast<VulkanManager*>(userData);
+    if (self && self->mDevice != VK_NULL_HANDLE && self->mDestroySemaphore && handle != 0) {
+        self->mDestroySemaphore(self->mDevice, reinterpret_cast<VkSemaphore>(handle), nullptr);
+    }
+}
+
 VulkanManager::~VulkanManager() {
     if (mDevice != VK_NULL_HANDLE) {
+        if (mGraphicsQueue != VK_NULL_HANDLE && mQueueWaitIdle) {
+            mQueueWaitIdle(mGraphicsQueue);
+        }
         mDeviceWaitIdle(mDevice);
+
+        std::vector<DeferredSurfaceCleanup> pending;
+        {
+            std::lock_guard<std::mutex> lock(mDeferredCleanupsLock);
+            pending.swap(mDeferredCleanups);
+        }
+        for (auto& item : pending) {
+            if (item.fence != VK_NULL_HANDLE && mDestroyFence) {
+                mDestroyFence(mDevice, item.fence, nullptr);
+            }
+        }
+        pending.clear();
+
+        if (mSignalSemaphorePool != nullptr) {
+            hwui_vk_rs_sem_pool_destroy(mSignalSemaphorePool, destroySemaphoreTrampoline, this);
+            mSignalSemaphorePool = nullptr;
+        }
+
         mDestroyDevice(mDevice, nullptr);
+    } else if (mSignalSemaphorePool != nullptr) {
+        hwui_vk_rs_sem_pool_destroy(mSignalSemaphorePool, destroySemaphoreTrampoline, this);
+        mSignalSemaphorePool = nullptr;
     }
 
     if (mInstance != VK_NULL_HANDLE) {
@@ -326,7 +358,8 @@ void VulkanManager::setupDevice() {
     VkDeviceQueueGlobalPriorityCreateInfoEXT queuePriorityCreateInfo;
 
     if (Properties::contextPriority != 0 &&
-        mExtensions.hasExtension(VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME, 2)) {
+        (mExtensions.hasExtension(VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME, 2) ||
+         mExtensions.hasExtension(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME, 1))) {
         VkQueueGlobalPriorityEXT globalPriority;
         switch (Properties::contextPriority) {
             case EGL_CONTEXT_PRIORITY_LOW_IMG:
@@ -381,7 +414,7 @@ void VulkanManager::setupDevice() {
         }
     }
 
-    const VkDeviceQueueCreateInfo queueInfo = {
+    VkDeviceQueueCreateInfo queueInfo = {
             VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,  // sType
             queueNextPtr,                                // pNext
             0,                                           // VkDeviceQueueCreateFlags
@@ -403,7 +436,14 @@ void VulkanManager::setupDevice() {
             nullptr,                               // ppEnabledFeatures
     };
 
-    LOG_ALWAYS_FATAL_IF(mCreateDevice(mPhysicalDevice, &deviceInfo, nullptr, &mDevice));
+    err = mCreateDevice(mPhysicalDevice, &deviceInfo, nullptr, &mDevice);
+    if (err == VK_ERROR_NOT_PERMITTED_KHR && queueNextPtr != nullptr) {
+        ALOGW("vkCreateDevice failed with VK_ERROR_NOT_PERMITTED_KHR for requested global "
+              "priority; retrying without global priority");
+        queueInfo.pNext = nullptr;
+        err = mCreateDevice(mPhysicalDevice, &deviceInfo, nullptr, &mDevice);
+    }
+    LOG_ALWAYS_FATAL_IF(err != VK_SUCCESS, "vkCreateDevice failed: %d", err);
 
     GET_DEV_PROC(AllocateCommandBuffers);
     GET_DEV_PROC(BeginCommandBuffer);
@@ -426,7 +466,10 @@ void VulkanManager::setupDevice() {
     GET_DEV_PROC(ResetCommandBuffer);
     GET_DEV_PROC(ResetFences);
     GET_DEV_PROC(WaitForFences);
+    GET_DEV_PROC(GetFenceStatus);
     GET_DEV_PROC(FrameBoundaryANDROID);
+
+    mSignalSemaphorePool = hwui_vk_rs_sem_pool_create(16);
 }
 
 void VulkanManager::initialize() {
@@ -581,6 +624,8 @@ VkFunctorInitParams VulkanManager::getVkFunctorInitParams() const {
 }
 
 Frame VulkanManager::dequeueNextBuffer(VulkanSurface* surface) {
+    reapDeferredCleanups();
+
     VulkanSurface::NativeBufferInfo* bufferInfo = surface->dequeueNativeBuffer();
 
     if (bufferInfo == nullptr) {
@@ -591,12 +636,7 @@ Frame VulkanManager::dequeueNextBuffer(VulkanSurface* surface) {
     LOG_ALWAYS_FATAL_IF(!bufferInfo->dequeued);
 
     if (bufferInfo->dequeue_fence != -1) {
-        struct sync_file_info* finfo = sync_file_info(bufferInfo->dequeue_fence);
-        bool isSignalPending = false;
-        if (finfo != NULL) {
-            isSignalPending = finfo->status != 1;
-            sync_file_info_free(finfo);
-        }
+        bool isSignalPending = hwui_vk_rs_sync_fd_is_pending(bufferInfo->dequeue_fence.get());
         if (isSignalPending) {
             int fence_clone = dup(bufferInfo->dequeue_fence);
             if (fence_clone == -1) {
@@ -654,14 +694,25 @@ class SharedSemaphoreInfo : public LightRefBase<SharedSemaphoreInfo> {
     VkDevice mDevice;
     VkSemaphore mSemaphore;
     GrBackendSemaphore mGrBackendSemaphore;
+    HwuiVkSemPool* mPool = nullptr;
+    bool mCanRecycle = false;
 
     SharedSemaphoreInfo(PFN_vkDestroySemaphore destroyFunction, VkDevice device,
-                        VkSemaphore semaphore)
-            : mDestroyFunction(destroyFunction), mDevice(device), mSemaphore(semaphore) {
+                        VkSemaphore semaphore, HwuiVkSemPool* pool)
+            : mDestroyFunction(destroyFunction),
+              mDevice(device),
+              mSemaphore(semaphore),
+              mPool(pool) {
         mGrBackendSemaphore = GrBackendSemaphores::MakeVk(mSemaphore);
     }
 
-    ~SharedSemaphoreInfo() { mDestroyFunction(mDevice, mSemaphore, nullptr); }
+    ~SharedSemaphoreInfo() {
+        if (mCanRecycle && mPool != nullptr &&
+            hwui_vk_rs_sem_pool_push(mPool, reinterpret_cast<uint64_t>(mSemaphore))) {
+            return;
+        }
+        mDestroyFunction(mDevice, mSemaphore, nullptr);
+    }
 
     friend class LightRefBase<SharedSemaphoreInfo>;
     friend class sp<SharedSemaphoreInfo>;
@@ -670,6 +721,8 @@ public:
     VkSemaphore semaphore() const { return mSemaphore; }
 
     GrBackendSemaphore* grBackendSemaphore() { return &mGrBackendSemaphore; }
+
+    void setCanRecycle(bool canRecycle) { mCanRecycle = canRecycle; }
 };
 
 static void destroy_semaphore(void* context) {
@@ -677,29 +730,50 @@ static void destroy_semaphore(void* context) {
     info->decStrong(0);
 }
 
+VkResult VulkanManager::acquireExportSemaphore(VkSemaphore* outSemaphore) {
+    if (mSignalSemaphorePool != nullptr) {
+        uint64_t pooled = hwui_vk_rs_sem_pool_pop(mSignalSemaphorePool);
+        if (pooled != 0) {
+            *outSemaphore = reinterpret_cast<VkSemaphore>(pooled);
+            return VK_SUCCESS;
+        }
+    }
+
+    VkExportSemaphoreCreateInfo exportInfo;
+    exportInfo.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO;
+    exportInfo.pNext = nullptr;
+    exportInfo.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+
+    VkSemaphoreCreateInfo semaphoreInfo;
+    semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    semaphoreInfo.pNext = &exportInfo;
+    semaphoreInfo.flags = 0;
+    return mCreateSemaphore(mDevice, &semaphoreInfo, nullptr, outSemaphore);
+}
+
 VulkanManager::VkDrawResult VulkanManager::finishFrame(SkSurface* surface) {
     ATRACE_NAME("Vulkan finish frame");
+
+    reapDeferredCleanups();
+
+    GrDirectContext* context = GrAsDirectContext(surface->recordingContext());
+    if (!context) {
+        ALOGE("Surface is not backed by gpu");
+        return VkDrawResult{.submissionTime = -1, .presentFence = {}};
+    }
 
     sp<SharedSemaphoreInfo> sharedSemaphore;
     GrFlushInfo flushInfo;
 
     {
-        VkExportSemaphoreCreateInfo exportInfo;
-        exportInfo.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO;
-        exportInfo.pNext = nullptr;
-        exportInfo.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
-
-        VkSemaphoreCreateInfo semaphoreInfo;
-        semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        semaphoreInfo.pNext = &exportInfo;
-        semaphoreInfo.flags = 0;
-        VkSemaphore semaphore;
-        VkResult err = mCreateSemaphore(mDevice, &semaphoreInfo, nullptr, &semaphore);
+        VkSemaphore semaphore = VK_NULL_HANDLE;
+        VkResult err = acquireExportSemaphore(&semaphore);
         ALOGE_IF(VK_SUCCESS != err,
                  "VulkanManager::finishFrame(): Failed to create semaphore");
 
         if (err == VK_SUCCESS) {
-            sharedSemaphore = sp<SharedSemaphoreInfo>::make(mDestroySemaphore, mDevice, semaphore);
+            sharedSemaphore = sp<SharedSemaphoreInfo>::make(mDestroySemaphore, mDevice, semaphore,
+                                                            mSignalSemaphorePool);
             flushInfo.fNumSemaphores = 1;
             flushInfo.fSignalSemaphores = sharedSemaphore->grBackendSemaphore();
             flushInfo.fFinishedProc = destroy_semaphore;
@@ -708,8 +782,6 @@ VulkanManager::VkDrawResult VulkanManager::finishFrame(SkSurface* surface) {
         }
     }
 
-    GrDirectContext* context = GrAsDirectContext(surface->recordingContext());
-    ALOGE_IF(!context, "Surface is not backed by gpu");
     GrSemaphoresSubmitted submitted = context->flush(
             surface, SkSurfaces::BackendSurfaceAccess::kPresent, flushInfo);
 
@@ -723,8 +795,8 @@ VulkanManager::VkDrawResult VulkanManager::finishFrame(SkSurface* surface) {
     VkDrawResult drawResult{
             .submissionTime = systemTime(),
     };
-    if (sharedSemaphore) {
-        if (submitted == GrSemaphoresSubmitted::kYes && mFrameBoundaryANDROID) {
+    if (sharedSemaphore && submitted == GrSemaphoresSubmitted::kYes) {
+        if (mFrameBoundaryANDROID) {
             // retrieve VkImage used as render target
             VkImage image = VK_NULL_HANDLE;
             GrBackendRenderTarget backendRenderTarget = SkSurfaces::GetBackendRenderTarget(
@@ -751,14 +823,19 @@ VulkanManager::VkDrawResult VulkanManager::finishFrame(SkSurface* surface) {
 
         int fenceFd = -1;
         VkResult err = mGetSemaphoreFdKHR(mDevice, &getFdInfo, &fenceFd);
-        ALOGE_IF(VK_SUCCESS != err, "VulkanManager::finishFrame(): Failed to get semaphore Fd");
-        drawResult.presentFence.reset(fenceFd);
+        if (err == VK_SUCCESS) {
+            drawResult.presentFence.reset(fenceFd);
+            if (!mFrameBoundaryANDROID) {
+                sharedSemaphore->setCanRecycle(true);
+            }
+        } else {
+            ALOGE("VulkanManager::finishFrame(): Failed to get semaphore Fd");
+            mQueueWaitIdle(mGraphicsQueue);
+        }
     } else {
         ALOGE("VulkanManager::finishFrame(): Semaphore submission failed");
         mQueueWaitIdle(mGraphicsQueue);
     }
-
-    skiapipeline::PersistentGraphicsCache::get().onVkFrameFlushed(context);
 
     return drawResult;
 }
@@ -773,13 +850,107 @@ void VulkanManager::swapBuffers(VulkanSurface* surface, const SkRect& dirtyRect,
     surface->presentCurrentBuffer(dirtyRect, presentFence.release());
 }
 
+void VulkanManager::drainDeferredCleanups() {
+    std::vector<DeferredSurfaceCleanup> pending;
+    {
+        std::lock_guard<std::mutex> lock(mDeferredCleanupsLock);
+        pending.swap(mDeferredCleanups);
+    }
+    if (pending.empty()) {
+        return;
+    }
+    if (mGraphicsQueue != VK_NULL_HANDLE && mQueueWaitIdle) {
+        mQueueWaitIdle(mGraphicsQueue);
+    }
+    for (auto& item : pending) {
+        if (item.fence != VK_NULL_HANDLE && mDevice != VK_NULL_HANDLE && mDestroyFence) {
+            mDestroyFence(mDevice, item.fence, nullptr);
+        }
+    }
+    pending.clear();
+}
+
+void VulkanManager::reapDeferredCleanups() {
+    std::vector<DeferredSurfaceCleanup> ready;
+    {
+        std::lock_guard<std::mutex> lock(mDeferredCleanupsLock);
+        if (mDeferredCleanups.empty() || mDevice == VK_NULL_HANDLE || !mGetFenceStatus) {
+            return;
+        }
+        auto it = mDeferredCleanups.begin();
+        while (it != mDeferredCleanups.end()) {
+            VkResult status = mGetFenceStatus(mDevice, it->fence);
+            if (status == VK_SUCCESS || status == VK_ERROR_DEVICE_LOST) {
+                ready.push_back(std::move(*it));
+                it = mDeferredCleanups.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (auto& item : ready) {
+        if (item.fence != VK_NULL_HANDLE && mDestroyFence) {
+            mDestroyFence(mDevice, item.fence, nullptr);
+        }
+    }
+}
+
 void VulkanManager::destroySurface(VulkanSurface* surface) {
-    // Make sure all submit commands have finished before starting to destroy objects.
+    reapDeferredCleanups();
+
+    if (!surface) {
+        return;
+    }
+
+    std::vector<VulkanSurface::RetiredBuffer> retired;
+    surface->detachForDeferredDestroy(retired);
+    delete surface;
+
+    if (retired.empty()) {
+        return;
+    }
+
+    if (mDevice != VK_NULL_HANDLE && mGraphicsQueue != VK_NULL_HANDLE && mCreateFence &&
+        mQueueSubmit && mGetFenceStatus && mDestroyFence) {
+        VkFenceCreateInfo fenceInfo{};
+        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        VkFence fence = VK_NULL_HANDLE;
+        VkResult err = mCreateFence(mDevice, &fenceInfo, nullptr, &fence);
+        if (err == VK_SUCCESS) {
+            err = mQueueSubmit(mGraphicsQueue, 0, nullptr, fence);
+            if (err == VK_SUCCESS) {
+                {
+                    std::lock_guard<std::mutex> lock(mDeferredCleanupsLock);
+                    mDeferredCleanups.push_back(DeferredSurfaceCleanup{
+                            .buffers = std::move(retired),
+                            .fence = fence,
+                    });
+                }
+                if (RenderThread::hasInstance()) {
+                    wp<VulkanManager> weakSelf(this);
+                    RenderThread::getInstance().queue().postDelayed(100_ms, [weakSelf]() {
+                        if (sp<VulkanManager> self = weakSelf.promote()) {
+                            self->reapDeferredCleanups();
+                        }
+                    });
+                }
+                return;
+            }
+            ALOGW("VulkanManager::destroySurface: zero-batch vkQueueSubmit failed (%d); "
+                  "falling back to vkQueueWaitIdle",
+                  err);
+            mDestroyFence(mDevice, fence, nullptr);
+        } else {
+            ALOGW("VulkanManager::destroySurface: vkCreateFence failed (%d); "
+                  "falling back to vkQueueWaitIdle",
+                  err);
+        }
+    }
+
+    // Fallback: make sure all submitted commands have finished before releasing retired buffers.
     if (VK_NULL_HANDLE != mGraphicsQueue) {
         mQueueWaitIdle(mGraphicsQueue);
     }
-
-    delete surface;
 }
 
 VulkanSurface* VulkanManager::createSurface(ANativeWindow* window,
@@ -789,6 +960,7 @@ VulkanSurface* VulkanManager::createSurface(ANativeWindow* window,
                                             GrDirectContext* grContext,
                                             uint32_t extraBuffers) {
     LOG_ALWAYS_FATAL_IF(!hasVkContext(), "Not initialized");
+    reapDeferredCleanups();
     if (!window) {
         return nullptr;
     }
@@ -854,23 +1026,15 @@ status_t VulkanManager::createReleaseFence(int* nativeFence, GrDirectContext* gr
         return INVALID_OPERATION;
     }
 
-    VkExportSemaphoreCreateInfo exportInfo;
-    exportInfo.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO;
-    exportInfo.pNext = nullptr;
-    exportInfo.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
-
-    VkSemaphoreCreateInfo semaphoreInfo;
-    semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-    semaphoreInfo.pNext = &exportInfo;
-    semaphoreInfo.flags = 0;
-    VkSemaphore semaphore;
-    VkResult err = mCreateSemaphore(mDevice, &semaphoreInfo, nullptr, &semaphore);
+    VkSemaphore semaphore = VK_NULL_HANDLE;
+    VkResult err = acquireExportSemaphore(&semaphore);
     if (VK_SUCCESS != err) {
         ALOGE("VulkanManager::createReleaseFence: Failed to create semaphore");
         return INVALID_OPERATION;
     }
 
-    auto sharedSemaphore = sp<SharedSemaphoreInfo>::make(mDestroySemaphore, mDevice, semaphore);
+    auto sharedSemaphore = sp<SharedSemaphoreInfo>::make(mDestroySemaphore, mDevice, semaphore,
+                                                         mSignalSemaphorePool);
 
     // Even if Skia fails to submit the semaphore, it will still call the destroy_semaphore callback
     GrFlushInfo flushInfo;
@@ -893,12 +1057,15 @@ status_t VulkanManager::createReleaseFence(int* nativeFence, GrDirectContext* gr
     getFdInfo.semaphore = semaphore;
     getFdInfo.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
 
-    int fenceFd = 0;
+    int fenceFd = -1;
 
     err = mGetSemaphoreFdKHR(mDevice, &getFdInfo, &fenceFd);
     if (VK_SUCCESS != err) {
         ALOGE("VulkanManager::createReleaseFence: Failed to get semaphore Fd");
         return INVALID_OPERATION;
+    }
+    if (!mFrameBoundaryANDROID) {
+        sharedSemaphore->setCanRecycle(true);
     }
     *nativeFence = fenceFd;
 

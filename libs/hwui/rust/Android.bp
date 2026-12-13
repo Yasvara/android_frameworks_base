@@ -1,0 +1,32 @@
+package {
+    default_team: "trendy_team_android_core_graphics_stack",
+    default_applicable_licenses: ["frameworks_base_libs_hwui_license"],
+}
+
+rust_ffi_shared {
+    name: "libhwui_vk_rs",
+    crate_name: "hwui_vk_rs",
+    edition: "2021",
+    srcs: ["src/lib.rs"],
+    include_dirs: ["include"],
+    arch: {
+        arm64: {
+            flags: ["-C", "target-feature=+crc"],
+        },
+    },
+    apex_available: [
+        "//apex_available:platform",
+    ],
+    visibility: [
+        "//frameworks/base/libs/hwui:__subpackages__",
+        "//hardware/interfaces/graphics/allocator/aidl/vts",
+    ],
+}
+
+rust_test_host {
+    name: "libhwui_vk_rs_test",
+    crate_name: "hwui_vk_rs",
+    edition: "2021",
+    srcs: ["src/lib.rs"],
+    test_suites: ["general-tests"],
+}

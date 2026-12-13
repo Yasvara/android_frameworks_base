@@ -33,7 +33,7 @@ SkiaGpuPipeline::~SkiaGpuPipeline() {
     unpinImages();
 }
 
-void SkiaGpuPipeline::renderLayersImpl(const LayerUpdateQueue& layers, bool opaque) {
+void SkiaGpuPipeline::renderLayersImpl(const LayerUpdateQueue& layers, bool opaque, bool flush) {
     sk_sp<GrDirectContext> cachedContext;
 
     // Render all layers that need to be updated, in order.
@@ -47,7 +47,7 @@ void SkiaGpuPipeline::renderLayersImpl(const LayerUpdateQueue& layers, bool opaq
         }
         bool rendered = renderLayerImpl(layerNode, layers.entries()[i].damage);
         if (!rendered) {
-            return;
+            continue;
         }
         // cache the current context so that we can defer flushing it until
         // either all the layers have been rendered or the context changes
@@ -61,7 +61,7 @@ void SkiaGpuPipeline::renderLayersImpl(const LayerUpdateQueue& layers, bool opaq
             cachedContext.reset(SkSafeRef(currentContext));
         }
     }
-    if (cachedContext.get()) {
+    if (flush && cachedContext.get()) {
         ATRACE_NAME("flush layers");
         cachedContext->flushAndSubmit();
     }

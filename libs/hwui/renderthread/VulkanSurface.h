@@ -24,6 +24,8 @@
 #include <SkRefCnt.h>
 #include <SkSize.h>
 
+#include <vector>
+
 #include "IRenderPipeline.h"
 
 class SkSurface;
@@ -49,6 +51,12 @@ public:
     void setColorSpace(sk_sp<SkColorSpace> colorSpace);
     const SkM44& getPixelSnapMatrix() const { return mWindowInfo.pixelSnapMatrix; }
     static SkM44 GetPixelSnapMatrix(SkISize windowSize, int transform);
+
+    struct RetiredBuffer {
+        sk_sp<SkSurface> skSurface;
+        sp<ANativeWindowBuffer> buffer;
+    };
+    void detachForDeferredDestroy(std::vector<RetiredBuffer>& outRetired);
 
 private:
     /*

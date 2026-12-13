@@ -289,6 +289,9 @@ void RenderThread::destroyRenderingContext() {
         }
     } else {
         setGrContext(nullptr);
+        if (mVkManager) {
+            mVkManager->drainDeferredCleanups();
+        }
         mVkManager.clear();
     }
 }

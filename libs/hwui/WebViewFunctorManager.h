@@ -22,6 +22,8 @@
 #include <utils/Log.h>
 #include <utils/StrongPointer.h>
 
+#include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <vector>
 
@@ -120,6 +122,9 @@ public:
     void destroyFunctor(int functor);
     void reportRenderingThreads(int functor, const pid_t* thread_ids, size_t size);
     std::vector<pid_t> getRenderingThreadsForActiveFunctors();
+    uint64_t getActiveFunctorGeneration() const {
+        return mActiveFunctorGeneration.load(std::memory_order_acquire);
+    }
 
     sp<WebViewFunctor::Handle> handleFor(int functor);
 
@@ -130,6 +135,7 @@ private:
     std::mutex mLock;
     std::vector<std::unique_ptr<WebViewFunctor>> mFunctors;
     std::vector<sp<WebViewFunctor::Handle>> mActiveFunctors;
+    std::atomic<uint64_t> mActiveFunctorGeneration{0};
 };
 
 }  // namespace uirenderer

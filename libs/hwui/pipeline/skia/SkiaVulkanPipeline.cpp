@@ -28,7 +28,7 @@
 #include "DeferredLayerUpdater.h"
 #include "LightingInfo.h"
 #include "Readback.h"
-#include "pipeline/skia/ShaderCache.h"
+#include "pipeline/skia/PersistentGraphicsCache.h"
 #include "pipeline/skia/SkiaGpuPipeline.h"
 #include "pipeline/skia/SkiaProfileRenderer.h"
 #include "pipeline/skia/VkInteropFunctorDrawable.h"
@@ -135,6 +135,11 @@ bool SkiaVulkanPipeline::swapBuffers(const Frame& frame, IRenderPipeline::DrawRe
     currentFrameInfo->markSwapBuffers();
 
     if (mHardwareBuffer) {
+        if (drawResult.success) {
+            if (GrDirectContext* context = mRenderThread.getGrContext()) {
+                skiapipeline::PersistentGraphicsCache::get().onVkFrameFlushed(context);
+            }
+        }
         return false;
     }
 
@@ -142,6 +147,9 @@ bool SkiaVulkanPipeline::swapBuffers(const Frame& frame, IRenderPipeline::DrawRe
 
     if (*requireSwap) {
         vulkanManager().swapBuffers(mVkSurface, screenDirty, std::move(drawResult.presentFence));
+        if (GrDirectContext* context = mRenderThread.getGrContext()) {
+            skiapipeline::PersistentGraphicsCache::get().onVkFrameFlushed(context);
+        }
     }
 
     return *requireSwap;

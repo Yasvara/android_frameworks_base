@@ -155,6 +155,7 @@ cc_defaults {
                 "libui",
                 "server_configurable_flags",
                 "libgraphicsenv",
+                "libhwui_vk_rs",
             ],
             static_libs: [
                 "libEGL_blobCache",
@@ -660,6 +661,7 @@ cc_defaults {
     target: {
         android: {
             header_libs: ["libtonemap_headers"],
+            export_shared_lib_headers: ["libhwui_vk_rs"],
 
             local_include_dirs: ["platform/android"],
 

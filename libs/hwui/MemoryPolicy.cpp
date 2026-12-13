@@ -28,6 +28,13 @@ namespace android::uirenderer {
 constexpr static MemoryPolicy sDefaultMemoryPolicy;
 constexpr static MemoryPolicy sPersistentOrSystemPolicy{
         .contextTimeout = 10_s,
+        .minimumResourceRetention = 15_s,
+        .maximumResourceRetention = 60_s,
+        .useAlternativeUiHidden = true,
+        .purgeScratchOnly = true,
+};
+constexpr static MemoryPolicy sPersistentOrSystemLowRamPolicy{
+        .contextTimeout = 10_s,
         .minimumResourceRetention = 1_s,
         .maximumResourceRetention = 10_s,
         .useAlternativeUiHidden = true,
@@ -50,7 +57,7 @@ constexpr static MemoryPolicy sExtremeLowRam{
 
 const MemoryPolicy& loadMemoryPolicy() {
     if (Properties::isSystemOrPersistent) {
-        return sPersistentOrSystemPolicy;
+        return Properties::isLowRam ? sPersistentOrSystemLowRamPolicy : sPersistentOrSystemPolicy;
     }
     std::string memoryPolicy = base::GetProperty(PROPERTY_MEMORY_POLICY, "");
     if (memoryPolicy == "default") {

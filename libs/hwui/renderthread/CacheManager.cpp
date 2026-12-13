@@ -91,6 +91,7 @@ void CacheManager::reset(sk_sp<GrDirectContext> context) {
 
 void CacheManager::destroy() {
     // cleanup any caches here as the GrContext is about to go away...
+    cancelDestroyContext();
     mGrContext.reset(nullptr);
 }
 
@@ -120,7 +121,7 @@ static GrPurgeResourceOptions toSkiaEnum(bool scratchOnly) {
 }
 
 void CacheManager::trimMemory(TrimLevel mode) {
-    if (!mGrContext) {
+    if (!mGrContext || mode < TrimLevel::UI_HIDDEN) {
         return;
     }
 
@@ -301,7 +302,7 @@ void CacheManager::onThreadIdle() {
 
     const nsecs_t now = systemTime(CLOCK_MONOTONIC);
     // Rate limiting
-    if ((now - mLastDeferredCleanup) > 25_ms) {
+    if ((now - mLastDeferredCleanup) > 250_ms) {
         mLastDeferredCleanup = now;
         const nsecs_t frameCompleteNanos = mFrameCompletions[0];
         const nsecs_t frameDiffNanos = now - frameCompleteNanos;
@@ -314,10 +315,12 @@ void CacheManager::onThreadIdle() {
 }
 
 void CacheManager::scheduleDestroyContext() {
-    if (mMemoryPolicy.contextTimeout > 0) {
+    if (mMemoryPolicy.contextTimeout > 0 && !mIsDestructionPending) {
+        mIsDestructionPending = true;
         mRenderThread.queue().postDelayed(mMemoryPolicy.contextTimeout,
                                           [this, genId = mGenerationId] {
                                               if (mGenerationId != genId) return;
+                                              mIsDestructionPending = false;
                                               // GenID should have already stopped this, but just in
                                               // case
                                               if (!areAllContextsStopped()) return;

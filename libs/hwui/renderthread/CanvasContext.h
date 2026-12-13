@@ -25,6 +25,7 @@
 
 #include <functional>
 #include <future>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -416,6 +417,7 @@ private:
     std::function<void()> mPrepareSurfaceControlForWebviewCallback;
 
     std::shared_ptr<HintSessionWrapper> mHintSessionWrapper;
+    std::optional<uint64_t> mLastFunctorGeneration;
     bool mIsHintSessionEnabled = true;
     nsecs_t mLastDequeueBufferDuration = 0;
     nsecs_t mSyncDelayDuration = 0;

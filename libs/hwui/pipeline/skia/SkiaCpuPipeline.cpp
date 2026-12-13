@@ -29,7 +29,8 @@ namespace android {
 namespace uirenderer {
 namespace skiapipeline {
 
-void SkiaCpuPipeline::renderLayersImpl(const LayerUpdateQueue& layers, bool opaque) {
+void SkiaCpuPipeline::renderLayersImpl(const LayerUpdateQueue& layers, bool opaque,
+                                       bool /*flush*/) {
     // Render all layers that need to be updated, in order.
     for (size_t i = 0; i < layers.entries().size(); i++) {
         RenderNode* layerNode = layers.entries()[i].renderNode.get();
@@ -41,7 +42,7 @@ void SkiaCpuPipeline::renderLayersImpl(const LayerUpdateQueue& layers, bool opaq
         }
         bool rendered = renderLayerImpl(layerNode, layers.entries()[i].damage);
         if (!rendered) {
-            return;
+            continue;
         }
     }
 }

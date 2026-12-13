@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include <SkImage.h>
 #include <android/hardware_buffer.h>
 #include <include/android/GrAHardwareBufferUtils.h>
@@ -39,8 +41,8 @@ public:
 
     const GrBackendTexture& getTexture() const { return mBackendTexture; }
 
-    // Only called on the RenderThread, so it need not be thread-safe.
-    void ref() { mUsageCount++; }
+    // Thread-safe; may be called off RenderThread (e.g., releaseQueueOwnership).
+    void ref() { mUsageCount.fetch_add(1, std::memory_order_relaxed); }
 
     void unref(bool releaseImage);
 
@@ -65,7 +67,7 @@ private:
 
     // Starting with refcount 1, because the first ref is held by SurfaceTexture. Additional refs
     // are held by SkImages.
-    int mUsageCount = 1;
+    std::atomic<int> mUsageCount{1};
 
     // mImage is the SkImage created from mBackendTexture.
     sk_sp<SkImage> mImage;

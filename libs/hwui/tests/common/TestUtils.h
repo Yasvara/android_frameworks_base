@@ -40,6 +40,7 @@
 #include <renderthread/RenderThread.h>
 #include <stdio.h>
 #include <string.h>
+#include <limits.h>
 #include <sys/inotify.h>
 #include <unistd.h>
 
@@ -131,6 +132,8 @@ private:
     static constexpr std::array kExpectedEvents{IN_MODIFY, IN_CLOSE_WRITE};
 
     int mFd;
+    int mDirWd;
+    std::string mFileName;
 
 public:
     struct CreateResult {
@@ -140,8 +143,8 @@ public:
             AddWatchFailed,
         };
         Outcome outcome;
-        int errnoValue;
-        std::unique_ptr<FileEventMonitor> monitor;
+        int errnoValue = 0;
+        std::unique_ptr<FileEventMonitor> monitor = nullptr;
     };
 
     static CreateResult create(const std::string& path) {
@@ -156,16 +159,28 @@ public:
         }
         auto wd = inotify_add_watch(fd, path.c_str(), eventMask);
         if (wd == -1) {
-            return CreateResult{.outcome = CreateResult::AddWatchFailed, .errnoValue = errno};
+            int err = errno;
+            close(fd);
+            return CreateResult{.outcome = CreateResult::AddWatchFailed, .errnoValue = err};
+        }
+
+        int dirWd = -1;
+        std::string fileName;
+        auto slashPos = path.find_last_of('/');
+        if (slashPos != std::string::npos) {
+            std::string dirPath = (slashPos == 0) ? "/" : path.substr(0, slashPos);
+            fileName = path.substr(slashPos + 1);
+            dirWd = inotify_add_watch(fd, dirPath.c_str(), IN_MOVED_TO);
         }
 
         return CreateResult{
                 .outcome = CreateResult::Success,
-                .monitor = std::make_unique<FileEventMonitor>(fd),
+                .monitor = std::make_unique<FileEventMonitor>(fd, dirWd, std::move(fileName)),
         };
     }
 
-    FileEventMonitor(int fd) : mFd(fd) {}
+    FileEventMonitor(int fd, int dirWd = -1, std::string fileName = {})
+            : mFd(fd), mDirWd(dirWd), mFileName(std::move(fileName)) {}
     ~FileEventMonitor() { close(mFd); }
 
     FileEventMonitor(const FileEventMonitor&) = delete;
@@ -202,14 +217,32 @@ public:
                 return AwaitResult::TimedOut;
             }
 
-            inotify_event event;
-            auto bytes = read(mFd, &event, sizeof(event));
-            if (bytes != sizeof(event)) {
+            alignas(inotify_event) char buf[sizeof(inotify_event) + NAME_MAX + 1];
+            auto bytes = read(mFd, buf, sizeof(buf));
+            if (bytes < static_cast<ssize_t>(sizeof(inotify_event))) {
                 return AwaitResult::NotEnoughData;
             }
 
-            if (event.mask & expectedEvents.front()) {
-                expectedEvents.pop();
+            const size_t totalBytes = static_cast<size_t>(bytes);
+            size_t offset = 0;
+            while (totalBytes - offset >= sizeof(inotify_event)) {
+                const auto* event = reinterpret_cast<const inotify_event*>(buf + offset);
+                const size_t eventSize = sizeof(inotify_event) + event->len;
+                if (eventSize > totalBytes - offset) {
+                    return AwaitResult::NotEnoughData;
+                }
+                offset += eventSize;
+                if (mDirWd != -1 && event->wd == mDirWd) {
+                    if ((event->mask & IN_MOVED_TO) && event->len > 0 &&
+                        std::string_view(event->name, strnlen(event->name, event->len)) ==
+                                mFileName) {
+                        return AwaitResult::Success;
+                    }
+                    continue;
+                }
+                if (!expectedEvents.empty() && (event->mask & expectedEvents.front())) {
+                    expectedEvents.pop();
+                }
             }
         }
         return AwaitResult::Success;

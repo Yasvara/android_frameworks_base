@@ -27,13 +27,17 @@
 #include <SkImageAndroid.h>
 #include <SkImageInfo.h>
 #include <SkRefCnt.h>
+#include <android-base/unique_fd.h>
 #include <gui/TraceUtils.h>
 #include <include/gpu/ganesh/GrDirectContext.h>
 #include <include/gpu/ganesh/GrTypes.h>
+#include <sync/sync.h>
 #include <utils/GLUtils.h>
 #include <utils/NdkUtils.h>
 #include <utils/Trace.h>
 
+#include <cerrno>
+#include <cstring>
 #include <thread>
 
 #include "hwui/Bitmap.h"
@@ -222,6 +226,8 @@ private:
 
 class VkUploader : public AHBUploader {
 private:
+    static constexpr size_t kVkResourceCacheLimit = 16 * 1024 * 1024;
+
     void onDestroy() override {
         std::lock_guard _lock{mVkLock};
         mGrContext.reset();
@@ -236,32 +242,51 @@ private:
     bool onUploadHardwareBitmap(const SkBitmap& bitmap, const FormatInfo& format,
                                 AHardwareBuffer* ahb) override {
         bool uploadSucceeded = false;
-        mUploadThread->queue().runSync([this, &uploadSucceeded, bitmap, ahb]() {
-          ATRACE_CALL();
-          std::lock_guard _lock{mVkLock};
+        int rawFenceFd = mUploadThread->queue().runSync(
+                [this, &uploadSucceeded, bitmap, ahb]() -> int {
+                    ATRACE_CALL();
+                    std::lock_guard _lock{mVkLock};
 
-          renderthread::VulkanManager* vkManager = getVulkanManager();
-          if (!vkManager->hasVkContext()) {
-              LOG_ALWAYS_FATAL_IF(mGrContext,
-                                  "GrContext exists with no VulkanManager for vulkan uploads");
-              vkManager->initialize();
-          }
+                    renderthread::VulkanManager* vkManager = getVulkanManager();
+                    if (!vkManager->hasVkContext()) {
+                        LOG_ALWAYS_FATAL_IF(
+                                mGrContext,
+                                "GrContext exists with no VulkanManager for vulkan uploads");
+                        vkManager->initialize();
+                    }
 
-          if (!mGrContext) {
-              GrContextOptions options;
-              mGrContext = vkManager->createContext(options,
-                      renderthread::VulkanManager::ContextType::kUploadThread);
-              LOG_ALWAYS_FATAL_IF(!mGrContext, "failed to create GrContext for vulkan uploads");
-              this->postIdleTimeoutCheck();
-          }
+                    if (!mGrContext) {
+                        GrContextOptions options;
+                        mGrContext = vkManager->createContext(
+                                options, renderthread::VulkanManager::ContextType::kUploadThread);
+                        LOG_ALWAYS_FATAL_IF(!mGrContext,
+                                            "failed to create GrContext for vulkan uploads");
+                        mGrContext->setResourceCacheLimit(kVkResourceCacheLimit);
+                        this->postIdleTimeoutCheck();
+                    }
 
-          sk_sp<SkImage> image =
-              SkImages::TextureFromAHardwareBufferWithData(mGrContext.get(), bitmap.pixmap(),
-                                                           ahb);
-          mGrContext->submit(GrSyncCpu::kYes);
+                    sk_sp<SkImage> image = SkImages::TextureFromAHardwareBufferWithData(
+                            mGrContext.get(), bitmap.pixmap(), ahb);
+                    uploadSucceeded = (image.get() != nullptr);
+                    if (!uploadSucceeded) {
+                        return -1;
+                    }
 
-          uploadSucceeded = (image.get() != nullptr);
-        });
+                    int fenceFd = -1;
+                    if (vkManager->createReleaseFence(&fenceFd, mGrContext.get()) != OK) {
+                        mGrContext->submit(GrSyncCpu::kYes);
+                        return -1;
+                    }
+                    return fenceFd;
+                });
+
+        base::unique_fd releaseFence(rawFenceFd);
+        if (releaseFence.get() >= 0) {
+            ATRACE_NAME("sync_wait");
+            if (sync_wait(releaseFence.get(), -1) != 0) {
+                ALOGE("VkUploader: sync_wait failed for upload fence: %s", strerror(errno));
+            }
+        }
         return uploadSucceeded;
     }
 

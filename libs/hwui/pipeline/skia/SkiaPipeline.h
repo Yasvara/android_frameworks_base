@@ -59,7 +59,8 @@ public:
                      const SkMatrix& preTransform);
 
     bool renderLayerImpl(RenderNode* layerNode, const Rect& layerDamage);
-    virtual void renderLayersImpl(const LayerUpdateQueue& layers, bool opaque) = 0;
+    virtual void renderLayersImpl(const LayerUpdateQueue& layers, bool opaque,
+                                  bool flush = true) = 0;
 
     // Sets the recording callback to the provided function and the recording mode
     // to CallbackAPI
