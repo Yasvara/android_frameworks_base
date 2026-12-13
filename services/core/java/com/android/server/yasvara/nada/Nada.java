@@ -4,6 +4,7 @@
  */
 package com.android.server.yasvara.nada;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.os.RemoteException;
@@ -17,9 +18,8 @@ import java.util.Map;
 /**
  * Client side of Nada. The engine defines every setting; a settings page reads the
  * {@link Schema} and draws it, so a new setting needs no change here or in any page.
- *
- * @hide
  */
+@Hide
 public final class Nada {
     private Nada() {}
 

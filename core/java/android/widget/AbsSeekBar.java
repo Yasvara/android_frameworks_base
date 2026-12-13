@@ -1035,9 +1035,7 @@ public abstract class AbsSeekBar extends ProgressBar {
         setProgressInternal(updateTouchProgress(getProgress(), Math.round(progress)), true, false);
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     protected int updateTouchProgress(int lastProgress, int newProgress) {
         return newProgress;
     }

@@ -4,6 +4,7 @@
  */
 package android.security.yasvara;
 
+import android.annotation.Hide;
 import android.os.IBinder;
 import android.os.ServiceManager;
 
@@ -11,9 +12,8 @@ import android.os.ServiceManager;
  * Constants and binder lookup for the per-app update policy. The policy is kept
  * and enforced by {@code YasvaraUpdatePolicyService} in system_server; Laras and Settings
  * edit it through {@link IYasvaraUpdatePolicy}.
- *
- * @hide
  */
+@Hide
 public final class YasvaraUpdatePolicy {
     public static final String SERVICE_NAME = "yasvara_update_policy";
 

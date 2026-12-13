@@ -4,6 +4,7 @@
  */
 package android.security.yasvara;
 
+import android.annotation.Hide;
 import android.app.ActivityThread;
 import android.content.Context;
 import android.database.ContentObserver;
@@ -29,9 +30,8 @@ import java.util.Map;
  * <p>Values are cached and refreshed by a single observer, so a check site pays only a volatile
  * read. The window-secure switch is not here: the platform already plumbs it as
  * {@link Settings.Secure#DISABLE_SECURE_WINDOWS}.
- *
- * @hide
  */
+@Hide
 public final class YasvaraSuperUser {
     private static final String TAG = "YasvaraSuperUser";
 

@@ -4,6 +4,7 @@
  */
 package android.security.yasvara;
 
+import android.annotation.Hide;
 import android.accounts.Account;
 import android.accounts.AccountManager;
 import android.content.BroadcastReceiver;
@@ -60,9 +61,8 @@ import javax.net.ssl.HttpsURLConnection;
  * Registered exclusively inside {@code com.android.vending}'s main process and
  * uses only stable Android Framework + Google Play Core Binder / FDFE wire
  * protocols (zero reflection into obfuscated Vending classes).
- *
- * @hide
  */
+@Hide
 public final class YasvaraPlayIntegrityBridge {
     private static final String TAG = "YasvaraPIBridge";
 

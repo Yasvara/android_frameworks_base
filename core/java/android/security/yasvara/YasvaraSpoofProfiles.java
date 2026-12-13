@@ -4,6 +4,7 @@
  */
 package android.security.yasvara;
 
+import android.annotation.Hide;
 import android.app.ActivityManager;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -27,9 +28,8 @@ import java.util.Map;
  *
  * <p>User-made profiles live in {@code yasvara_spoof_custom_profiles} as
  * {@code {id: {name, props}}} and resolve like built-in ones.
- *
- * @hide
  */
+@Hide
 public final class YasvaraSpoofProfiles {
     private static final String TAG = "YasvaraSpoof";
 

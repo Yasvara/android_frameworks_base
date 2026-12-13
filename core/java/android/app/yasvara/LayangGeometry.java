@@ -4,6 +4,7 @@
  */
 package android.app.yasvara;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.graphics.Rect;
 import android.util.DisplayMetrics;
@@ -11,9 +12,8 @@ import android.util.DisplayMetrics;
 /**
  * Placement math shared by YasvaraLayangService and the Shell LayangController (
  * §4.1, §6.4). Pure functions on display pixels; no state.
- *
- * @hide
  */
+@Hide
 public final class LayangGeometry {
     private LayangGeometry() {}
 

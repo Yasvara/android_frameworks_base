@@ -2331,7 +2331,7 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
                         || mBrightnessTuning.getSunMode() != BrightnessTuning.SUN_OFF)
                 && mBrightnessReasonTemp.getReason() == BrightnessReason.REASON_MANUAL
                 && (mBrightnessReasonTemp.getModifier() & blockingModifiers) == 0
-                && brightness >= mBrightnessRangeController.getCurrentBrightnessMax()
+                && brightness >= mHbmController.getCurrentBrightnessMax()
                         - MANUAL_SUNLIGHT_SLIDER_TOP_MARGIN;
         if (enabled && mManualSunlightController == null) {
             mManualSunlightController = new ManualSunlightController(mHandler, mSensorManager,

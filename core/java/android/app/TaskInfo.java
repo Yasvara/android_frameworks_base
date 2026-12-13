@@ -399,8 +399,8 @@ public class TaskInfo {
     /**
      * Yasvara: the Layang state of the root task when it is a floating window,
      * otherwise {@code null}.
-     * @hide
      */
+    @Hide
     @Nullable
     public android.app.yasvara.LayangTaskState layangState;
 

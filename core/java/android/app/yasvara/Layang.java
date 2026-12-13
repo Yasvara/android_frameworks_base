@@ -4,6 +4,7 @@
  */
 package android.app.yasvara;
 
+import android.annotation.Hide;
 import android.annotation.Nullable;
 import android.os.IBinder;
 import android.os.ServiceManager;
@@ -12,9 +13,8 @@ import android.os.ServiceManager;
  * Constants and binder lookup for Layang floating windows. Windows are owned by
  * WM core ({@link LayangTaskState}), animated by the Shell LayangController and managed
  * through {@link ILayangManager}.
- *
- * @hide
  */
+@Hide
 public final class Layang {
     public static final String SERVICE_NAME = "yasvara_layang";
     public static final String PERMISSION_MANAGE = "yasvara.permission.MANAGE_LAYANG";

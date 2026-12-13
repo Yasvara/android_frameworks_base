@@ -382,8 +382,8 @@ public class ActivityOptions extends ComponentOptions {
 
     /**
      * Yasvara: see {@link #setLayangLaunch}.
-     * @hide
      */
+    @Hide
     private static final String KEY_LAYANG_LAUNCH = "yasvara.activity.layangLaunch";
 
     /**

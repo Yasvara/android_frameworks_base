@@ -2189,8 +2189,8 @@ public class KeyEvent extends InputEvent implements Parcelable {
 
     /**
      * Flag that indicates that event was sent from EdgeBackGestureHandler.
-     * @hide
      */
+    @Hide
     public static final int FLAG_LONG_SWIPE = 0x800;
 
     /**

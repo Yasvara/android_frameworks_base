@@ -4,6 +4,7 @@
  */
 package android.app.yasvara;
 
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.os.Parcel;
@@ -20,9 +21,8 @@ import java.util.Objects;
  * {@code TaskInfo#layangState}.
  *
  * <p>Immutable; use the {@code with*} methods to derive a changed copy.
- *
- * @hide
  */
+@Hide
 public final class LayangTaskState implements Parcelable {
 
     /** Interactive floating window. */

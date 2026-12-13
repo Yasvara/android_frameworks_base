@@ -6201,8 +6201,8 @@ public final class Settings {
          * 4 = 180 degrees (inverted portrait)
          * 8 = 270 degrees (right)
          * Setting to 0 is effectively orientation lock
-         * @hide
          */
+        @Hide
         public static final String ACCELEROMETER_ROTATION_ANGLES = "accelerometer_rotation_angles";
 
         /**
@@ -6846,8 +6846,8 @@ public final class Settings {
          * 0 - Disabled
          * 1 - Volume up/down moves cursor left/right
          * 2 - Volume up/down moves cursor right/left
-         * @hide
          */
+        @Hide
         @Readable
         public static final String VOLUME_KEY_CURSOR_CONTROL = "volume_key_cursor_control";
 
@@ -8889,20 +8889,20 @@ public final class Settings {
 
         /**
          * Determines the width and height of the LockPatternView widget
-         * @hide
          */
+        @Hide
         public static final String LOCK_PATTERN_SIZE = "lock_pattern_size";
 
         /**
          * Whether lock pattern will show dots (0 = false, 1 = true)
-         * @hide
          */
+        @Hide
         public static final String LOCK_DOTS_VISIBLE = "lock_pattern_dotsvisible";
 
         /**
          * Whether lockscreen error pattern is visible (0 = false, 1 = true)
-         * @hide
          */
+        @Hide
         public static final String LOCK_SHOW_ERROR_PATH = "lock_pattern_show_error_path";
 
         /**
@@ -13752,8 +13752,8 @@ public final class Settings {
          * Tethering.java
          * packages/modules/Connectivity/Tethering/src/com/android/networkstack/tethering/
          * UpstreamNetworkMonitor.java
-         * @hide
          */
+        @Hide
         public static final String TETHERING_ALLOW_VPN_UPSTREAMS = "tethering_allow_vpn_upstreams";
 
         /**
@@ -19456,9 +19456,8 @@ public final class Settings {
 
         /**
          * A list of uids that are allowed to use restricted networks.
-         *
-         * @hide
          */
+        @Hide
         public static final String UIDS_ALLOWED_ON_RESTRICTED_NETWORKS =
                 "uids_allowed_on_restricted_networks";
 

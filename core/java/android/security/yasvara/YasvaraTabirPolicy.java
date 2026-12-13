@@ -4,6 +4,7 @@
  */
 package android.security.yasvara;
 
+import android.annotation.Hide;
 import java.util.Arrays;
 
 /**
@@ -13,9 +14,8 @@ import java.util.Arrays;
  * {@code PermissionService}, {@code ComputerEngine}, {@code BroadcastController}) and in-process
  * {@code SettingsProvider} read the exact same {@code volatile} reference with zero IPC, zero
  * reflection, and O(1) cache-line bitset lookups on the hot path.
- *
- * @hide
  */
+@Hide
 public final class YasvaraTabirPolicy {
     public static final int FIRST_APPLICATION_UID = 10000;
     public static final int LAST_APPLICATION_UID = 19999;

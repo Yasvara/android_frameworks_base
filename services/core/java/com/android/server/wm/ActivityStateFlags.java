@@ -64,6 +64,11 @@ public final class ActivityStateFlags {
      * that is not in pinned (PiP) windowing mode.
      */
     public static final int ACTIVITY_STATE_FLAG_HAS_ACTIVITY_IN_VISIBLE_NOT_PINNED_TASK = 1 << 28;
+    /**
+     * Yasvara Layang: activity state flag keeping foreground games at top scheduling priority
+     * when running side by side with a Layang floating window.
+     */
+    public static final int ACTIVITY_STATE_FLAG_LAYANG_TOP = 1 << 29;
 
     public static final int ACTIVITY_STATE_FLAG_MASK_MIN_TASK_LAYER = 0x0000ffff;
 }

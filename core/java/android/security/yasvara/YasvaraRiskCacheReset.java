@@ -4,6 +4,7 @@
  */
 package android.security.yasvara;
 
+import android.annotation.Hide;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -27,9 +28,8 @@ import java.util.Map;
  *
  * <p>Uses strictly neutral filenames ({@code .app_cache_gen} / {@code .app_cache_gen.lock}) inside
  * {@code no_backup/} so zero ROM markers are ever written into app-private storage.
- *
- * @hide
  */
+@Hide
 public final class YasvaraRiskCacheReset {
     /** Neutral Settings.Secure key storing per-package reset epochs ("pkg=ms,..."). */
     public static final String KEY_RISK_CACHE_RESET = "app_risk_cache_reset_gen";

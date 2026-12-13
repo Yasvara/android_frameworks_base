@@ -4,14 +4,14 @@
  */
 package android.security.yasvara;
 
+import android.annotation.Hide;
 import java.util.Arrays;
 
 /**
  * Thin canonical boot-digest wire contract facade referencing {@link YasvaraIntegrityContract}.
  * Authoritative boot-hash extraction & selection run in Rust (`yasvara_integrity_core`).
- *
- * @hide
  */
+@Hide
 public final class YasvaraBootDigest {
     public static final String PROPERTY = YasvaraIntegrityContract.PROP_BOOT_DIGEST;
     public static final String SOURCE_PROPERTY = YasvaraIntegrityContract.PROP_BOOT_SOURCE;

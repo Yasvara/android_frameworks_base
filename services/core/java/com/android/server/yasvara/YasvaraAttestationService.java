@@ -4,6 +4,7 @@
  */
 package com.android.server.yasvara;
 
+import android.annotation.Hide;
 import android.app.ActivityManager;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -42,9 +43,8 @@ import java.util.List;
  * and patch-override parsing to Rust (`libyasvara_integrity_jni`). Publishes canonical files in
  * `/data/misc/yasvara_attest/` (0640, system:keystore) for `keystore2` and stages normalized
  * `persist.sys.yasvara.pif.*` properties for Bionic `libc.so` and collector processes.
- *
- * @hide
  */
+@Hide
 public class YasvaraAttestationService extends IYasvaraAttestation.Stub {
     private static final String TAG = "YasvaraAttestation";
     private static final int MAX_RESTART_PACKAGES = 64;

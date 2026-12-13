@@ -4,6 +4,7 @@
  */
 package android.security.yasvara;
 
+import android.annotation.Hide;
 import android.app.ActivityThread;
 import android.app.Application;
 import android.content.ContentResolver;
@@ -72,9 +73,8 @@ import java.util.Map;
  * <p>Spoof mode ({@code yasvara_spoof_mode}): 0 = auto (full for GMS/Photos/Snap,
  * model-only for media+games to protect Widevine L1), 1 = full everywhere,
  * 2 = model-only everywhere. Camera packages are always exempt.
- *
- * @hide
  */
+@Hide
 public final class YasvaraSpoofEngine {
     private static final String TAG = "YasvaraSpoof";
 

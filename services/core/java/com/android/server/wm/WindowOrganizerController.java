@@ -246,12 +246,6 @@ class WindowOrganizerController extends IWindowOrganizerController.Stub
      */
     void applyLayangTransaction(@NonNull WindowContainerTransaction wct, @Nullable Task task) {
         final CallerInfo caller = new CallerInfo();
-        if (!mTransitionController.isShellTransitionsEnabled()) {
-            final ActionChain chain = mService.mChainTracker.startLegacy("layangLegacy");
-            applyTransaction(wct, -1 /* syncId */, chain, caller);
-            mService.mChainTracker.end();
-            return;
-        }
         final Transition transition = new Transition(android.view.WindowManager.TRANSIT_CHANGE,
                 0 /* flags */, mTransitionController, mService.mWindowManager.mSyncEngine);
         mTransitionController.startCollectOrQueue(transition, (deferred) -> {

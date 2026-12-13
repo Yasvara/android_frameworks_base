@@ -4736,7 +4736,7 @@ public final class ActiveServices {
                 if (bringUpServiceLocked(s, service.getFlags(), callerFg, false,
                         permissionsReviewRequired, packageFrozen, true, serviceBindingOomAdjPolicy)
                         != null) {
-                    removeConnectionLocked(c, null, null, false);
+                    removeConnectionLocked(c, null, null, false, callingUid, callingPid);
                     if (Flags.pscBatchServiceUpdates()) {
                         // Do nothing. The ProcessStateController BatchSession close
                         // would have triggered the update.
@@ -6834,7 +6834,8 @@ public final class ActiveServices {
                     && com.android.server.yasvara.lelap.LelapPolicy.chainBlocked(
                             r.appInfo.packageName, getServiceUid(r), r.mRecentCallingUid,
                             r.mRecentCallingPackage, "start-service")) {
-                bringDownServiceLocked(r, enqueueOomAdj, serviceBindingOomAdjPolicy);
+                bringDownServiceLocked(r, enqueueOomAdj, serviceBindingOomAdjPolicy,
+                        callingUid, callingPid);
                 return "Lelap: cross-app service start of " + r.appInfo.packageName + " is cut";
             }
             // Fixup the seInfo as the service's app info might have been updated during restart.

@@ -133,6 +133,7 @@ import static com.android.server.wm.ActivityStateFlags.ACTIVITY_STATE_FLAG_IS_PA
 import static com.android.server.wm.ActivityStateFlags.ACTIVITY_STATE_FLAG_IS_STOPPING;
 import static com.android.server.wm.ActivityStateFlags.ACTIVITY_STATE_FLAG_IS_STOPPING_FINISHING;
 import static com.android.server.wm.ActivityStateFlags.ACTIVITY_STATE_FLAG_IS_VISIBLE;
+import static com.android.server.wm.ActivityStateFlags.ACTIVITY_STATE_FLAG_LAYANG_TOP;
 import static com.android.server.wm.ActivityStateFlags.ACTIVITY_STATE_FLAG_MASK_MIN_TASK_LAYER;
 import static com.android.server.wm.ActivityStateFlags.ACTIVITY_STATE_FLAG_PERCEPTIBLE_FREE_RESIZE;
 import static com.android.server.wm.ActivityStateFlags.ACTIVITY_STATE_FLAG_RESUMED_SPLIT_SCREEN;
@@ -1726,7 +1727,7 @@ public abstract class OomAdjuster {
             if (mSchedGroup < SCHED_GROUP_DEFAULT) {
                 mSchedGroup = SCHED_GROUP_DEFAULT;
             }
-            if ((flags & WindowProcessController.ACTIVITY_STATE_FLAG_LAYANG_TOP) != 0) {
+            if ((flags & ACTIVITY_STATE_FLAG_LAYANG_TOP) != 0) {
                 // Yasvara: games running side by side with Layang windows.
                 mSchedGroup = SCHED_GROUP_TOP_APP;
                 mAdjType = "layang-game-activity";

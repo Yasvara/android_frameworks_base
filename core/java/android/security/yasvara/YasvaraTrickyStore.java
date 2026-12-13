@@ -4,6 +4,7 @@
  */
 package android.security.yasvara;
 
+import android.annotation.Hide;
 import android.content.Context;
 import android.provider.Settings;
 import android.text.TextUtils;
@@ -16,9 +17,8 @@ import java.util.Set;
  *
  * <p>All attestation patching and `PURPOSE_ATTEST_KEY` handling run natively in Rust `keystore2`
  * (`system/security/keystore2/src/yasvara`). Zero Java fallback crypto or in-process caches.
- *
- * @hide
  */
+@Hide
 public final class YasvaraTrickyStore {
     public static final String KEY_ENABLED = YasvaraIntegrityContract.SECURE_TRICKY_ENABLED;
     public static final String KEY_TARGETS = YasvaraIntegrityContract.SECURE_TRICKY_TARGETS;

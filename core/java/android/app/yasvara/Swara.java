@@ -4,15 +4,15 @@
  */
 package android.app.yasvara;
 
+import android.annotation.Hide;
 import android.annotation.Nullable;
 import android.os.IBinder;
 import android.os.ServiceManager;
 
 /**
  * Swara per-app audio: constants shared by SwaraService, SystemUI and Laras.
- *
- * @hide
  */
+@Hide
 public final class Swara {
     private Swara() {}
 

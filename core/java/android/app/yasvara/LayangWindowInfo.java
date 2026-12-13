@@ -4,6 +4,7 @@
  */
 package android.app.yasvara;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.graphics.Rect;
@@ -13,9 +14,8 @@ import android.os.Parcelable;
 /**
  * One Layang window as reported by {@code ILayangManager#getWindows} and
  * {@code ILayangListener#onWindowsChanged}.
- *
- * @hide
  */
+@Hide
 public final class LayangWindowInfo implements Parcelable {
     public final int taskId;
     public final int userId;

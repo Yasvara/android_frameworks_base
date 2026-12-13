@@ -78,7 +78,7 @@ class LaunchParamsController {
         registerModifier(new DesktopModeLaunchParamsModifier(context, mService,
                 new DesktopModeCompatPolicy(context)));
         // Yasvara: registered last so it runs first for Layang launches.
-        registerModifier(new LayangLaunchParamsModifier(supervisor));
+        registerModifier(new LayangLaunchParamsModifier(mService.mTaskSupervisor));
     }
 
     /**

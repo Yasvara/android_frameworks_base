@@ -57,6 +57,7 @@ import android.os.Parcel;
 import android.os.Process;
 import android.os.RemoteException;
 import android.os.ServiceManager;
+import android.os.SystemProperties;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Surface;
@@ -286,9 +287,8 @@ public class Camera {
     /**
      * Whether the calling package may see cameras beyond the first two. An unset list exposes
      * them to everyone.
-     *
-     * @hide
      */
+    @Hide
     public static boolean shouldExposeAuxCamera() {
         String packageName = ActivityThread.currentOpPackageName();
         if (packageName == null) {

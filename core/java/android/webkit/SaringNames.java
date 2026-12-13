@@ -4,15 +4,15 @@
  */
 package android.webkit;
 
+import android.annotation.Hide;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
  * Reads the name table netd filters lookups with (vendor/yasvara/saring), for requests a
  * WebView makes. Same hashing and the same verdicts; lookups allocate nothing.
- *
- * @hide
  */
+@Hide
 public final class SaringNames {
     private static final int HEADER = 32;
     private static final int MAGIC = 0x474e5253; // "SRNG"

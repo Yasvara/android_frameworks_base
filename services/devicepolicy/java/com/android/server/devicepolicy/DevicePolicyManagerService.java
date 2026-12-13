@@ -9557,9 +9557,7 @@ public class DevicePolicyManagerService extends IDevicePolicyManager.Stub
                 .write();
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
     public boolean requireSecureKeyguard(int userHandle) {
         if (!mHasFeature) {

@@ -215,9 +215,8 @@ public final class Looper {
      * Refreshes the cached result of {@link #LOOPER_CLEARS_THREAD_INTERRUPTED}. Called whenever
      * {@link android.app.AppCompatCallbacks#install} installs a new compat delegate for the
      * process.
-     *
-     * @hide
      */
+    @Hide
     public static void resetCompatChangeCache() {
         sIsLooperClearsThreadInterruptedEnabled =
                 CompatChanges.isChangeEnabled(LOOPER_CLEARS_THREAD_INTERRUPTED);

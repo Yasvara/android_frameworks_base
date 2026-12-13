@@ -376,7 +376,8 @@ public class WindowProcessController extends ConfigurationContainer<Configuratio
     private volatile boolean mWasStoppedLogged;
 
     /** Yasvara: a game shown with Layang windows that keeps top-app priority. */
-    public static final int ACTIVITY_STATE_FLAG_LAYANG_TOP = 1 << 29;
+    public static final int ACTIVITY_STATE_FLAG_LAYANG_TOP =
+            ActivityStateFlags.ACTIVITY_STATE_FLAG_LAYANG_TOP;
 
     /**
      * The state for oom-adjustment calculation. The higher 16 bits are the activity states, and the

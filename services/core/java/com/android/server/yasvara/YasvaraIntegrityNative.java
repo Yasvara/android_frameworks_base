@@ -4,15 +4,16 @@
  */
 package com.android.server.yasvara;
 
+import android.annotation.Hide;
+
 /**
  * Razor-thin JNI bridge to `libyasvara_integrity_jni.so` (loaded once inside `system_server`).
  *
  * <p>All keybox XML/PEM/chain/SPKI/CBOR validation, PIF normalization, patch-override resolution,
  * and hardware boot-hash extraction run in shared Rust (`yasvara_integrity_core` +
  * `yasvara_integrity_attest`) — guaranteed byte-for-byte parity with `keystore2` and `libc.so`.
- *
- * @hide
  */
+@Hide
 final class YasvaraIntegrityNative {
     static {
         System.loadLibrary("yasvara_integrity_jni");

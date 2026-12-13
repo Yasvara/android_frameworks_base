@@ -436,8 +436,8 @@ public final class WindowContainerTransaction implements Parcelable {
      * Yasvara: sets the Layang state of a root task, or clears it with {@code null} so the task
      * stops being a floating window. WM core derives always-on-top,
      * focusability, visibility and the game scale from the state.
-     * @hide
      */
+    @Hide
     @NonNull
     public WindowContainerTransaction setLayangState(@NonNull WindowContainerToken container,
             @Nullable android.app.yasvara.LayangTaskState state) {

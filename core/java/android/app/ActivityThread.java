@@ -6525,9 +6525,8 @@ public final class ActivityThread extends ClientTransactionHandler
      * only; the system's view of the lifecycle never changes. Unity on Vulkan re-applies its
      * render resolution on resume, so this lets it follow a live render-scale change without a
      * round trip through recents. Main thread only.
-     *
-     * @hide
      */
+    @Hide
     public void replayPauseResume(@NonNull IBinder token) {
         final ActivityClientRecord r = mActivities.get(token);
         if (r == null || r.activity == null || r.activity.mFinished
