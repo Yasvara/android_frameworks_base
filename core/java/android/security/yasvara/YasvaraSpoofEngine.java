@@ -365,8 +365,20 @@ public final class YasvaraSpoofEngine {
     /** Optional PIF board/vendor YYYYMM API level (never inferred from DEVICE_INITIAL_SDK_INT). */
     private static volatile String sSpoofedApiLevel;
 
+    /** Foreign-device PIF bootloader/SKU & patch-derived build.date.utc (aligned with Bionic). */
+    private static volatile String sSpoofedBootloader;
+    private static volatile String sSpoofedSku;
+    private static volatile String sSpoofedDateUtc;
+
     /** RKP ProvisioningInfo manufacturer (CBOR key 3) applied to non-collector app processes. */
     private static volatile String sRkpManufacturer;
+
+    /** True in GMS/GSF/Vending when PIF targets the real host device (e.g. HOS4 on onyx). */
+    private static volatile boolean sSameDevicePif;
+
+    /** Real host Build.DEVICE / Build.TIME captured from Zygote-preloaded Build before applyProfile(). */
+    private static final String HOST_DEVICE = Build.DEVICE != null ? Build.DEVICE : "";
+    private static final long HOST_BUILD_TIME = Build.TIME;
 
     /**
      * The device's real Android release ("17"), captured at class init. Class init always
@@ -470,18 +482,53 @@ public final class YasvaraSpoofEngine {
                     maybeMaintainPlayProtectValuestore(context);
                 }
 
+                // Keep Play Store (com.android.vending) on stock Build.* identity when PIF spoofs
+                // a foreign device (mirrors PlayIntegrityFork spoofVendingFinger=0: preserves real
+                // POCO F7 catalog/UI), while applying PIF to Play Store too when PIF targets the
+                // same device (e.g. HOS4 on onyx) so Vending bxyj.c/bmgc match GMS & KeyMint.
+                // Use HOST_DEVICE (captured from Zygote-initialized Build.DEVICE) rather than
+                // SystemProperties.get("ro.product.vendor.device"), which Bionic already spoofs
+                // to persist.sys.yasvara.pif.device inside GMS!
+                final boolean sameDevicePif = pifEnabled && pif != null && !pif.isEmpty()
+                        && !TextUtils.isEmpty(HOST_DEVICE)
+                        && HOST_DEVICE.equals(pif.get("DEVICE"));
                 sIsCollector = collectorProtected;
-                sHideAttestFeatures = pifEnabled || trickyEnabled;
+                sSameDevicePif = sameDevicePif;
+                // Only hide device_id_attestation / app_attest_key when spoofing a foreign device.
+                // On stock or same-device PIF, allow real KeyMint ID attestation (matching
+                // Vending ahbr.java setDevicePropertiesAttestationIncluded(true)).
+                sHideAttestFeatures = pifEnabled && !sameDevicePif;
                 sIsDroidGuard = isGmsUnstable && collectorProtected;
 
-                // Keep Play Store (com.android.vending) on the device's stock Build.* identity
-                // (mirrors PlayIntegrityFork spoofVendingFinger=0): Play Store UI / Check Integrity
-                // shows the real device fingerprint/brand/device/model and preserves its Play Store
-                // device catalog, while GMS/GSF, Bionic staging, and KeyMint carry the PIF profile.
-                if (pifEnabled && !isVending && pif != null && !pif.isEmpty()) {
+                if (pifEnabled && (!isVending || sameDevicePif) && pif != null && !pif.isEmpty()) {
                     applyProfile(pif, FULL_KEYS);
                     setProp("USER", "android-build");
                     setProp("HOST", "android-build");
+                    String pifId = pif.get("ID");
+                    if (!TextUtils.isEmpty(pifId)) {
+                        setProp("DISPLAY", pifId);
+                    }
+                    String pifDevice = pif.get("DEVICE");
+                    if (!sameDevicePif && !TextUtils.isEmpty(pifDevice)) {
+                        String bl = pifDevice + "-1.0";
+                        setProp("BOARD", pifDevice);
+                        setProp("HARDWARE", pifDevice);
+                        setProp("BOOTLOADER", bl);
+                        setProp("SKU", pifDevice);
+                        setProp("ODM_SKU", pifDevice);
+                        sSpoofedBootloader = bl;
+                        sSpoofedSku = pifDevice;
+                    } else {
+                        sSpoofedBootloader = null;
+                        sSpoofedSku = null;
+                    }
+                    long patchUtcSec = parsePatchDateUtcSeconds(pif.get("SECURITY_PATCH"));
+                    if (patchUtcSec > 0L) {
+                        setProp("TIME", patchUtcSec * 1000L);
+                        sSpoofedDateUtc = String.valueOf(patchUtcSec);
+                    } else {
+                        sSpoofedDateUtc = null;
+                    }
                     alignSdkToRelease(pif.get("RELEASE"));
                     String apiLevel = resolveBoardApiLevel(pif);
                     sSpoofedApiLevel = apiLevel.isEmpty() ? null : apiLevel;
@@ -491,6 +538,9 @@ public final class YasvaraSpoofEngine {
                     sPropSpoofGate = 1;
                 } else {
                     sSpoofedApiLevel = null;
+                    sSpoofedBootloader = null;
+                    sSpoofedSku = null;
+                    sSpoofedDateUtc = null;
                     sSpoofedSdk = null;
                     sSpoofedSdkFull = null;
                     sStockAligned = false;
@@ -610,6 +660,7 @@ public final class YasvaraSpoofEngine {
                 if (key.endsWith(".manufacturer")) return Build.MANUFACTURER;
                 if (key.endsWith(".device")) return Build.DEVICE;
                 if (key.endsWith(".name")) return Build.PRODUCT;
+                if ("ro.product.board".equals(key)) return sSpoofedSku;
                 if (key.endsWith(".first_api_level")) {
                     return Build.VERSION.DEVICE_INITIAL_SDK_INT > 0
                             ? String.valueOf(Build.VERSION.DEVICE_INITIAL_SDK_INT)
@@ -632,13 +683,19 @@ public final class YasvaraSpoofEngine {
                 return sSpoofedSdkFull;
             }
             if (key.endsWith(".build.version.incremental")) return Build.VERSION.INCREMENTAL;
+            if (sSpoofedDateUtc != null && key.endsWith(".build.date.utc")) return sSpoofedDateUtc;
             switch (key) {
                 case "ro.build.product": return Build.DEVICE;
+                case "ro.bootloader": return sSpoofedBootloader;
+                case "ro.hardware":
+                case "ro.boot.hardware":
+                case "ro.boot.hardware.sku":
+                case "ro.boot.product.hardware.sku":
+                    return sSpoofedSku;
                 case "ro.board.first_api_level":
-                    // Match PlayIntegrityFork v19 enforced prop check: keep ro.board.first_api_level
-                    // at 32 for PIF-spoofed collectors (enables felix/tangorpro/Pixel 11 Canary),
-                    // while ro.product.first_api_level carries the profile's DEVICE_INITIAL_SDK_INT.
-                    return "32";
+                    // Preserve native GRF ro.board.first_api_level (e.g. 202404) on same-device
+                    // PIF; pin to 32 only for foreign-device Pixel PIF profiles.
+                    return sSameDevicePif ? null : "32";
                 case "ro.vendor.first_api_level":
                 case "ro.odm.first_api_level":
                     // Android 15+ GRF devices use 6-digit YYYYMM (e.g. 202404) for
@@ -936,7 +993,7 @@ public final class YasvaraSpoofEngine {
 
             String currentStamp = computeDroidGuardStamp(
                     pifEnabled, pif, tsEnabled, tsTargets, patchOverride,
-                    kbStamp, bootDigest, kernelRelease, purgeGen, Build.TIME);
+                    kbStamp, bootDigest, kernelRelease, purgeGen, HOST_BUILD_TIME);
 
             File dataDir = context.getDataDir();
             if (dataDir == null) return;
@@ -1262,6 +1319,30 @@ public final class YasvaraSpoofEngine {
         return "";
     }
 
+    /** Parses `YYYY-MM-DD` (or `YYYY-MM`) to UTC epoch seconds at 00:00:00 UTC, or -1 if invalid. */
+    static long parsePatchDateUtcSeconds(String value) {
+        if (TextUtils.isEmpty(value)) return -1L;
+        String[] parts = value.trim().split("-");
+        if (parts.length != 2 && parts.length != 3) return -1L;
+        try {
+            int year = Integer.parseInt(parts[0]);
+            int month = Integer.parseInt(parts[1]);
+            int day = parts.length == 3 ? Integer.parseInt(parts[2]) : 1;
+            if (year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) {
+                return -1L;
+            }
+            long y = year - (month <= 2 ? 1 : 0);
+            long era = Math.floorDiv(y, 400L);
+            long yoe = y - era * 400L;
+            long doy = (153L * (month + (month > 2 ? -3 : 9)) + 2L) / 5L + day - 1L;
+            long doe = yoe * 365L + yoe / 4L - yoe / 100L + doy;
+            long days = era * 146097L + doe - 719468L;
+            return days >= 0L ? days * 86400L : -1L;
+        } catch (NumberFormatException ignored) {
+            return -1L;
+        }
+    }
+
     /** Parses numeric release string ("16", "16.1", "14.0.1") -> major*10000 + minor*100 + sub. */
     public static Integer parseVersionNumber(String rel) {
         if (rel == null) return null;
@@ -1284,7 +1365,11 @@ public final class YasvaraSpoofEngine {
         String id = buildId.trim();
         if (id.isEmpty()) return null;
 
-        // Google Trunk Stable & Pixel Canary
+        // Android 18: Trunk Stable DP2 / DP3 / DP4 (DP1 is Android 17 QPR Beta, like CP1=16, BP1=15)
+        if (id.startsWith("DP2") || id.startsWith("DP3") || id.startsWith("DP4")) {
+            return 180000;
+        }
+        // Android 17: Trunk Stable CP2 / CP3 / CP4 / DP1
         if (id.startsWith("CP2") || id.startsWith("CP3")
                 || id.startsWith("CP4") || id.startsWith("DP1")) {
             return 170000;
