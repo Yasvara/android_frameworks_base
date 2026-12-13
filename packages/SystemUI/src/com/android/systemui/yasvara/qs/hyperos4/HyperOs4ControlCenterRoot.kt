@@ -166,7 +166,7 @@ fun HyperOs4ControlCenterRoot(
     val allTiles = containerVm.tileGridViewModel.tileViewModels
     val brightnessVm = containerVm.brightnessSliderViewModel
     val editVm = containerVm.editModeViewModel
-    val isEditing by editVm.isEditing.collectAsStateWithLifecycle()
+    val isEditing = editVm.isEditing
     val settingsButton by viewModel.footerActionsViewModel.settings.collectAsStateWithLifecycle(null)
 
     val volumeState by

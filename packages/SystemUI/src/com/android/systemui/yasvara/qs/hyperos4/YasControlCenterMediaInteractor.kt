@@ -23,6 +23,7 @@ import com.android.systemui.media.controls.domain.pipeline.MediaDataManager
 import com.android.systemui.media.controls.shared.model.MediaData
 import com.android.systemui.media.dialog.MediaOutputDialogManager
 import com.android.systemui.plugins.ActivityStarter
+import com.android.systemui.settings.UserTracker
 import javax.inject.Inject
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -65,6 +66,7 @@ constructor(
     private val mediaDataManager: MediaDataManager,
     private val mediaOutputDialogManager: MediaOutputDialogManager,
     private val activityStarter: ActivityStarter,
+    private val userTracker: UserTracker,
 ) {
     val state: Flow<YasMediaUiState> =
         callbackFlow {
@@ -260,15 +262,15 @@ constructor(
     }
 
     fun openOutputSwitcher(ui: YasMediaUiState) {
+        val userHandle = if (ui.userId >= 0) UserHandle.of(ui.userId) else userTracker.userHandle
         if (ui.packageName.isNotEmpty() && ui.packageName != "INVALID") {
             mediaOutputDialogManager.createAndShow(
+                userHandle = userHandle,
                 packageName = ui.packageName,
-                aboveStatusBar = true,
-                userHandle = if (ui.userId >= 0) UserHandle.of(ui.userId) else null,
                 token = ui.token,
             )
         } else {
-            mediaOutputDialogManager.createAndShowForSystemRouting()
+            mediaOutputDialogManager.createAndShowForSystemRouting(userHandle = userHandle)
         }
     }
 

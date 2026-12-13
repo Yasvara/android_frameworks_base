@@ -273,7 +273,7 @@ void ShaderCache::onVkFrameFlushed(GrDirectContext* context) {
         mTryToStorePipelineCache = false;
     }
     mInStoreVkPipelineInProgress = true;
-    context->storeVkPipelineCacheData(maxValueSize - 1);
+    context->storeVkPipelineCacheData(getLimits().maxValueSize - 1);
     mInStoreVkPipelineInProgress = false;
 }
 

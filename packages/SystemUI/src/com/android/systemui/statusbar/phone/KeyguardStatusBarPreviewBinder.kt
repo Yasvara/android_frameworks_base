@@ -63,7 +63,6 @@ constructor(
         CarrierTextController(
                 view.findViewById(R.id.keyguard_carrier_text),
                 carrierTextManagerBuilder,
-                keyguardUpdateMonitor,
             )
             .init()
 
