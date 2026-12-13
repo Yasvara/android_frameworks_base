@@ -2825,6 +2825,20 @@ static void SpecializeCommon(JNIEnv* env, uid_t uid, gid_t gid, jintArray gids, 
         SetThreadName("system_server");
     }
 
+    // Yasvara stealth: zygote64 pre-maps real /dev/__properties__ areas under UID 0 before
+    // fork. While still single-threaded (before ART threads start), publish argv[0] early and
+    // drop shadowed + zygote-only property VMAs so lazy app reads map kernel shadow areas.
+    if (!is_system_server && !is_child_zygote &&
+        (static_cast<uid_t>(uid) % AID_USER_OFFSET) >= AID_APP_START) {
+        gAkarGenPi = nullptr;
+        if (nice_name.has_value()) {
+            if (auto* rt = android::AndroidRuntime::getRuntime(); rt != nullptr) {
+                rt->setArgv0(nice_name.value().c_str(), false);
+            }
+        }
+        __system_properties_init();
+    }
+
     // Unset the SIGCHLD handler, but keep ignoring SIGHUP (rationale in SetSignalHandlers).
     UnsetChldSignalHandler();
 

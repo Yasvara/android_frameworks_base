@@ -533,7 +533,7 @@ class BroadcastController {
 
         // The first sticky in the list is returned directly back to the client.
         Intent sticky = allSticky != null
-                ? sanitizeStickyIntentIfNeeded(allSticky.get(0).intent, callingUid)
+                ? sanitizeUsbStateIntentIfNeeded(allSticky.get(0).intent, callingUid)
                 : null;
         if (DEBUG_BROADCAST) Slog.v(TAG_BROADCAST, "Register receiver " + filter + ": " + sticky);
         if (receiver == null) {
@@ -619,7 +619,7 @@ class BroadcastController {
                     final StickyBroadcast broadcast = allSticky.get(i);
                     final int originalStickyCallingUid = allSticky.get(i).originalCallingUid;
                     final Intent deliveredIntent =
-                            sanitizeStickyIntentIfNeeded(broadcast.intent, callingUid);
+                            sanitizeUsbStateIntentIfNeeded(broadcast.intent, callingUid);
                     // TODO(b/281889567): consider using checkComponentPermission instead of
                     //  canAccessUnexportedComponents
                     if (sticky == null && (exported || originalStickyCallingUid == callingUid
@@ -647,7 +647,7 @@ class BroadcastController {
     }
 
     @Nullable
-    private static Intent sanitizeStickyIntentIfNeeded(@Nullable Intent intent, int callingUid) {
+    static Intent sanitizeUsbStateIntentIfNeeded(@Nullable Intent intent, int callingUid) {
         if (intent == null || !UsbManager.ACTION_USB_STATE.equals(intent.getAction())) {
             return intent;
         }

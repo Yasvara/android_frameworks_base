@@ -1307,11 +1307,13 @@ class BroadcastQueueImpl extends BroadcastQueue {
                             UserHandle.getAppId(app.uid), r.callingUid, true);
                 }
                 queue.lastProcessState = app.getProcState();
+                final Intent deliveredIntent = BroadcastController.sanitizeUsbStateIntentIfNeeded(
+                        receiverIntent, app.uid);
                 if (receiver instanceof BroadcastFilter) {
                     notifyScheduleRegisteredReceiver(app, r, (BroadcastFilter) receiver);
                     thread.scheduleRegisteredReceiver(
                             ((BroadcastFilter) receiver).receiverList.receiver,
-                            receiverIntent, r.resultCode, r.resultData, r.resultExtras,
+                            deliveredIntent, r.resultCode, r.resultData, r.resultExtras,
                             r.ordered, r.initialSticky, assumeDelivered, r.userId,
                             app.getReportedProcState(),
                             r.shareIdentity ? r.callingUid : Process.INVALID_UID,
@@ -1325,7 +1327,7 @@ class BroadcastQueueImpl extends BroadcastQueue {
                     }
                 } else {
                     notifyScheduleReceiver(app, r, (ResolveInfo) receiver);
-                    thread.scheduleReceiver(receiverIntent, ((ResolveInfo) receiver).activityInfo,
+                    thread.scheduleReceiver(deliveredIntent, ((ResolveInfo) receiver).activityInfo,
                             null, r.resultCode, r.resultData, r.resultExtras, r.ordered,
                             assumeDelivered, r.userId,
                             app.getReportedProcState(),

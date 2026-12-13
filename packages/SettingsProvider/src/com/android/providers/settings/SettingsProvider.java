@@ -475,7 +475,8 @@ public class SettingsProvider extends ContentProvider {
             case Settings.CALL_METHOD_GET_GLOBAL -> {
                 if (shouldConcealGlobalDevSetting(name)) {
                     enforceSettingReadable(name, SETTINGS_TYPE_GLOBAL, requestingUserId);
-                    return Bundle.forPair(Settings.NameValueTable.VALUE, "0");
+                    return Bundle.forPair(Settings.NameValueTable.VALUE,
+                            YasvaraTabirPolicy.getConcealedDevGlobalValue(name));
                 }
                 Setting setting = getGlobalSetting(name);
                 // Global settings are applicable only for the default device, hence pass
@@ -2475,7 +2476,7 @@ public class SettingsProvider extends ContentProvider {
 
         if (redactedSettingsMap == sReadableGlobalSettingsWithRedactedValue
                 && shouldConcealGlobalDevSetting(setting.getName())) {
-            return "0";
+            return YasvaraTabirPolicy.getConcealedDevGlobalValue(setting.getName());
         }
 
         if (!ENABLE_REDACTED_VALUE_FOR_READABLE) {

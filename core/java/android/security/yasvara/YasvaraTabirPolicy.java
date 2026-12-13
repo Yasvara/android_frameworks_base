@@ -259,11 +259,37 @@ public final class YasvaraTabirPolicy {
 
     public static boolean isDevConcealedGlobalKey(String name) {
         if (name == null || name.isEmpty()) return false;
-        char c = name.charAt(0);
-        if (c != 'a' && c != 'd') return false;
-        return "adb_enabled".equals(name)
-                || "adb_wifi_enabled".equals(name)
-                || "development_settings_enabled".equals(name);
+        switch (name.charAt(0)) {
+            case 'a':
+                return "adb_enabled".equals(name)
+                        || "adb_wifi_enabled".equals(name)
+                        || "adb_allowed_connection_time".equals(name);
+            case 'd':
+                return "development_settings_enabled".equals(name)
+                        || "debug_app".equals(name);
+            case 's':
+                return "stay_on_while_plugged_in".equals(name);
+            case 'v':
+                return "verifier_verify_adb_installs".equals(name);
+            case 'w':
+                return "wait_for_debugger".equals(name);
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Returns the stock-consistent value to present to concealed apps for a key matching
+     * {@link #isDevConcealedGlobalKey(String)} ({@code null} means absent).
+     */
+    public static String getConcealedDevGlobalValue(String name) {
+        if ("verifier_verify_adb_installs".equals(name)) {
+            return "1";
+        }
+        if ("adb_allowed_connection_time".equals(name) || "debug_app".equals(name)) {
+            return null;
+        }
+        return "0";
     }
 
     public int globalHiddenCount() {
