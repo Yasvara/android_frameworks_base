@@ -969,9 +969,11 @@ public class PhoneUdfpsController implements UdfpsController {
         }
         final View view = mOverlay != null ? mOverlay.getTouchOverlay() : null;
         if (view instanceof UdfpsTouchOverlay udfpsView) {
-            if (udfpsView.isDisplayConfigured()) {
-                udfpsView.unconfigureDisplay();
-            }
+            mUdfpsUiHandler.post(() -> {
+                if (udfpsView.isDisplayConfigured()) {
+                    udfpsView.unconfigureDisplay();
+                }
+            });
         } else if (mUdfpsDisplayMode != null) {
             mUdfpsDisplayMode.disable(null);
         }
@@ -1196,7 +1198,8 @@ public class PhoneUdfpsController implements UdfpsController {
             if (mIgnoreRefreshRate) {
                 dispatchOnUiReady(requestId);
             } else {
-                udfpsView.configureDisplay(() -> dispatchOnUiReady(requestId));
+                mUdfpsUiHandler.post(() ->
+                        udfpsView.configureDisplay(() -> dispatchOnUiReady(requestId)));
             }
         }
 
