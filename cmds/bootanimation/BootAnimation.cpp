@@ -1148,7 +1148,8 @@ void BootAnimation::liveBoot(const Display& display, const std::string& propSpec
                     char* nl = strchr(msg, '\n');
                     if (nl != nullptr) *nl = '\0';
                     int outLen = snprintf(fmtBuf, sizeof(fmtBuf), "<%d>[%3" PRIu64 ".%03" PRIu64 "] %s",
-                                          prio, usec / 1000000ULL, (usec / 1000ULL) % 1000ULL, msg);
+                                          prio, static_cast<uint64_t>(usec / 1000000ULL),
+                                          static_cast<uint64_t>((usec / 1000ULL) % 1000ULL), msg);
                     if (outLen > 0) {
                         yas_liveboot_push_line(
                                 stateBuf.data(), stateBuf.size(),

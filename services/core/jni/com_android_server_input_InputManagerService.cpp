@@ -400,7 +400,6 @@ public:
     void setShowTouchesEnabled(bool enabled);
     void setForceShowTouchesOnDisplay(ui::LogicalDisplayId displayId, bool enabled);
     void setVolumeKeysRotation(int mode);
-    void setNonInteractiveDisplays(const std::set<ui::LogicalDisplayId>& displayIds);
     void reloadCalibration();
     void reloadPointerIcons();
     void requestPointerCapture(const sp<IBinder>& windowToken, PointerCaptureMode mode);
@@ -1929,12 +1928,6 @@ void NativeInputManager::setVolumeKeysRotation(int mode) {
 
     mInputManager->getReader().requestRefreshConfiguration(
             InputReaderConfiguration::Change::VOLUME_KEYS_ROTATION);
-}
-
-void NativeInputManager::setNonInteractiveDisplays(
-        const std::set<ui::LogicalDisplayId>& displayIds) {
-    std::scoped_lock _l(mLock);
-    mLocked.nonInteractiveDisplays = displayIds;
 }
 
 void NativeInputManager::reloadCalibration() {
