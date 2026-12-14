@@ -498,11 +498,12 @@ public class NotificationShadeWindowControllerImpl
                             mUserInteractor.get().getSelectedUserId())) {
                 // Both max and min must be set to take effect, and neither overrides a
                 // lower peak in settings. Awake keyguard stays at the panel top rate.
-                // AOD uses the 30 Hz DFPS mode after the lockscreen morph finishes.
+                // Release the keyguard lock in steady-state AOD (0f) so SDM handles
+                // 30 Hz DFPS internally without injecting a sticky [30, 30] vote.
                 boolean aodLowRate = state.dozing
                         && (mAodLowRateAtUptime == 0L
                                 || SystemClock.uptimeMillis() >= mAodLowRateAtUptime);
-                float rate = aodLowRate ? 30f : mKeyguardPreferredRefreshRate;
+                float rate = aodLowRate ? 0f : mKeyguardPreferredRefreshRate;
                 mLpChanged.preferredMaxDisplayRefreshRate = rate;
                 mLpChanged.preferredMinDisplayRefreshRate = rate;
             } else {
