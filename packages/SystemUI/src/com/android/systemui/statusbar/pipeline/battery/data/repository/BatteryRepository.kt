@@ -31,6 +31,8 @@ import com.android.systemui.statusbar.pipeline.battery.shared.BATTERY_FULL
 import com.android.systemui.statusbar.pipeline.dagger.BatteryTableLog
 import com.android.systemui.statusbar.policy.BatteryController
 import com.android.systemui.yasvara.statusbar.YasBatteryStyles
+import com.android.systemui.yasvara.theme.YasKacaState
+import com.android.systemui.yasvara.theme.YasQsStyles
 import javax.inject.Inject
 import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.minutes
@@ -42,6 +44,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -272,7 +275,7 @@ constructor(
             )
             .stateIn(scope, SharingStarted.WhileSubscribed(), batteryState.value.isStateUnknown)
 
-    override val batteryIconStyle =
+    private val rawBatteryIconStyle: Flow<Int> =
         callbackFlow {
                 val resolver = context.contentResolver
                 val uri =
@@ -310,71 +313,74 @@ constructor(
             }
             .distinctUntilChanged()
             .flowOn(bgDispatcher)
+
+    override val batteryIconStyle =
+        combine(rawBatteryIconStyle, YasKacaState.qsConfigFlow) { rawStyle, qsConfig ->
+                if (rawStyle != BatteryRepository.ICON_STYLE_DEFAULT) {
+                    rawStyle
+                } else {
+                    when (qsConfig.style) {
+                        YasQsStyles.COLOROS -> YasBatteryStyles.COLOROS16
+                        YasQsStyles.HYPEROS4 -> YasBatteryStyles.HYPEROS4
+                        else -> BatteryRepository.ICON_STYLE_DEFAULT
+                    }
+                }
+            }
+            .distinctUntilChanged()
             .stateIn(
                 scope = scope,
                 started = SharingStarted.Lazily,
                 initialValue = BatteryRepository.ICON_STYLE_DEFAULT,
             )
 
-    override val showBatteryPercentMode =
+    private val rawShowBatteryPercent: Flow<Int> =
         callbackFlow {
                 val resolver = context.contentResolver
-                val uris =
-                    listOf(
-                        Settings.System.getUriFor(
-                            YasvaraSettings.System.STATUS_BAR_BATTERY_STYLE
-                        ),
-                        Settings.System.getUriFor(
-                            YasvaraSettings.System.STATUS_BAR_SHOW_BATTERY_PERCENT
-                        ),
+                val uri =
+                    Settings.System.getUriFor(
+                        YasvaraSettings.System.STATUS_BAR_SHOW_BATTERY_PERCENT
                     )
 
-                fun readMode(): Int {
-                    val iconStyle =
-                        Settings.System.getIntForUser(
-                            resolver,
-                            YasvaraSettings.System.STATUS_BAR_BATTERY_STYLE,
-                            BatteryRepository.ICON_STYLE_DEFAULT,
-                            UserHandle.USER_CURRENT,
-                        )
-                    return if (iconStyle == BatteryRepository.ICON_STYLE_TEXT) {
-                        BatteryRepository.SHOW_PERCENT_NEXT_TO
-                    } else {
-                        // Yasvara: its styles decide where the percentage goes.
-                        YasBatteryStyles.percentMode(
-                            iconStyle,
-                            Settings.System.getIntForUser(
-                                resolver,
-                                YasvaraSettings.System.STATUS_BAR_SHOW_BATTERY_PERCENT,
-                                BatteryRepository.SHOW_PERCENT_HIDDEN,
-                                UserHandle.USER_CURRENT,
-                            ),
-                        )
-                    }
+                fun readPercent(): Int {
+                    return Settings.System.getIntForUser(
+                        resolver,
+                        YasvaraSettings.System.STATUS_BAR_SHOW_BATTERY_PERCENT,
+                        BatteryRepository.SHOW_PERCENT_HIDDEN,
+                        UserHandle.USER_CURRENT,
+                    )
                 }
 
                 val observer =
                     object : ContentObserver(Handler(Looper.getMainLooper())) {
                         override fun onChange(selfChange: Boolean) {
-                            trySend(readMode())
+                            trySend(readPercent())
                         }
                     }
 
-                for (uri in uris) {
-                    resolver.registerContentObserver(
-                        uri,
-                        /* notifyForDescendants = */ false,
-                        observer,
-                        UserHandle.USER_ALL,
-                    )
-                }
+                resolver.registerContentObserver(
+                    uri,
+                    /* notifyForDescendants = */ false,
+                    observer,
+                    UserHandle.USER_ALL,
+                )
 
                 // Emit current value immediately
-                trySend(readMode())
+                trySend(readPercent())
 
                 awaitClose { resolver.unregisterContentObserver(observer) }
             }
+            .distinctUntilChanged()
             .flowOn(bgDispatcher)
+
+    override val showBatteryPercentMode =
+        combine(batteryIconStyle, rawShowBatteryPercent) { iconStyle, rawPercent ->
+                if (iconStyle == BatteryRepository.ICON_STYLE_TEXT) {
+                    BatteryRepository.SHOW_PERCENT_NEXT_TO
+                } else {
+                    // Yasvara: its styles decide where the percentage goes.
+                    YasBatteryStyles.percentMode(iconStyle, rawPercent)
+                }
+            }
             .distinctUntilChanged()
             .logDiffsForTable(
                 tableLogBuffer = tableLog,

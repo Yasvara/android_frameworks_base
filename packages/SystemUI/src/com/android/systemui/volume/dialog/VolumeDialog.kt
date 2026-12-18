@@ -234,7 +234,7 @@ constructor(
                         }
                         is VolumeDialogVisibilityModel.Dismissed -> {
                             customVisibleState = false
-                            delay(180L)
+                            delay(220L)
                             if (isShowing) {
                                 dismiss()
                             }

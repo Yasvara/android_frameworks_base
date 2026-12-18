@@ -18,6 +18,7 @@ package com.android.systemui.keyguard
 
 import android.annotation.WorkerThread
 import android.content.ComponentCallbacks2
+import android.graphics.HardwareRenderer
 import android.util.Log
 import com.android.app.tracing.coroutines.launchTraced as launch
 import com.android.systemui.CoreStartable
@@ -25,14 +26,18 @@ import com.android.systemui.dagger.SysUISingleton
 import com.android.systemui.dagger.qualifiers.Application
 import com.android.systemui.dagger.qualifiers.Background
 import com.android.systemui.keyguard.domain.interactor.KeyguardTransitionInteractor
+import com.android.systemui.keyguard.shared.model.KeyguardState.DOZING
 import com.android.systemui.keyguard.shared.model.KeyguardState.GONE
+import com.android.systemui.keyguard.shared.model.KeyguardState.OFF
 import com.android.systemui.scene.shared.flag.SceneContainerFlag
 import com.android.systemui.scene.shared.model.Scenes
 import com.android.systemui.utils.GlobalWindowManager
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 
 /**
  * Releases cached resources on allocated by keyguard.
@@ -64,6 +69,13 @@ constructor(
                 .filter { isOnGone -> isOnGone }
                 .collect { onKeyguardGone() }
         }
+        applicationScope.launch(context = bgDispatcher) {
+            keyguardTransitionInteractor.finishedKeyguardState
+                .map { it == OFF || it == DOZING }
+                .distinctUntilChanged()
+                .filter { isScreenOff -> isScreenOff }
+                .collect { onScreenOff() }
+        }
     }
 
     @WorkerThread
@@ -72,6 +84,12 @@ constructor(
         // lockscreen elements, especially clocks.
         Log.d(LOG_TAG, "Sending TRIM_MEMORY_UI_HIDDEN.")
         globalWindowManager.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+    }
+
+    @WorkerThread
+    private fun onScreenOff() {
+        Log.d(LOG_TAG, "Screen off or dozing; trimming all hardware renderer caches.")
+        globalWindowManager.trimCaches(HardwareRenderer.CACHE_TRIM_ALL)
     }
 
     companion object {

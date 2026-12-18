@@ -239,6 +239,13 @@ final class ThermalPolicyBridge {
             Slog.w(TAG, "Cleared stale powersave_mode=1");
         }
 
+        // HBM overdrive is transient; clear any stale flag left over from a crash or reboot.
+        final int bootUser = ActivityManager.getCurrentUser();
+        if (Settings.System.getIntForUser(cr, KEY_HBM_ENABLED, 0, bootUser) != 0) {
+            Settings.System.putIntForUser(cr, KEY_HBM_ENABLED, 0, bootUser);
+            Slog.i(TAG, "Cleared stale hbm_force_enabled=1 on boot");
+        }
+
         loadSettings();
         loadAppProfiles();
         registerObservers(cr);
@@ -798,6 +805,11 @@ final class ThermalPolicyBridge {
             if (mHbmTimeoutMinutes > 0) {
                 mHandler.postDelayed(mHbmTimeoutRunnable, mHbmTimeoutMinutes * 60_000L);
             }
+        } else if (enable && mHbmActive) {
+            mHandler.removeCallbacks(mHbmTimeoutRunnable);
+            if (mHbmTimeoutMinutes > 0) {
+                mHandler.postDelayed(mHbmTimeoutRunnable, mHbmTimeoutMinutes * 60_000L);
+            }
         } else if (!enable && mHbmActive) {
             writeNodeIfExists(NODE_DISP_PARAM, DISP_PARAM_HBM_OFF);
             Settings.System.putIntForUser(
@@ -810,6 +822,10 @@ final class ThermalPolicyBridge {
     }
 
     private void applyDcDimming() {
+        // Onyx panel hardware does not support DC backlight dimming (support_dc_backlight=false).
+        if (isOnyxDevice()) {
+            return;
+        }
         final boolean enable = Settings.System.getIntForUser(
                 mContext.getContentResolver(), KEY_DC_DIMMING, 0,
                 ActivityManager.getCurrentUser()) == 1;
@@ -817,6 +833,13 @@ final class ThermalPolicyBridge {
             writeNodeIfExists(NODE_DISP_PARAM, enable ? DISP_PARAM_DC_ON : DISP_PARAM_DC_OFF);
             mDcDimmingActive = enable;
         }
+    }
+
+    private static boolean isOnyxDevice() {
+        final String dev = SystemProperties.get("ro.product.device", "");
+        if ("onyx".equalsIgnoreCase(dev)) return true;
+        final String vendorDev = SystemProperties.get("ro.product.vendor.device", "");
+        return "onyx".equalsIgnoreCase(vendorDev);
     }
 
     // ── Battery Saver ───────────────────────────────────────────────────────

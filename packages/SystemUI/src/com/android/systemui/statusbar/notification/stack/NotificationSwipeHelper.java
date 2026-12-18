@@ -45,6 +45,8 @@ import com.android.systemui.statusbar.NotificationShelf;
 import com.android.systemui.statusbar.notification.SourceType;
 import com.android.systemui.statusbar.notification.row.ExpandableNotificationRow;
 import com.android.systemui.statusbar.notification.row.ExpandableView;
+import com.android.systemui.yasvara.qs.YasGestureArbiter;
+import com.android.systemui.yasvara.theme.YasKacaState;
 
 import java.lang.ref.WeakReference;
 
@@ -142,6 +144,9 @@ class NotificationSwipeHelper extends SwipeHelper implements NotificationSwipeAc
             menuRow.resetMenu();
             clearCurrentMenuRow();
         }
+        if (targetLeft == 0) {
+            YasGestureArbiter.setNotifSwipeOwned(false);
+        }
 
         InteractionJankMonitor.getInstance().end(CUJ_NOTIFICATION_SHADE_ROW_SWIPE);
     }
@@ -182,6 +187,9 @@ class NotificationSwipeHelper extends SwipeHelper implements NotificationSwipeAc
 
     @Override
     public void onMoveUpdate(View view, MotionEvent ev, float translation, float delta) {
+        if (view instanceof ExpandableNotificationRow) {
+            YasGestureArbiter.setNotifSwipeOwned(true);
+        }
         getHandler().removeCallbacks(getFalsingCheck());
         NotificationMenuRowPlugin menuRow = getCurrentMenuRow();
         if (menuRow != null) {
@@ -192,6 +200,7 @@ class NotificationSwipeHelper extends SwipeHelper implements NotificationSwipeAc
     @Override
     public boolean handleUpEvent(MotionEvent ev, View animView, float velocity,
             float translation) {
+        YasGestureArbiter.setNotifSwipeOwned(false);
         NotificationMenuRowPlugin menuRow = getCurrentMenuRow();
         if (menuRow != null) {
             menuRow.onTouchEnd();
@@ -208,15 +217,28 @@ class NotificationSwipeHelper extends SwipeHelper implements NotificationSwipeAc
         }
     }
 
+    private boolean isColorOsProtectedMenuZone(View animView) {
+        if (!"coloros".equals(YasKacaState.qsConfig.getStyle())) {
+            return false;
+        }
+        final float translation = getTranslation(animView);
+        final boolean isRtl = animView.isLayoutRtl();
+        final boolean isMenuSwipeDir = isRtl ? translation > 0f : translation < 0f;
+        if (!isMenuSwipeDir) {
+            return false;
+        }
+        return Math.abs(translation) < SWIPED_FAR_ENOUGH_SIZE_FRACTION * getSize(animView)
+                && !swipedFastEnough();
+    }
+
     @VisibleForTesting
     protected void handleMenuRowSwipe(MotionEvent ev, View animView, float velocity,
             NotificationMenuRowPlugin menuRow) {
-        if (!menuRow.shouldShowMenu()) {
-            // If the menu should not be shown, then there is no need to check if the a swipe
-            // should result in a snapping to the menu. As a result, just check if the swipe
-            // was enough to dismiss the notification.
+        if ("hyperos4".equals(YasKacaState.qsConfig.getStyle()) || !menuRow.shouldShowMenu()) {
+            // HyperOS 4 (and rows without menus) bypass the menu state machine and dismiss directly.
             if (isDismissGesture(ev)) {
                 dismiss(animView, velocity);
+                menuRow.onDismiss();
             } else {
                 mCallback.onSwipeNotDismissed(animView, getDismissGestureRejectionReason(ev));
                 snapClosed(animView, velocity);
@@ -237,7 +259,7 @@ class NotificationSwipeHelper extends SwipeHelper implements NotificationSwipeAc
 
     private void handleSwipeFromClosedState(MotionEvent ev, View animView, float velocity,
             NotificationMenuRowPlugin menuRow) {
-        boolean isDismissGesture = isDismissGesture(ev);
+        boolean isDismissGesture = isDismissGesture(ev) && !isColorOsProtectedMenuZone(animView);
         final boolean gestureTowardsMenu = menuRow.isTowardsMenu(velocity);
         final boolean gestureFastEnough = getEscapeVelocity() <= Math.abs(velocity);
 
@@ -274,7 +296,7 @@ class NotificationSwipeHelper extends SwipeHelper implements NotificationSwipeAc
 
     private void handleSwipeFromOpenState(MotionEvent ev, View animView, float velocity,
             NotificationMenuRowPlugin menuRow) {
-        boolean isDismissGesture = isDismissGesture(ev);
+        boolean isDismissGesture = isDismissGesture(ev) && !isColorOsProtectedMenuZone(animView);
 
         final boolean withinSnapMenuThreshold =
                 menuRow.isWithinSnapMenuThreshold();
@@ -311,6 +333,9 @@ class NotificationSwipeHelper extends SwipeHelper implements NotificationSwipeAc
         boolean ret = super.onInterceptTouchEvent(ev);
         final View swipedView = getSwipedView();
         if (!previousIsSwiping && swipedView != null) {
+            if (swipedView instanceof ExpandableNotificationRow) {
+                YasGestureArbiter.setNotifSwipeOwned(true);
+            }
             InteractionJankMonitor.getInstance().begin(swipedView,
                     CUJ_NOTIFICATION_SHADE_ROW_SWIPE);
         }
@@ -507,6 +532,7 @@ class NotificationSwipeHelper extends SwipeHelper implements NotificationSwipeAc
     }
 
     public void resetExposedMenuView(boolean animate, boolean force) {
+        YasGestureArbiter.setNotifSwipeOwned(false);
         if (!shouldResetMenu(force)) {
             return;
         }
@@ -553,6 +579,7 @@ class NotificationSwipeHelper extends SwipeHelper implements NotificationSwipeAc
 
     @Override
     public void resetTouchState() {
+        YasGestureArbiter.setNotifSwipeOwned(false);
         super.resetTouchState();
         mCallback.resetMagneticStates();
     }

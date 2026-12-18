@@ -18,12 +18,12 @@
 
 #include <cputimeinstate.h>
 #include <dirent.h>
+#include <cstring>
 
 #include <android-base/file.h>
-#include <android-base/parseint.h>
 #include <android-base/stringprintf.h>
-#include <android-base/strings.h>
 #include <android_runtime/Log.h>
+#include <yasvara_kcpu_parser.h>
 
 #include <nativehelper/ScopedPrimitiveArray.h>
 
@@ -31,8 +31,6 @@ namespace android {
 
 static constexpr uint16_t DEFAULT_THREAD_AGGREGATION_KEY = 0;
 static constexpr uint16_t SELECTED_THREAD_AGGREGATION_KEY = 1;
-
-static constexpr uint64_t NSEC_PER_MSEC = 1000000;
 
 // Number of milliseconds in a jiffy - the unit of time measurement for processes and threads
 static const uint32_t gJiffyMillis = (uint32_t)(1000 / sysconf(_SC_CLK_TCK));
@@ -157,18 +155,16 @@ static jboolean startAggregatingThreadCpuTimes(JNIEnv *env, jclass, jintArray se
 }
 
 // Converts time-in-state data from a vector of vectors to a flat array.
-// Also converts from nanoseconds to milliseconds.
+// Also converts from nanoseconds to milliseconds via zero-alloc Rust FFI.
 static bool flattenTimeInStateData(ScopedLongArrayRW &cpuTimesMillis,
                                    const std::vector<std::vector<uint64_t>> &data) {
-    size_t frequencyCount = cpuTimesMillis.size();
+    static_assert(sizeof(jlong) == sizeof(int64_t), "jlong must be 64-bit");
+    const size_t frequencyCount = cpuTimesMillis.size();
+    int64_t *outMs = reinterpret_cast<int64_t *>(cpuTimesMillis.get());
     size_t index = 0;
     for (const auto &cluster : data) {
-        for (const uint64_t &timeNanos : cluster) {
-            if (index < frequencyCount) {
-                cpuTimesMillis[index] = timeNanos / NSEC_PER_MSEC;
-            }
-            index++;
-        }
+        index = yasvara_kcpu_flatten_cluster_ns_to_ms(cluster.data(), cluster.size(), outMs, index,
+                                                      frequencyCount);
     }
     if (index != frequencyCount) {
         ALOGE("CPU time-in-state reader returned data for %zu frequencies; expected: %zu", index,
@@ -229,9 +225,10 @@ static jboolean readProcessCpuUsage(JNIEnv *env, jclass, jint pid,
     }
 
     // threadCpuTimesMillis returns CPU times for _all_ threads, including the selected ones
-    for (size_t i = 0; i < frequencyCount; i++) {
-        threadCpuTimesMillis[i] += selectedThreadCpuTimesMillis[i];
-    }
+    yasvara_kcpu_accumulate_selected_ms(
+            reinterpret_cast<int64_t *>(threadCpuTimesMillis.get()),
+            reinterpret_cast<const int64_t *>(selectedThreadCpuTimesMillis.get()),
+            frequencyCount);
 
     return true;
 }
@@ -303,28 +300,53 @@ MockCpuTimeInStateReader::getAggregatedTaskCpuFreqTimes(
     jobjectArray stringArray =
             (jobjectArray)mEnv->CallObjectMethod(mCpuTimeInStateReader, mid, pid);
     int size = mEnv->GetArrayLength(stringArray);
+    constexpr size_t kStackMaxTimes = 256;
+    constexpr size_t kStackMaxClusters = 32;
+    uint64_t stackTimes[kStackMaxTimes];
+    size_t stackClusterSizes[kStackMaxClusters];
+
     for (int i = 0; i < size; i++) {
         ScopedUtfChars line(mEnv, (jstring)mEnv->GetObjectArrayElement(stringArray, i));
-        uint16_t aggregationKey;
-        std::vector<std::vector<uint64_t>> times;
+        const uint8_t *lineBytes = reinterpret_cast<const uint8_t *>(line.c_str());
+        const size_t lineLen = strlen(line.c_str());
 
+        uint16_t aggregationKey = 0;
+        size_t clusterCount = 0;
         // Each string is formatted like this: "aggKey:t0_0 t0_1...:t1_0 t1_1..."
-        auto fields = android::base::Split(line.c_str(), ":");
-        android::base::ParseUint(fields[0], &aggregationKey);
-
-        for (size_t j = 1; j < fields.size(); j++) {
-            auto numbers = android::base::Split(fields[j], " ");
-
-            std::vector<uint64_t> chunk;
-            for (size_t k = 0; k < numbers.size(); k++) {
-                uint64_t time;
-                android::base::ParseUint(numbers[k], &time);
-                chunk.emplace_back(time);
-            }
-            times.emplace_back(chunk);
+        ssize_t totalTimes = yasvara_kcpu_parse_mock_agg_line(
+                lineBytes, lineLen, &aggregationKey, stackTimes, kStackMaxTimes,
+                stackClusterSizes, kStackMaxClusters, &clusterCount);
+        if (totalTimes < 0) {
+            ALOGE("Malformed mock CPU time-in-state line: %s", line.c_str());
+            continue;
         }
 
-        map.emplace(aggregationKey, times);
+        std::vector<uint64_t> heapTimes;
+        std::vector<size_t> heapClusterSizes;
+        const uint64_t *timesPtr = stackTimes;
+        const size_t *clusterSizesPtr = stackClusterSizes;
+
+        if (static_cast<size_t>(totalTimes) > kStackMaxTimes ||
+            clusterCount > kStackMaxClusters) {
+            heapTimes.resize(static_cast<size_t>(totalTimes));
+            heapClusterSizes.resize(clusterCount);
+            yasvara_kcpu_parse_mock_agg_line(
+                    lineBytes, lineLen, &aggregationKey, heapTimes.data(), heapTimes.size(),
+                    heapClusterSizes.data(), heapClusterSizes.size(), &clusterCount);
+            timesPtr = heapTimes.data();
+            clusterSizesPtr = heapClusterSizes.data();
+        }
+
+        std::vector<std::vector<uint64_t>> times;
+        times.reserve(clusterCount);
+        size_t offset = 0;
+        for (size_t j = 0; j < clusterCount; j++) {
+            const size_t clusterLen = clusterSizesPtr[j];
+            times.emplace_back(timesPtr + offset, timesPtr + offset + clusterLen);
+            offset += clusterLen;
+        }
+
+        map.emplace(aggregationKey, std::move(times));
     }
 
     return map;

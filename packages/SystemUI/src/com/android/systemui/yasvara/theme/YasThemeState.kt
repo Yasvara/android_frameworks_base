@@ -33,6 +33,15 @@ constructor(
     /** Active Yasvara QS style id (`aosp`, `hyperos4`, `coloros`). */
     @Volatile var qsStyle: String = YasQsStyles.AOSP
 
+    /** Active Yasvara QS portrait column count. */
+    @Volatile var qsColumnsPortrait: Int = YasQsConfig.DEFAULT.columnsPortrait
+
+    /** Whether QS tiles hide text labels (wordless mode). */
+    @Volatile var qsWordlessTiles: Boolean = YasQsConfig.DEFAULT.wordlessTiles
+
+    /** Normalized skin style ids that currently have custom `qs.layouts` entries loaded. */
+    @Volatile var qsLayoutStyles: Set<String> = emptySet()
+
     /** Active Yasvara Power Menu style id (`aosp`, `hyperos4`, `coloros`). */
     @Volatile var powerMenuStyle: String = YasPowerMenuStyles.AOSP
 
@@ -46,11 +55,31 @@ constructor(
         dumpManager.registerNormalDumpable(TAG, this)
     }
 
+    /** Updates QS, Power Menu, Volume Dialog, and custom QS layout summary state atomically. */
+    fun updateThemeSurfaces(
+        qs: YasQsConfig,
+        powerMenu: YasPowerMenuConfig,
+        volumeDialog: YasVolumeDialogConfig,
+        layoutStyles: Set<String> = qsLayoutStyles,
+    ) {
+        qsStyle = qs.style
+        qsColumnsPortrait = qs.columnsPortrait
+        qsWordlessTiles = qs.wordlessTiles
+        qsLayoutStyles = layoutStyles
+        powerMenuStyle = powerMenu.style
+        volumeDialogStyle = volumeDialog.style
+    }
+
     override fun dump(pw: PrintWriter, args: Array<out String>) {
         pw.println("YasThemeState:")
         pw.println("  colorFingerprint=$fingerprint")
         pw.println("  color=${summary ?: "stock"}")
         pw.println("  qsStyle=$qsStyle")
+        pw.println("  qsColumnsPortrait=$qsColumnsPortrait")
+        pw.println("  qsWordlessTiles=$qsWordlessTiles")
+        pw.println(
+            "  qsLayouts=${if (qsLayoutStyles.isEmpty()) "default" else qsLayoutStyles.sorted().joinToString(",")}"
+        )
         pw.println("  powerMenuStyle=$powerMenuStyle")
         pw.println("  volumeDialogStyle=$volumeDialogStyle")
         pw.println("  kaca=$blurSummary")

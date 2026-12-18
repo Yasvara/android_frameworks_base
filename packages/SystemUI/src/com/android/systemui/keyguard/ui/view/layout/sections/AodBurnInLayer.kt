@@ -94,7 +94,7 @@ class AodBurnInLayer(
         val doze = LockLayout.liveDozeAmount.value
         val aodCfg = com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.currentAod
         val host = parent as? ViewGroup ?: return
-        val keyguardShowing = host.visibility == View.VISIBLE && host.alpha > 0.01f
+        val keyguardShowing = host.visibility == View.VISIBLE
         val stateSame =
             wasNonIdentity &&
                 lastAppliedRawT === rawT &&
@@ -240,7 +240,7 @@ class AodBurnInLayer(
             baseTxPx = _translationX,
             baseTyPx = _translationY,
         )
-        val keyguardShowing = host.visibility == View.VISIBLE && host.alpha > 0.01f
+        val keyguardShowing = host.visibility == View.VISIBLE
         LockLayout.applyNotifTransform(
             host.rootView?.findViewById(R.id.shared_notification_container),
             t,

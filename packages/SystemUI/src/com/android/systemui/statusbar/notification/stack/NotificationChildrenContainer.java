@@ -64,6 +64,7 @@ import com.android.systemui.statusbar.notification.row.wrapper.NotificationHeade
 import com.android.systemui.statusbar.notification.row.wrapper.NotificationViewWrapper;
 import com.android.systemui.statusbar.notification.shared.AlphaPropagationHelper;
 import com.android.systemui.statusbar.notification.shared.ParentAlphaListener;
+import com.android.systemui.yasvara.theme.YasKacaState;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -252,12 +253,16 @@ public class NotificationChildrenContainer extends ViewGroup
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         int childCount =
                 Math.min(mAttachedChildren.size(), getNumberOfChildrenWhenExpanded());
+        final int dividerInset = "coloros".equals(YasKacaState.qsConfig.getStyle())
+                ? Math.round(16f * getResources().getDisplayMetrics().density)
+                : 0;
+        final int dividerRight = Math.max(dividerInset, getWidth() - dividerInset);
         for (int i = 0; i < childCount; i++) {
             View child = mAttachedChildren.get(i);
             // We need to layout all children even the GONE ones, such that the heights are
             // calculated correctly as they are used to calculate how many we can fit on the screen
             child.layout(0, 0, child.getMeasuredWidth(), child.getMeasuredHeight());
-            mDividers.get(i).layout(0, 0, getWidth(), mDividerHeight);
+            mDividers.get(i).layout(dividerInset, 0, dividerRight, mDividerHeight);
         }
         if (mOverflowNumber != null) {
             boolean isRtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
@@ -1054,9 +1059,14 @@ public class NotificationChildrenContainer extends ViewGroup
         if (mIsUserSwipingToExpandRow) {
             expandFraction = getGroupExpandFraction();
         }
+        final boolean isColorOs = "coloros".equals(YasKacaState.qsConfig.getStyle());
+        final boolean isDark = (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        final float targetDividerAlpha = isColorOs ? (isDark ? 0.14f : 0.12f) : mDividerAlpha;
         final boolean isExpanding = !showingAsLowPriority()
                 && (mIsUserSwipingToExpandRow || mContainingNotification.isGroupExpansionChanging());
-        final boolean dividersVisible = (mChildrenExpanded && mShowDividersWhenExpanded)
+        final boolean dividersVisible = (mChildrenExpanded
+                && (mShowDividersWhenExpanded || isColorOs))
                 || (isExpanding && !mHideDividersDuringExpand);
         for (int i = 0; i < childCount; i++) {
             ExpandableNotificationRow child = mAttachedChildren.get(i);
@@ -1068,12 +1078,12 @@ public class NotificationChildrenContainer extends ViewGroup
             tmpState.initFrom(divider);
             tmpState.setYTranslation(viewState.getYTranslation() - mDividerHeight,
                     "NotificationChildrenContainer.applyState.divider");
-            float alpha = mChildrenExpanded && viewState.getAlpha() != 0 ? mDividerAlpha : 0;
+            float alpha = mChildrenExpanded && viewState.getAlpha() != 0 ? targetDividerAlpha : 0;
             if (mIsUserSwipingToExpandRow && !showingAsLowPriority() && viewState.getAlpha() != 0) {
-                alpha = NotificationUtils.interpolate(0, mDividerAlpha,
+                alpha = NotificationUtils.interpolate(0, targetDividerAlpha,
                         Math.min(viewState.getAlpha(), expandFraction));
             }
-            tmpState.hidden = !dividersVisible;
+            tmpState.hidden = !dividersVisible || (isColorOs && i == 0);
             tmpState.setAlpha(alpha, "divider");
             tmpState.applyToView(divider);
             // There is no fake shadow to be drawn on the children
@@ -1216,9 +1226,14 @@ public class NotificationChildrenContainer extends ViewGroup
         int childCount = mAttachedChildren.size();
         ViewState tmpState = new ViewState();
         float expandFraction = getGroupExpandFraction();
+        final boolean isColorOs = "coloros".equals(YasKacaState.qsConfig.getStyle());
+        final boolean isDark = (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        final float targetDividerAlpha = isColorOs ? (isDark ? 0.14f : 0.12f) : mDividerAlpha;
         final boolean isExpansionChanging = !showingAsLowPriority()
                 && (mIsUserSwipingToExpandRow || mContainingNotification.isGroupExpansionChanging());
-        final boolean dividersVisible = (mChildrenExpanded && mShowDividersWhenExpanded)
+        final boolean dividersVisible = (mChildrenExpanded
+                && (mShowDividersWhenExpanded || isColorOs))
                 || (isExpansionChanging && !mHideDividersDuringExpand);
         for (int i = childCount - 1; i >= 0; i--) {
             ExpandableNotificationRow child = mAttachedChildren.get(i);
@@ -1231,12 +1246,12 @@ public class NotificationChildrenContainer extends ViewGroup
             tmpState.setYTranslation(
                     viewState.getYTranslation() - mDividerHeight,
                     "NotificationChildrenContainer.startAnimationToState.divider");
-            float alpha = mChildrenExpanded && viewState.getAlpha() != 0 ? mDividerAlpha : 0;
+            float alpha = mChildrenExpanded && viewState.getAlpha() != 0 ? targetDividerAlpha : 0;
             if (mIsUserSwipingToExpandRow && !showingAsLowPriority() && viewState.getAlpha() != 0) {
-                alpha = NotificationUtils.interpolate(0, mDividerAlpha,
+                alpha = NotificationUtils.interpolate(0, targetDividerAlpha,
                         Math.min(viewState.getAlpha(), expandFraction));
             }
-            tmpState.hidden = !dividersVisible;
+            tmpState.hidden = !dividersVisible || (isColorOs && i == 0);
             tmpState.setAlpha(alpha, "divider");
             tmpState.animateTo(divider, properties);
             // There is no fake shadow to be drawn on the children
@@ -1467,7 +1482,7 @@ public class NotificationChildrenContainer extends ViewGroup
      */
     public void updateHeaderForExpansion(boolean expanded) {
         if (mGroupHeader != null) {
-            if (expanded) {
+            if (expanded && !"hyperos4".equals(YasKacaState.qsConfig.getStyle())) {
                 ColorDrawable cd = new ColorDrawable();
                 cd.setColor(mContainingNotification.calculateBgColor());
                 mGroupHeader.setHeaderBackgroundDrawable(cd);

@@ -139,6 +139,16 @@ cc_library {
                 "libziparchive_for_incfs",
                 "backup_flags_cc_lib",
             ],
+            whole_static_libs: [
+                "libyasvara_androidfw_utf",
+                "libyasvara_arsc_hw",
+            ],
+        },
+        linux_glibc: {
+            whole_static_libs: [
+                "libyasvara_androidfw_utf",
+                "libyasvara_arsc_hw",
+            ],
         },
         host: {
             shared: {

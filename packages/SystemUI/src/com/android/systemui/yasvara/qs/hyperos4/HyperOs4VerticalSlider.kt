@@ -5,10 +5,9 @@
 
 package com.android.systemui.yasvara.qs.hyperos4
 
-import android.content.Context
+import android.graphics.RectF
 import android.media.AudioManager
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
@@ -43,12 +43,15 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,24 +62,32 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.systemui.yasvara.qs.LocalYasBlurRegionCollector
+import com.android.systemui.yasvara.qs.YasGestureArbiter
 import com.android.systemui.yasvara.qs.yasGlassRegion
+import com.android.systemui.yasvara.theme.YasKacaState
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
- * 1×2 (`157dp`, `r=24dp`) HyperOS 4 vertical bottom-to-top frosted fill slider.
+ * 1x2 (`157.dp`, `r=24.dp`) HyperOS 4 vertical bottom-to-top frosted fill slider.
  *
- * Performance guarantee (SPEC-0000 v2):
- * - Drag scrubbing updates a `MutableFloatState` read ONLY inside `Canvas` draw phase and
- *   `graphicsLayer` over-drag stretch — **0 Compose recompositions per frame** at 120 Hz.
+ * - Drag scrubbing updates a `MutableFloatState` read in the `Canvas` draw phase and `graphicsLayer`
+ *   press/over-drag transform for zero recompositions per frame at 120 Hz.
+ * - Registers its window bounds with [YasGestureArbiter.registerSlider] (never calls
+ *   `requestDisallowInterceptTouchEvent` on `ACTION_DOWN`).
+ * - Bottom `34.dp` icon (`17.dp` margin) flips tint at `>= 0.12f` to `#FF9F05` (brightness) or
+ *   `#3482FF` (volume), with `0.94f` Folme press scale.
  */
 @Composable
 fun HyperOs4VerticalSlider(
@@ -91,14 +102,23 @@ fun HyperOs4VerticalSlider(
     onIconClick: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    sliderId: String = contentDescription,
+    onDragActiveChanged: ((Boolean) -> Unit)? = null,
 ) {
     val hasGlass = LocalYasBlurRegionCollector.current != null
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
+    val currentOnIconClick by rememberUpdatedState(onIconClick)
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
+    val currentOnDragActiveChanged by rememberUpdatedState(onDragActiveChanged)
+
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(fraction.coerceIn(0f, 1f)) }
     val overDrag = remember { Animatable(0f) }
+    val pressScale = remember { Animatable(1f) }
 
     LaunchedEffect(fraction, isDragging) {
         if (!isDragging) {
@@ -106,116 +126,185 @@ fun HyperOs4VerticalSlider(
         }
     }
 
+    DisposableEffect(sliderId) {
+        onDispose {
+            YasGestureArbiter.unregisterSlider(sliderId)
+        }
+    }
+
     val trackColor =
         if (hasGlass) HyperOs4Tokens.SliderTrackGlassBg else HyperOs4Tokens.SliderTrackBg
     val fillColor = if (hasGlass) HyperOs4Tokens.SliderFillGlass else HyperOs4Tokens.SliderFill
-    val shape = RoundedCornerShape(HyperOs4Tokens.UniversalCornerRadius)
+    val shape = RoundedCornerShape(HyperOs4Tokens.CardCornerRadius)
 
-    val displayedTint =
-        if (isMutedOrInactive) HyperOs4Tokens.SliderIconInactive else activeIconTint
+    val isAboveTintFlip by remember {
+        derivedStateOf { dragFraction >= HyperOs4Tokens.SliderTintFlipThreshold }
+    }
+    val isBadgeOverFill by remember {
+        derivedStateOf { dragFraction > 0.82f }
+    }
+    val resolvedIconTint =
+        when {
+            isMutedOrInactive -> HyperOs4Tokens.SliderIconInactive
+            isAboveTintFlip -> activeIconTint
+            else -> Color.White.copy(alpha = 0.88f)
+        }
 
     Box(
         modifier =
             modifier
                 .height(HyperOs4Tokens.TallModuleHeight)
+                .systemGestureExclusion()
+                .onGloballyPositioned { coords ->
+                    val b = coords.boundsInWindow()
+                    if (b.width > 0f && b.height > 0f) {
+                        YasGestureArbiter.registerSlider(
+                            sliderId,
+                            RectF(b.left, b.top, b.right, b.bottom),
+                        )
+                    }
+                }
                 .graphicsLayer {
+                    val ps = pressScale.value.coerceIn(0.90f, 1.04f)
                     val stretch = abs(overDrag.value).coerceAtMost(1f)
-                    scaleY = 1f + stretch * 0.045f
-                    scaleX = 1f - stretch * 0.030f
+                    scaleY = ps * (1f + stretch * 0.045f)
+                    scaleX = ps * (1f - stretch * 0.030f)
                     translationY = overDrag.value * 4.dp.toPx()
                 }
-                .yasGlassRegion(cornerRadius = HyperOs4Tokens.UniversalCornerRadius)
+                .yasGlassRegion(cornerRadius = HyperOs4Tokens.CardCornerRadius)
                 .clip(shape)
                 .background(trackColor)
                 .border(0.75.dp, HyperOs4Tokens.LuminousBorder, shape)
-                .pointerInput(onValueChange, onValueChangeFinished, onLongPress) {
+                .pointerInput(sliderId) {
                     val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val downTime = System.currentTimeMillis()
-                        var moved = false
-                        var triggeredLongPress = false
                         val startY = down.position.y
                         val heightPx = size.height.toFloat().coerceAtLeast(1f)
 
-                        // Watch for vertical drag OR tap/long-press without breaking parent scroll.
-                        val dragStart =
-                            awaitVerticalTouchSlopOrCancellation(down.id) { change, _ ->
-                                change.consume()
+                        scope.launch {
+                            pressScale.animateTo(
+                                HyperOs4Tokens.SliderPressScale,
+                                HyperOs4Tokens.ToggleSpring,
+                            )
+                        }
+
+                        var dragClaimed = false
+                        try {
+                            var longPressFired = false
+                            val lpCallback = currentOnLongPress
+                            val dragStart =
+                                if (lpCallback != null) {
+                                    try {
+                                        withTimeout(longPressTimeoutMs) {
+                                            awaitVerticalTouchSlopOrCancellation(down.id) { c, _ ->
+                                                c.consume()
+                                            }
+                                        }
+                                    } catch (_: PointerEventTimeoutCancellationException) {
+                                        longPressFired = true
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        currentOnLongPress?.invoke()
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            ev.changes.forEach { it.consume() }
+                                            if (ev.changes.none { it.pressed }) break
+                                        }
+                                        null
+                                    }
+                                } else {
+                                    awaitVerticalTouchSlopOrCancellation(down.id) { c, _ ->
+                                        c.consume()
+                                    }
+                                }
+
+                            if (longPressFired) {
+                                return@awaitEachGesture
                             }
-                        if (dragStart == null) {
-                            val elapsed = System.currentTimeMillis() - downTime
-                            if (elapsed >= longPressTimeoutMs && onLongPress != null) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onLongPress()
-                            } else {
-                                // Quick tap directly sets level unless tapping icon at bottom.
+
+                            if (dragStart == null) {
+                                val iconCb = currentOnIconClick
                                 val tappedBottomIcon =
-                                    onIconClick != null && startY >= heightPx * 0.72f
+                                    iconCb != null && startY >= heightPx * 0.72f
                                 if (tappedBottomIcon) {
-                                    onIconClick?.invoke()
+                                    iconCb?.invoke()
                                 } else {
                                     val target = (1f - (startY / heightPx)).coerceIn(0f, 1f)
                                     dragFraction = target
-                                    onValueChange(target)
-                                    onValueChangeFinished(target)
+                                    currentOnValueChange(target)
+                                    currentOnValueChangeFinished(target)
                                 }
+                                return@awaitEachGesture
                             }
-                            return@awaitEachGesture
-                        }
 
-                        isDragging = true
-                        moved = true
-                        var rawFraction = dragFraction
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                break
-                            }
-                            val dy = change.positionChange().y
-                            if (dy != 0f) {
-                                change.consume()
-                                rawFraction -= dy / heightPx
-                                val clamped = rawFraction.coerceIn(0f, 1f)
-                                if (clamped != dragFraction) {
-                                    if ((clamped == 0f || clamped == 1f) &&
-                                        (dragFraction > 0f && dragFraction < 1f)
-                                    ) {
-                                        haptics.performHapticFeedback(
-                                            HapticFeedbackType.TextHandleMove
-                                        )
-                                    }
-                                    dragFraction = clamped
-                                    onValueChange(clamped)
-                                }
-                                val excess =
-                                    when {
-                                        rawFraction > 1f -> -(rawFraction - 1f).coerceAtMost(0.35f) / 0.35f
-                                        rawFraction < 0f -> (-rawFraction).coerceAtMost(0.35f) / 0.35f
-                                        else -> 0f
-                                    }
-                                if (excess != 0f || overDrag.value != 0f) {
-                                    scope.launch { overDrag.snapTo(excess) }
-                                }
-                            }
-                        }
-
-                        if (moved && !triggeredLongPress) {
-                            onValueChangeFinished(dragFraction)
-                        }
-                        isDragging = false
-                        if (overDrag.value != 0f) {
+                            dragClaimed = true
+                            isDragging = true
+                            YasKacaState.isSliderDragging = true
+                            YasGestureArbiter.state = YasGestureArbiter.State.SLIDER_OWNED
+                            currentOnDragActiveChanged?.invoke(true)
                             scope.launch {
-                                overDrag.animateTo(0f, HyperOs4Tokens.ElasticOverDragSpring)
+                                pressScale.animateTo(1f, HyperOs4Tokens.ReleaseSpring)
+                            }
+
+                            var rawFraction = dragFraction
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                val dy = change.positionChange().y
+                                change.consume()
+                                if (dy != 0f) {
+                                    rawFraction -= dy / heightPx
+                                    val clamped = rawFraction.coerceIn(0f, 1f)
+                                    if (clamped != dragFraction) {
+                                        if ((clamped == 0f || clamped == 1f) &&
+                                            (dragFraction > 0f && dragFraction < 1f)
+                                        ) {
+                                            haptics.performHapticFeedback(
+                                                HapticFeedbackType.TextHandleMove
+                                            )
+                                        }
+                                        dragFraction = clamped
+                                        currentOnValueChange(clamped)
+                                    }
+                                    val excess =
+                                        when {
+                                            rawFraction > 1f ->
+                                                -(rawFraction - 1f).coerceAtMost(0.35f) / 0.35f
+                                            rawFraction < 0f ->
+                                                (-rawFraction).coerceAtMost(0.35f) / 0.35f
+                                            else -> 0f
+                                        }
+                                    if (excess != 0f || overDrag.value != 0f) {
+                                        scope.launch { overDrag.snapTo(excess) }
+                                    }
+                                }
+                            }
+                            currentOnValueChangeFinished(dragFraction)
+                        } finally {
+                            if (dragClaimed) {
+                                isDragging = false
+                                YasKacaState.isSliderDragging = false
+                                if (YasGestureArbiter.state == YasGestureArbiter.State.SLIDER_OWNED) {
+                                    YasGestureArbiter.reset()
+                                }
+                                currentOnDragActiveChanged?.invoke(false)
+                            }
+                            scope.launch {
+                                pressScale.animateTo(1f, HyperOs4Tokens.ReleaseSpring)
+                            }
+                            if (overDrag.value != 0f) {
+                                scope.launch {
+                                    overDrag.animateTo(0f, HyperOs4Tokens.ElasticOverDragSpring)
+                                }
                             }
                         }
                     }
-                }
+                },
     ) {
-        // Bottom-to-top luminous progress fill drawn purely in Draw phase (0 recompositions!).
+        // Bottom-to-top luminous progress fill drawn purely in Draw phase (0 recompositions).
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val fillH = (size.height * dragFraction.coerceIn(0f, 1f))
+            val fillH = size.height * dragFraction.coerceIn(0f, 1f)
             if (fillH > 0.5f) {
                 drawRect(
                     color = fillColor,
@@ -225,12 +314,11 @@ fun HyperOs4VerticalSlider(
             }
         }
 
-        // Optional subtle percentage/auto badge near top while dragging.
         if (badgeText != null) {
             Text(
                 text = badgeText,
                 color =
-                    if (dragFraction > 0.82f) {
+                    if (isBadgeOverFill) {
                         HyperOs4Tokens.TitleOnActive.copy(alpha = 0.72f)
                     } else {
                         Color(0xB8FFFFFF)
@@ -241,16 +329,11 @@ fun HyperOs4VerticalSlider(
             )
         }
 
-        // Bottom semantic icon (`28dp` inside `16dp` bottom margin).
+        // Bottom semantic icon (`34.dp` inside `17.dp` bottom margin), tint flips at >= 0.12f.
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint =
-                if (dragFraction < 0.22f && !isMutedOrInactive) {
-                    Color.White.copy(alpha = 0.88f)
-                } else {
-                    displayedTint
-                },
+            tint = resolvedIconTint,
             modifier =
                 Modifier.align(Alignment.BottomCenter)
                     .padding(bottom = HyperOs4Tokens.SliderIconBottomMargin)
@@ -287,14 +370,14 @@ fun HyperOs4VolumeDetailCard(
     modifier: Modifier = Modifier,
 ) {
     val hasGlass = LocalYasBlurRegionCollector.current != null
-    val shape = RoundedCornerShape(HyperOs4Tokens.UniversalCornerRadius)
+    val shape = RoundedCornerShape(HyperOs4Tokens.CardCornerRadius)
     val bg = if (hasGlass) Color(0x52000000) else Color(0xCC16181D)
 
     Column(
         modifier =
             modifier
                 .fillMaxWidth()
-                .yasGlassRegion(cornerRadius = HyperOs4Tokens.UniversalCornerRadius)
+                .yasGlassRegion(cornerRadius = HyperOs4Tokens.CardCornerRadius)
                 .clip(shape)
                 .background(bg)
                 .border(0.75.dp, HyperOs4Tokens.LuminousBorder, shape)

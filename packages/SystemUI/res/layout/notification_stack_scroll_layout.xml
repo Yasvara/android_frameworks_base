@@ -22,7 +22,7 @@
     android:id="@+id/notification_stack_scroller"
     android:layout_marginTop="@dimen/notification_panel_margin_top"
     android:layout_width="0dp"
-    android:layout_height="match_parent"
+    android:layout_height="0dp"
     android:layout_marginHorizontal="@dimen/notification_panel_margin_horizontal"
     android:layout_marginBottom="@dimen/notification_panel_margin_bottom"
     android:importantForAccessibility="no"
@@ -30,4 +30,6 @@
     android:focusableInTouchMode="false"
     systemui:layout_constraintStart_toStartOf="parent"
     systemui:layout_constraintEnd_toEndOf="parent"
+    systemui:layout_constraintTop_toTopOf="parent"
+    systemui:layout_constraintBottom_toBottomOf="parent"
 />

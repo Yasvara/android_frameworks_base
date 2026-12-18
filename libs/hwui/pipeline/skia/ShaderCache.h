@@ -23,6 +23,7 @@
 #include <include/gpu/ganesh/GrContextOptions.h>
 #include <utils/Mutex.h>
 
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
@@ -189,6 +190,7 @@ private:
      * Vulkan pipeline data.
      */
     bool mInStoreVkPipelineInProgress = false;
+    std::chrono::steady_clock::time_point mLastPipelineCacheStoreTime{};
 
     /**
      *  "mNewPipelineCacheSize" has the size of the new Vulkan pipeline cache data. It is used

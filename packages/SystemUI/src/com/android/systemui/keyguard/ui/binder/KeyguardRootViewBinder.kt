@@ -220,8 +220,7 @@ object KeyguardRootViewBinder {
                                 LockLayout.applyNotifTransform(
                                     view.rootView?.findViewById(R.id.shared_notification_container),
                                     LockLayout.liveTransform.value,
-                                    keyguardVisible =
-                                        !isHidden && !isFullyAnyExpanded && view.alpha > 0.01f,
+                                    keyguardVisible = !isHidden && !isFullyAnyExpanded,
                                 )
                             }
                     }
@@ -273,7 +272,7 @@ object KeyguardRootViewBinder {
                         )
                         (view.findViewById<View>(sliceViewId) as? com.android.keyguard.KeyguardSliceView)
                             ?.setDarkAmount(liveDoze)
-                        val kgVisible = view.visibility == View.VISIBLE && view.alpha > 0.01f
+                        val kgVisible = view.visibility == View.VISIBLE
                         val hideStatusBar = "status_bar" in rawT.hiddenLayers
                         view.rootView?.findViewById<View>(R.id.keyguard_header)?.let { sb ->
                             if (hideStatusBar) {

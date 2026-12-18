@@ -461,6 +461,15 @@ private constructor(
                 return false
             }
 
+            if (yasBrightnessSlide.onTouchEvent(
+                    mView,
+                    event,
+                    panelExpansionInteractor.isFullyCollapsed,
+                )
+            ) {
+                return true
+            }
+
             // If scene framework is enabled, route the touch to it and
             // ignore the rest of the gesture.
             if (SceneContainerFlag.isEnabled) {
@@ -483,15 +492,6 @@ private constructor(
                     shadeLogger.logMotionEvent(event, "top edge touch ignored")
                     return true
                 }
-            }
-
-            if (yasBrightnessSlide.onTouchEvent(
-                    mView,
-                    event,
-                    panelExpansionInteractor.isFullyCollapsed,
-                )
-            ) {
-                return true
             }
 
             return shadeViewController.handleExternalTouch(event)

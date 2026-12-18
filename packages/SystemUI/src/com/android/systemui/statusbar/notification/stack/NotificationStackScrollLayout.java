@@ -61,9 +61,11 @@ import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.RenderNode;
+import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
@@ -1058,6 +1060,16 @@ public class NotificationStackScrollLayout
                     mSectionOverlayBottomFadeGradient, mSectionOverlayTopFadeGradient,
                     PorterDuff.Mode.MULTIPLY);
         }
+
+        mYasTopFadeHeightPx = Math.max(1, Math.round(24f * res.getDisplayMetrics().density));
+        mYasTopFadePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        mYasTopFadePaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+        mYasTopFadeRuntimeShader = new RuntimeShader(YAS_TOP_FADE_AGSL);
+        mYasTopFadeFallbackGradient = new LinearGradient(
+                0f, 0f, 0f, mYasTopFadeHeightPx,
+                new int[] {0x00FFFFFF, 0xFFFFFFFF},
+                new float[] {0.0f, 1.0f},
+                Shader.TileMode.CLAMP);
     }
 
     void updateSidePadding(int viewWidth) {
@@ -1539,10 +1551,31 @@ public class NotificationStackScrollLayout
         applyYasNotificationTransforms();
     }
 
+    private static final String YAS_TOP_FADE_AGSL =
+            "uniform float fade; uniform float clipTop; "
+                    + "half4 main(float2 coord) { "
+                    + "float a = clamp((coord.y - clipTop) / fade, 0.0, 1.0); "
+                    + "return half4(a); }";
+    private Paint mYasTopFadePaint;
+    private RuntimeShader mYasTopFadeRuntimeShader;
+    private LinearGradient mYasTopFadeFallbackGradient;
+    private final Matrix mYasTopFadeMatrix = new Matrix();
+    private int mYasTopFadeHeightPx;
+
     private float mYasNotifPullFraction = 1f;
     private float mYasHorizontalSwitchFraction = 0f;
     private float mYasHorizontalSwitchDir = -1f;
     private boolean mYasTransformsActive = false;
+
+    private final Runnable mKacaStateListener = () -> {
+        updateDismissBehavior();
+        mYasNotifPullFraction = 1f;
+        mYasHorizontalSwitchFraction = 0f;
+        if (!YasKacaState.qsConfig.isCustomSkinActive() && mYasTransformsActive) {
+            resetYasNotificationTransforms();
+        }
+        invalidate();
+    };
 
     /**
      * Driven by {@code QuickSettingsControllerImpl#updateExpansion} during split-swipe horizontal
@@ -1594,6 +1627,9 @@ public class NotificationStackScrollLayout
             if (child == null || child.getVisibility() != View.VISIBLE || child == mShelf) {
                 continue;
             }
+            if (child instanceof ExpandableNotificationRow r && r.isPinned()) {
+                continue;
+            }
             final float cw = child.getWidth() > 0 ? child.getWidth() : getWidth();
             final float ch = child.getActualHeight() > 0 ? child.getActualHeight() : 190f;
             child.setPivotX(cw * 0.5f);
@@ -1615,7 +1651,8 @@ public class NotificationStackScrollLayout
                     final float startScale = Math.max(0.55f, 0.85f - 0.08f * visIdx);
                     scale = startScale + (1f - startScale) * eased;
                     tyOffset = (1f - eased) * (-(visIdx + 1) * 28f * density);
-                    alpha = Math.min(1f, raw * 1.45f);
+                    final float aT = MathUtils.constrain(raw / 0.78f, 0f, 1f);
+                    alpha = aT * aT * (3f - 2f * aT);
                 } else {
                     // HyperOS 4: top-left origin morph (scale 0.50 -> 1.0, tx -w/4 -> 0, d_i=i/10)
                     final float d = Math.min(visIdx / 10f, 0.55f);
@@ -1629,7 +1666,8 @@ public class NotificationStackScrollLayout
                     final float baseY = child.getViewState() != null
                             ? child.getViewState().getYTranslation() : 0f;
                     tyOffset = (1f - eased) * (-(baseY * 0.32f + (visIdx + 1) * 16f * density));
-                    alpha = Math.min(1f, raw * 1.45f);
+                    final float aT = MathUtils.constrain(raw / 0.78f, 0f, 1f);
+                    alpha = aT * aT * (3f - 2f * aT);
                 }
             }
 
@@ -1639,18 +1677,28 @@ public class NotificationStackScrollLayout
                 tx += mYasHorizontalSwitchDir * horizP * perCardPx;
             }
 
-            child.setScaleX(scale);
-            child.setScaleY(scale);
-            child.setTranslationX(tx);
+            final float safeScale = Float.isFinite(scale) ? scale : 1f;
+            final float safeTx = Float.isFinite(tx) ? tx : 0f;
+            final float safeTyOffset = Float.isFinite(tyOffset) ? tyOffset : 0f;
+            final float safeAlpha = Float.isFinite(alpha) ? MathUtils.constrain(alpha, 0f, 1f) : 1f;
+            child.setScaleX(safeScale);
+            child.setScaleY(safeScale);
+            final boolean isSwipedChild = mSwipeHelper != null
+                    && (child == mSwipeHelper.getSwipedView()
+                            || child == mSwipeHelper.getTranslatingParentView()
+                            || child == mSwipeHelper.getExposedMenuView());
+            if (!isSwipedChild) {
+                child.setTranslationX(safeTx);
+            }
             if (child instanceof ExpandableNotificationRow row) {
                 resetYasAttachedChildren(row);
             }
             // Keep StackStateAnimator Y intact when animating; only add pull offset when steady.
             if (pullP < 0.999f && !isCurrentlyAnimating() && child.getViewState() != null) {
-                child.setTranslationY(child.getViewState().getYTranslation() + tyOffset);
+                child.setTranslationY(child.getViewState().getYTranslation() + safeTyOffset);
             }
             if (pullP < 0.999f) {
-                child.setAlpha(alpha);
+                child.setAlpha(safeAlpha);
             }
             visIdx++;
         }
@@ -2211,14 +2259,24 @@ public class NotificationStackScrollLayout
         if (useYasPullMorph) {
             // 1:1 HyperOS 4 / ColorOS 16 Notification Shade pull-down & close: lay out visible
             // cards at full stack height with appearFraction=1.0 (disables AOSP's accordion squish)
-            // and drive smooth per-card morph over 56% sweep so close fades out cleanly with zero
-            // end-of-close flash behind!
+            // and drive smooth per-card morph over 90% sweep so final 15% of open/close stays
+            // cohesive with backdrop blur and header with zero end-of-close flash behind.
             final float rawH = skipHeightUpdate ? mExpandedHeight : height;
-            final float thresh = Math.max(getHeight() * 0.56f, 200f);
+            final float thresh = Math.max(getHeight() * 0.90f, 200f);
             mYasNotifPullFraction = rawH <= 1f ? 0f : MathUtils.constrain(rawH / thresh, 0f, 1f);
             translationY = 0f;
             appearFraction = 1.0f;
             stackHeight = rawH > 1f ? Math.max(getHeight(), getMinExpansionHeight()) : 0;
+        } else if (YasKacaState.qsConfig.isCustomSkinActive()
+                && !onKeyguard()
+                && !mShouldUseSplitNotificationShade
+                && YasKacaState.isHorizontalSwitching) {
+            // Keep notification cards vertically anchored during horizontal CC <-> Notif switch
+            // so cards never dip vertically via AOSP's appearFraction accordion.
+            mYasNotifPullFraction = 1f;
+            appearFraction = 1.0f;
+            translationY = 0f;
+            stackHeight = Math.max(getHeight(), getMinExpansionHeight());
         } else {
             final float rawH = skipHeightUpdate ? mExpandedHeight : height;
             final boolean keepHiddenAtZero = YasKacaState.qsConfig.isCustomSkinActive()
@@ -3669,6 +3727,9 @@ public class NotificationStackScrollLayout
         SceneContainerFlag.assertInLegacyMode();
         if (mShouldUseSplitNotificationShade) {
             return mSidePaddings;
+        }
+        if (YasKacaState.qsConfig.isSplitSwipeEffective() && !onKeyguard()) {
+            return 0;
         }
         return getTopPadding() - mQsScrollBoundaryPosition;
     }
@@ -7335,8 +7396,9 @@ public class NotificationStackScrollLayout
         // On a wide-layout lock screen, dismissing with clipping without a visual boundary looks
         // odd, so let's use the content dismiss behavior instead.
         boolean dismissUsingRowTranslationX =
-                !mShouldUseSplitNotificationShade
-                        || (mStatusBarState != StatusBarState.KEYGUARD && mIsExpanded);
+                (!mShouldUseSplitNotificationShade
+                        || (mStatusBarState != StatusBarState.KEYGUARD && mIsExpanded))
+                        && !YasKacaState.qsConfig.isCustomSkinActive();
         if (mDismissUsingRowTranslationX != dismissUsingRowTranslationX) {
             mDismissUsingRowTranslationX = dismissUsingRowTranslationX;
             for (int i = 0; i < getChildCount(); i++) {
@@ -7437,7 +7499,15 @@ public class NotificationStackScrollLayout
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        YasKacaState.addStateChangeListener(mKacaStateListener);
+        updateDismissBehavior();
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
+        YasKacaState.removeStateChangeListener(mKacaStateListener);
         super.onDetachedFromWindow();
         if (mSectionOverlay != null) {
             mSectionOverlay.hide(/* animated= */ false);
@@ -7537,18 +7607,61 @@ public class NotificationStackScrollLayout
                 }
             }
         } else {
-            if (nsslUnclippedSinglePassRendering()) {
-                if (!shouldClipIndividually()) {
-                    applyClipToCanvas(canvas);
+            final boolean useYasTopFade = YasKacaState.qsConfig.isSplitSwipeEffective()
+                    && !mShouldUseSplitNotificationShade
+                    && !onKeyguard()
+                    && !mLaunchingNotification
+                    && !(nsslUnclippedSinglePassRendering() && shouldClipIndividually())
+                    && mShouldUseRoundedRectClipping
+                    && getOwnScrollY() > 0
+                    && mYasTopFadePaint != null
+                    && mYasTopFadeHeightPx > 0;
+            final float clipTop = mRoundedRectClippingTop + mRoundedRectClippingYTranslation;
+            final float clipBottom = mRoundedRectClippingBottom + mRoundedRectClippingYTranslation;
+            if (useYasTopFade && clipBottom > clipTop) {
+                final int layer = canvas.saveLayer(
+                        mRoundedRectClippingLeft, clipTop,
+                        mRoundedRectClippingRight, clipBottom, null);
+                if (nsslUnclippedSinglePassRendering()) {
+                    if (!shouldClipIndividually()) {
+                        applyClipToCanvas(canvas);
+                    }
+                } else {
+                    if (!mLaunchingNotification) {
+                        // When launching notifications, we're clipping the children individually
+                        // instead of in dispatchDraw
+                        applyClipToCanvas(canvas);
+                    }
                 }
+                super.dispatchDraw(canvas);
+                if (canvas.isHardwareAccelerated() && mYasTopFadeRuntimeShader != null) {
+                    mYasTopFadeRuntimeShader.setFloatUniform("clipTop", clipTop);
+                    mYasTopFadeRuntimeShader.setFloatUniform("fade", (float) mYasTopFadeHeightPx);
+                    mYasTopFadePaint.setShader(mYasTopFadeRuntimeShader);
+                } else if (mYasTopFadeFallbackGradient != null) {
+                    mYasTopFadeMatrix.setTranslate(0f, clipTop);
+                    mYasTopFadeFallbackGradient.setLocalMatrix(mYasTopFadeMatrix);
+                    mYasTopFadePaint.setShader(mYasTopFadeFallbackGradient);
+                }
+                canvas.drawRect(
+                        mRoundedRectClippingLeft, clipTop,
+                        mRoundedRectClippingRight, clipTop + mYasTopFadeHeightPx,
+                        mYasTopFadePaint);
+                canvas.restoreToCount(layer);
             } else {
-                if (!mLaunchingNotification) {
-                    // When launching notifications, we're clipping the children individually
-                    // instead of in dispatchDraw
-                    applyClipToCanvas(canvas);
+                if (nsslUnclippedSinglePassRendering()) {
+                    if (!shouldClipIndividually()) {
+                        applyClipToCanvas(canvas);
+                    }
+                } else {
+                    if (!mLaunchingNotification) {
+                        // When launching notifications, we're clipping the children individually
+                        // instead of in dispatchDraw
+                        applyClipToCanvas(canvas);
+                    }
                 }
+                super.dispatchDraw(canvas);
             }
-            super.dispatchDraw(canvas);
         }
         applySectionOverlay(canvas);
     }
@@ -7800,6 +7913,12 @@ public class NotificationStackScrollLayout
      * @return the start location where we start clipping notifications.
      */
     public int getTopClippingStartLocation() {
+        if (mIsExpanded
+                && YasKacaState.qsConfig.isSplitSwipeEffective()
+                && !mShouldUseSplitNotificationShade
+                && !onKeyguard()) {
+            return getTopPadding();
+        }
         return mIsExpanded ? mQsScrollBoundaryPosition : 0;
     }
 

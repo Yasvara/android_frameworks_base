@@ -893,11 +893,11 @@ VulkanManager::VkDrawResult VulkanManager::finishFrame(SkSurface* surface) {
         submitInfo.fMarkBoundary = GrMarkFrameBoundary::kYes;
         submitInfo.fFrameID = currentFrameID++;
     }
-    context->submit(submitInfo);
+    bool submitOk = context->submit(submitInfo);
     VkDrawResult drawResult{
             .submissionTime = systemTime(),
     };
-    if (sharedSemaphore && submitted == GrSemaphoresSubmitted::kYes) {
+    if (sharedSemaphore && submitOk && submitted == GrSemaphoresSubmitted::kYes) {
         if (mFrameBoundaryANDROID) {
             // retrieve VkImage used as render target
             VkImage image = VK_NULL_HANDLE;
@@ -927,7 +927,7 @@ VulkanManager::VkDrawResult VulkanManager::finishFrame(SkSurface* surface) {
         VkResult err = mGetSemaphoreFdKHR(mDevice, &getFdInfo, &fenceFd);
         if (err == VK_SUCCESS) {
             drawResult.presentFence.reset(fenceFd);
-            if (!mFrameBoundaryANDROID) {
+            if (!mFrameBoundaryANDROID && fenceFd >= 0) {
                 sharedSemaphore->setCanRecycle(true);
             }
         } else {

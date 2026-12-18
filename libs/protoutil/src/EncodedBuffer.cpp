@@ -22,6 +22,7 @@
 #include <android/util/EncodedBuffer.h>
 #include <android/util/protobuf.h>
 #include <cutils/log.h>
+#include <yasvara_protoutil.h>
 
 namespace android {
 namespace util {
@@ -168,17 +169,23 @@ EncodedBuffer::writeRawByte(uint8_t val)
 size_t
 EncodedBuffer::writeRawVarint64(uint64_t val)
 {
-    size_t size = 0;
-    while (true) {
-        size++;
-        if ((val & ~0x7F) == 0) {
-            writeRawByte((uint8_t) val);
-            return size;
-        } else {
-            writeRawByte((uint8_t)((val & 0x7F) | 0x80));
-            val >>= 7;
-        }
+    if (writeBuffer() == NULL) {
+        return 0;
     }
+    if (currentToWrite() >= YASVARA_PROTO_MAX_VARINT_LEN) {
+        size_t idx = mWp.index();
+        size_t off = mWp.offset();
+        size_t written = yasvara_proto_chunked_write_raw_varint(
+                mBuffers.data(), mBuffers.size(), mChunkSize, &idx, &off, val);
+        mWp.move(written);
+        return written;
+    }
+    uint8_t tmp[YASVARA_PROTO_MAX_VARINT_LEN];
+    size_t written = yasvara_proto_write_raw_varint(tmp, sizeof(tmp), val);
+    if (written == 0 || writeRaw(tmp, written) != NO_ERROR) {
+        return 0;
+    }
+    return written;
 }
 
 size_t
@@ -291,14 +298,10 @@ EncodedBuffer::readRawByte()
 uint64_t
 EncodedBuffer::readRawVarint()
 {
-    uint64_t val = 0, shift = 0;
-    size_t start = mEp.pos();
-    while (true) {
-        uint8_t byte = readRawByte();
-        val |= (UINT64_C(0x7F) & byte) << shift;
-        if ((byte & 0x80) == 0) break;
-        shift += 7;
-    }
+    uint64_t val = 0;
+    size_t consumed = yasvara_proto_chunked_read_raw_varint(
+            mBuffers.data(), mBuffers.size(), mChunkSize, size(), mEp.pos(), &val);
+    mEp.move(consumed);
     return val;
 }
 
@@ -325,13 +328,8 @@ EncodedBuffer::readRawFixed64()
 void
 EncodedBuffer::editRawFixed32(size_t pos, uint32_t val)
 {
-    size_t oldPos = mEp.pos();
-    mEp.rewind()->move(pos);
-    for (auto i=0; i<32; i+=8) {
-        *at(mEp) = (uint8_t) (val >> i);
-        mEp.move();
-    }
-    mEp.rewind()->move(oldPos);
+    yasvara_proto_chunked_edit_raw_fixed32(
+            mBuffers.data(), mBuffers.size(), mChunkSize, pos, val);
 }
 
 void
@@ -406,13 +404,15 @@ EncodedBuffer::Reader::next()
 uint64_t
 EncodedBuffer::Reader::readRawVarint()
 {
-    uint64_t val = 0, shift = 0;
-    while (true) {
-        uint8_t byte = next();
-        val |= (INT64_C(0x7F) & byte) << shift;
-        if ((byte & 0x80) == 0) break;
-        shift += 7;
-    }
+    uint64_t val = 0;
+    size_t consumed = yasvara_proto_chunked_read_raw_varint(
+            mData->mBuffers.data(),
+            mData->mBuffers.size(),
+            mData->mChunkSize,
+            mData->size(),
+            mRp.pos(),
+            &val);
+    mRp.move(consumed);
     return val;
 }
 

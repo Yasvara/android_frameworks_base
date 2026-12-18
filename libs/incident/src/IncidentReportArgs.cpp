@@ -19,6 +19,7 @@
 #include <android/os/IncidentReportArgs.h>
 
 #include <log/log.h>
+#include <yasvara_incident_rs.h>
 
 namespace android {
 namespace os {
@@ -49,6 +50,10 @@ IncidentReportArgs::~IncidentReportArgs()
 status_t
 IncidentReportArgs::writeToParcel(Parcel* out) const
 {
+    if (out == nullptr) {
+        return BAD_VALUE;
+    }
+
     status_t err;
 
     err = out->writeInt32(mAll);
@@ -56,7 +61,15 @@ IncidentReportArgs::writeToParcel(Parcel* out) const
         return err;
     }
 
-    err = out->writeInt32(mSections.size());
+    int32_t sectionCount = 0;
+    if (yasvara_incident_checked_i32_count(
+                mSections.size(), YASVARA_INCIDENT_MAX_SECTIONS, &sectionCount) !=
+        YASVARA_INCIDENT_OK) {
+        ALOGW("Section count %zu exceeds limit", mSections.size());
+        return BAD_VALUE;
+    }
+
+    err = out->writeInt32(sectionCount);
     if (err != NO_ERROR) {
         return err;
     }
@@ -68,12 +81,25 @@ IncidentReportArgs::writeToParcel(Parcel* out) const
         }
     }
 
-    err = out->writeInt32(mHeaders.size());
+    int32_t headerCount = 0;
+    if (yasvara_incident_checked_i32_count(
+                mHeaders.size(), YASVARA_INCIDENT_MAX_HEADERS, &headerCount) !=
+        YASVARA_INCIDENT_OK) {
+        ALOGW("Header count %zu exceeds limit", mHeaders.size());
+        return BAD_VALUE;
+    }
+
+    err = out->writeInt32(headerCount);
     if (err != NO_ERROR) {
         return err;
     }
 
     for (vector<vector<uint8_t>>::const_iterator it = mHeaders.begin(); it != mHeaders.end(); it++) {
+        if (yasvara_incident_validate_header_buffer(it->data(), it->size()) !=
+            YASVARA_INCIDENT_OK) {
+            ALOGW("Invalid header buffer of size %zu", it->size());
+            return BAD_VALUE;
+        }
         err = out->writeByteVector(*it);
         if (err != NO_ERROR) {
             return err;
@@ -106,6 +132,10 @@ IncidentReportArgs::writeToParcel(Parcel* out) const
 status_t
 IncidentReportArgs::readFromParcel(const Parcel* in)
 {
+    if (in == nullptr) {
+        return BAD_VALUE;
+    }
+
     status_t err;
 
     int32_t all;
@@ -113,15 +143,18 @@ IncidentReportArgs::readFromParcel(const Parcel* in)
     if (err != NO_ERROR) {
         return err;
     }
-    if (all != 0) {
-        mAll = all;
-    }
+    mAll = yasvara_incident_normalize_bool_i32(all, mAll);
 
     mSections.clear();
     int32_t sectionCount;
     err = in->readInt32(&sectionCount);
     if (err != NO_ERROR) {
         return err;
+    }
+    if (yasvara_incident_validate_section_count(sectionCount, in->dataAvail()) !=
+        YASVARA_INCIDENT_OK) {
+        ALOGW("Rejected invalid parcel sectionCount=%d (avail=%zu)", sectionCount, in->dataAvail());
+        return BAD_VALUE;
     }
     for (int i=0; i<sectionCount; i++) {
         int32_t section;
@@ -137,11 +170,25 @@ IncidentReportArgs::readFromParcel(const Parcel* in)
     if (err != NO_ERROR) {
         return err;
     }
+    int32_t checkedHeaderCount = 0;
+    if (yasvara_incident_checked_i32_count(
+                mHeaders.size(), YASVARA_INCIDENT_MAX_HEADERS, &checkedHeaderCount) !=
+            YASVARA_INCIDENT_OK ||
+        yasvara_incident_validate_header_count(checkedHeaderCount) != YASVARA_INCIDENT_OK) {
+        ALOGW("Rejected invalid parcel header count=%zu", mHeaders.size());
+        mHeaders.clear();
+        return BAD_VALUE;
+    }
 
-    for (int i=0; i<mHeaders.size(); i++) {
+    for (size_t i = 0; i < mHeaders.size(); i++) {
         err = in->readByteVector(&mHeaders[i]);
         if (err != NO_ERROR) {
             return err;
+        }
+        if (yasvara_incident_validate_header_buffer(mHeaders[i].data(), mHeaders[i].size()) !=
+            YASVARA_INCIDENT_OK) {
+            ALOGW("Rejected invalid parcel header[%zu] of size=%zu", i, mHeaders[i].size());
+            return BAD_VALUE;
         }
     }
 
@@ -160,9 +207,7 @@ IncidentReportArgs::readFromParcel(const Parcel* in)
     if (err != NO_ERROR) {
         return err;
     }
-    if (gzip != 0) {
-        mGzip = gzip;
-    }
+    mGzip = yasvara_incident_normalize_bool_i32(gzip, mGzip);
 
     return OK;
 }
@@ -205,6 +250,11 @@ IncidentReportArgs::setReceiverCls(const string& cls)
 void
 IncidentReportArgs::addHeader(const vector<uint8_t>& headerProto)
 {
+    if (yasvara_incident_validate_header_buffer(headerProto.data(), headerProto.size()) !=
+        YASVARA_INCIDENT_OK) {
+        ALOGW("Ignoring invalid header buffer of size %zu", headerProto.size());
+        return;
+    }
     mHeaders.push_back(headerProto);
 }
 
@@ -217,28 +267,28 @@ IncidentReportArgs::setGzip(bool gzip)
 bool
 IncidentReportArgs::containsSection(int section, bool specific) const
 {
-    if (specific) {
-        return mSections.find(section) != mSections.end();
-    } else {
-        return mAll || mSections.find(section) != mSections.end();
+    if (!specific && yasvara_incident_section_match(mAll, false, false)) {
+        return true;
     }
+    const bool found = mSections.find(section) != mSections.end();
+    return yasvara_incident_section_match(mAll, specific, found);
 }
 
 void
 IncidentReportArgs::merge(const IncidentReportArgs& that)
 {
     for (const vector<uint8_t>& header: that.mHeaders) {
-        mHeaders.push_back(header);
+        addHeader(header);
     }
-    if (!mAll) {
-        if (that.mAll) {
-            mAll = true;
-            mSections.clear();
-        } else {
-            for (set<int>::const_iterator it=that.mSections.begin();
-                    it!=that.mSections.end(); it++) {
-                mSections.insert(*it);
-            }
+    bool clearDstSections = false;
+    bool copySrcSections = false;
+    mAll = yasvara_incident_merge_all_flag(mAll, that.mAll, &clearDstSections, &copySrcSections);
+    if (clearDstSections) {
+        mSections.clear();
+    } else if (copySrcSections) {
+        for (set<int>::const_iterator it=that.mSections.begin();
+                it!=that.mSections.end(); it++) {
+            mSections.insert(*it);
         }
     }
 }

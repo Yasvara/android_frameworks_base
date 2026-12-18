@@ -21,10 +21,12 @@ import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.app.ActivityThread;
 import android.content.BroadcastReceiver;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.Configuration;
+import android.database.sqlite.SQLiteDatabase;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Process;
@@ -62,6 +64,7 @@ import com.android.systemui.process.ProcessWrapper;
 import com.android.systemui.res.R;
 import com.android.systemui.statusbar.phone.ConfigurationForwarder;
 import com.android.systemui.util.NotificationChannels;
+import com.android.systemui.yasvara.LockLayout;
 import com.android.wm.shell.dagger.BaseWMComponent;
 import com.android.wm.shell.dagger.HasWMComponent;
 
@@ -537,6 +540,16 @@ public class SystemUIApplicationImpl extends SystemUIApplication implements
         Trace.endSection();
 
         return startable;
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            LockLayout.trimStickerCache();
+            SQLiteDatabase.releaseMemory();
+        }
     }
 
     @Override

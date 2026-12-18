@@ -8,6 +8,7 @@ package com.android.systemui.yasvara.qs.hyperos4
 import android.service.quicksettings.Tile
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,15 +38,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,8 +69,8 @@ import com.android.systemui.yasvara.qs.LocalYasBlurRegionCollector
 import com.android.systemui.yasvara.qs.yasGlassRegion
 
 /**
- * 4-column HyperOS 4 circular tile grid (`68dp` circles, `30dp` icons).
- * Supports both HyperOS 4 Wordless Mode (default) and Labeled Mode (`12sp` two-line labels).
+ * 4-column HyperOS 4 circular tile grid (`68.dp` circles, `34.dp` radius, `34.dp` icons).
+ * Exact row pitch: `85.5.dp` in wordless mode and `117.5.dp` in labeled mode.
  */
 @Composable
 fun HyperOs4TileGrid(
@@ -70,25 +79,69 @@ fun HyperOs4TileGrid(
     wordless: Boolean,
     colorMode: String,
     modifier: Modifier = Modifier,
+    revealProgressProvider: (() -> Float)? = null,
+    horizontalSwitchProgressProvider: (() -> Float)? = null,
+    horizontalDir: Float = 1f,
+    startRowIndex: Int = 3,
+    onTileLongPressOverride: ((TileViewModel, Rect?) -> Boolean)? = null,
 ) {
     if (tiles.isEmpty()) return
     val safeCols = columns.coerceIn(3, 5)
     val rows = remember(tiles, safeCols) { tiles.chunked(safeCols) }
+    val rowPitchSpacing =
+        if (wordless) {
+            HyperOs4Tokens.RowPitch - HyperOs4Tokens.TileCircleSize
+        } else {
+            HyperOs4Tokens.RowPitchLabeled -
+                HyperOs4Tokens.TileCircleSize -
+                6.dp -
+                HyperOs4Tokens.TileLabelHeight
+        }
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(HyperOs4Tokens.VerticalGutter),
+        verticalArrangement = Arrangement.spacedBy(rowPitchSpacing),
     ) {
-        rows.forEach { rowTiles ->
+        rows.forEachIndexed { rIdx, rowTiles ->
+            val rowModifier =
+                if (revealProgressProvider != null) {
+                    Modifier.fillMaxWidth().graphicsLayer {
+                        val raw = revealProgressProvider().coerceIn(0f, 1f)
+                        val fastP = (raw / 0.52f).coerceIn(0f, 1f)
+                        val globalRow = startRowIndex + rIdx
+                        val delay = (globalRow * 0.032f).coerceAtMost(0.18f)
+                        val local = ((fastP - delay) / (1f - delay).coerceAtLeast(0.2f)).coerceIn(0f, 1f)
+                        val inv = 1f - local
+                        val eased = 1f - inv * inv * inv
+                        alpha = eased
+                        val s =
+                            HyperOs4Tokens.EXPAND_START_SCALE +
+                                (1f - HyperOs4Tokens.EXPAND_START_SCALE) * eased
+                        scaleX = s
+                        scaleY = s
+                        transformOrigin = TransformOrigin(0.92f, 0f)
+                        val shiftYDp = (18f + globalRow * 11f).coerceAtMost(64f)
+                        translationY = (1f - eased) * (-shiftYDp.dp.toPx())
+                        val hP = horizontalSwitchProgressProvider?.invoke()?.coerceIn(0f, 1f) ?: 1f
+                        translationX =
+                            (1f - hP) * horizontalDir * (14f + globalRow * 4f).dp.toPx()
+                    }
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+
+            val colGutter = if (safeCols >= 5) 8.dp else HyperOs4Tokens.Gutter
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(HyperOs4Tokens.HorizontalGutter),
+                modifier = rowModifier,
+                horizontalArrangement = Arrangement.spacedBy(colGutter),
             ) {
                 rowTiles.forEach { tile ->
                     HyperOs4CircleTile(
                         tile = tile,
                         wordless = wordless,
+                        compact = safeCols >= 5,
                         colorMode = colorMode,
+                        onLongPressOverride = onTileLongPressOverride,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -106,7 +159,9 @@ fun HyperOs4TileGrid(
 private fun HyperOs4CircleTile(
     tile: TileViewModel,
     wordless: Boolean,
+    compact: Boolean,
     colorMode: String,
+    onLongPressOverride: ((TileViewModel, Rect?) -> Boolean)?,
     modifier: Modifier = Modifier,
 ) {
     val resources = LocalResources.current
@@ -120,6 +175,7 @@ private fun HyperOs4CircleTile(
             tile.state.collect { value = it.toIconProvider() }
         }
 
+    var tileBounds by remember { mutableStateOf<Rect?>(null) }
     val isActive = uiState.visualState == Tile.STATE_ACTIVE
     val isUnavailable = uiState.visualState == Tile.STATE_UNAVAILABLE
     val visuals =
@@ -131,15 +187,22 @@ private fun HyperOs4CircleTile(
             hasGlass = hasGlass,
             monet = MaterialTheme.colorScheme,
         )
-    val animatedBg by animateColorAsState(visuals.container, label = "HyperTileBg")
+    val animatedBg by
+        animateColorAsState(
+            targetValue = visuals.container,
+            animationSpec = spring(dampingRatio = 0.95f, stiffness = 322f),
+            label = "HyperTileBg",
+        )
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val pressScale by
         animateFloatAsState(
-            targetValue = if (pressed) 0.91f else 1f,
-            animationSpec = HyperOs4Tokens.TilePressSpring,
+            targetValue = if (pressed) 0.88f else 1f,
+            animationSpec =
+                if (pressed) HyperOs4Tokens.ToggleSpring else HyperOs4Tokens.ReleaseSpring,
             label = "HyperTileScale",
         )
+    val tileShape = RoundedCornerShape(HyperOs4Tokens.TileCornerRadius)
 
     Column(
         modifier = modifier,
@@ -148,24 +211,26 @@ private fun HyperOs4CircleTile(
     ) {
         Expandable(
             color = Color.Transparent,
-            shape = CircleShape,
+            shape = tileShape,
             modifier =
-                Modifier.size(HyperOs4Tokens.TileCircleSize).graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                },
+                Modifier.size(HyperOs4Tokens.TileCircleSize)
+                    .onGloballyPositioned { tileBounds = it.boundsInRoot() }
+                    .graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
+                    },
         ) { expandable ->
             Box(
                 modifier =
                     Modifier.size(HyperOs4Tokens.TileCircleSize)
-                        .yasGlassRegion(cornerRadius = HyperOs4Tokens.TileCircleSize / 2)
-                        .clip(CircleShape)
+                        .yasGlassRegion(cornerRadius = HyperOs4Tokens.TileCornerRadius)
+                        .clip(tileShape)
                         .background(animatedBg)
                         .border(
                             width = 0.75.dp,
                             color =
                                 if (isActive) Color(0x45FFFFFF) else HyperOs4Tokens.LuminousBorder,
-                            shape = CircleShape,
+                            shape = tileShape,
                         )
                         .combinedClickable(
                             interactionSource = interactionSource,
@@ -178,7 +243,12 @@ private fun HyperOs4CircleTile(
                                     tile.mainClick(expandable)
                                 }
                             },
-                            onLongClick = { tile.settingsClick(expandable) },
+                            onLongClick = {
+                                val handled = onLongPressOverride?.invoke(tile, tileBounds) == true
+                                if (!handled) {
+                                    tile.settingsClick(expandable)
+                                }
+                            },
                         ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -194,10 +264,11 @@ private fun HyperOs4CircleTile(
             Text(
                 text = uiState.label,
                 color = Color(0xEBFFFFFF),
-                fontSize = HyperOs4Tokens.TileLabelSize,
-                lineHeight = 14.sp,
+                fontSize = if (compact) 11.sp else HyperOs4Tokens.TileLabelSize,
+                lineHeight = if (compact) 13.sp else 14.sp,
                 fontWeight = FontWeight.Normal,
                 textAlign = TextAlign.Center,
+                style = TextStyle(lineBreak = LineBreak.Heading),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.height(HyperOs4Tokens.TileLabelHeight).fillMaxWidth(),
@@ -220,7 +291,7 @@ fun HyperOs4FooterPillRow(
 ) {
     val hasGlass = LocalYasBlurRegionCollector.current != null
     val pillBg = if (hasGlass) HyperOs4Tokens.EditButtonGlassBg else HyperOs4Tokens.EditButtonBg
-    val pillShape = RoundedCornerShape(20.dp)
+    val pillShape = RoundedCornerShape(HyperOs4Tokens.EditPillCornerRadius)
 
     Row(
         modifier = modifier.fillMaxWidth().padding(top = 6.dp),
@@ -230,12 +301,12 @@ fun HyperOs4FooterPillRow(
         Row(
             modifier =
                 Modifier.height(40.dp)
-                    .yasGlassRegion(cornerRadius = 20.dp)
+                    .yasGlassRegion(cornerRadius = HyperOs4Tokens.EditPillCornerRadius)
                     .clip(pillShape)
                     .background(pillBg)
                     .border(0.75.dp, HyperOs4Tokens.LuminousBorder, pillShape)
                     .clickable(onClick = onEditClick)
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -256,7 +327,7 @@ fun HyperOs4FooterPillRow(
         Row(
             modifier =
                 Modifier.height(40.dp)
-                    .yasGlassRegion(cornerRadius = 20.dp)
+                    .yasGlassRegion(cornerRadius = HyperOs4Tokens.EditPillCornerRadius)
                     .clip(pillShape)
                     .background(pillBg)
                     .border(0.75.dp, HyperOs4Tokens.LuminousBorder, pillShape)
@@ -324,7 +395,7 @@ fun HyperOs4FooterPillRow(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PowerSettingsNew,
-                        contentDescription = "Power menu",
+                        contentDescription = "Power",
                         tint = HyperOs4Tokens.EditButtonText,
                         modifier = Modifier.size(18.dp),
                     )

@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: The Yasvara Project
+// SPDX-License-Identifier: Apache-2.0
+
+package {
+    default_applicable_licenses: ["frameworks_base_license"],
+}
+
+rust_ffi_static {
+    name: "libyasvara_memlimiter",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "yasvara_memlimiter",
+    crate_root: "src/lib.rs",
+    srcs: ["src/lib.rs"],
+    export_include_dirs: ["include"],
+    apex_available: [
+        "//apex_available:platform",
+        "//apex_available:anyapex",
+    ],
+    visibility: ["//frameworks/base/services:__subpackages__"],
+}
+
+rust_test_host {
+    name: "libyasvara_memlimiter_test",
+    crate_name: "yasvara_memlimiter",
+    crate_root: "src/lib.rs",
+    srcs: ["src/lib.rs"],
+    edition: "2021",
+    lints: "vendor",
+    clippy_lints: "vendor",
+    test_suites: ["general-tests"],
+}

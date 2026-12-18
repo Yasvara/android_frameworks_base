@@ -7,9 +7,11 @@ package com.android.systemui.yasvara.theme
 
 import android.content.Context
 import android.content.res.Configuration
+import android.os.Handler
 import android.os.Looper
 import android.os.SystemProperties
 import android.util.Log
+import java.util.concurrent.CopyOnWriteArrayList
 import androidx.compose.runtime.mutableIntStateOf
 import com.android.systemui.CoreStartable
 import com.android.systemui.dagger.SysUISingleton
@@ -109,6 +111,27 @@ object YasKacaFlags {
 }
 
 /**
+ * Shared SSOT morph curve helpers for shade pull-down/close and horizontal Notif <-> CC switch,
+ * callable from both Kotlin and Java (`YasKacaController.verticalMorphProgress(...)`,
+ * `YasKacaController.horizontalCcReveal(...)`).
+ */
+object YasKacaController {
+    @JvmStatic
+    fun verticalMorphProgress(fraction: Float): Float {
+        if (!fraction.isFinite()) return 0f
+        val t = (fraction / 0.92f).coerceIn(0f, 1f)
+        val inv = 1f - t
+        return (1f - inv * inv * inv).coerceIn(0f, 1f)
+    }
+
+    @JvmStatic
+    fun horizontalCcReveal(qsProgress: Float): Float {
+        if (!qsProgress.isFinite()) return 0f
+        return qsProgress.coerceIn(0f, 1f)
+    }
+}
+
+/**
  * Lock-free static fast-path state read by `BlurUtils`, `WindowRootViewBlurRepositoryImpl`,
  * `NotificationShadeDepthController`, `ScrimController`, and `YasBlurRegionCollector` with
  * zero allocations and zero `SystemProperties` calls per frame.
@@ -157,6 +180,32 @@ object YasKacaState {
         suppressListeners.remove(listener)
     }
 
+    private val stateChangeListeners = CopyOnWriteArrayList<Runnable>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @JvmStatic
+    fun addStateChangeListener(listener: Runnable) {
+        stateChangeListeners.addIfAbsent(listener)
+    }
+
+    @JvmStatic
+    fun removeStateChangeListener(listener: Runnable) {
+        stateChangeListeners.remove(listener)
+    }
+
+    private fun notifyStateChanged() {
+        val dispatch = Runnable {
+            for (l in stateChangeListeners) {
+                l.run()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            dispatch.run()
+        } else {
+            mainHandler.post(dispatch)
+        }
+    }
+
     private val _blurDisabledFlow = MutableStateFlow(false)
     @JvmField val blurDisabledFlow: StateFlow<Boolean> = _blurDisabledFlow.asStateFlow()
 
@@ -169,11 +218,46 @@ object YasKacaState {
     /** Lock-free QS config snapshot for Java hot-paths (QuickSettingsControllerImpl). */
     @Volatile @JvmField var qsConfig: YasQsConfig = YasQsConfig.DEFAULT
 
+    /** True when a custom OEM QS skin (`coloros` or `hyperos4`) is active; false for `aosp`. */
+    @JvmStatic
+    fun isCustomSkinActive(): Boolean {
+        val style = qsConfig.style
+        return style == YasQsStyles.COLOROS || style == YasQsStyles.HYPEROS4
+    }
+
+    /**
+     * Smooth, immediate reveal alpha mapping from `1.0f` down to `0.0f` starting immediately as
+     * drag moves below `0.98f` so slight upward swipes provide instant visual feedback.
+     */
+    @JvmStatic
+    fun ccRevealAlpha(fraction: Float): Float {
+        if (!fraction.isFinite() || fraction <= 0f) return 0f
+        if (fraction >= 0.98f) return 1.0f
+        val t = (fraction / 0.98f).coerceIn(0f, 1f)
+        return (t * (0.85f + 0.15f * t)).coerceIn(0f, 1f)
+    }
+
+    @JvmStatic
+    fun verticalMorphProgress(fraction: Float): Float =
+        YasKacaController.verticalMorphProgress(fraction)
+
+    @JvmStatic
+    fun horizontalCcReveal(qsProgress: Float): Float =
+        YasKacaController.horizontalCcReveal(qsProgress)
+
+    /** True while a ColorOS / HyperOS secondary QS sheet is open. */
+    @JvmStatic
+    fun isSecondarySheetOpen(): Boolean =
+        com.android.systemui.yasvara.qs.engine.YasQsKeyguardGuard.isSecondarySheetOpen.value
+
     /** True while a Brightness/Volume slider owns the active pointer (blocks shade/horizontal steal). */
     @Volatile @JvmField var isSliderDragging: Boolean = false
 
     /** Current horizontal page index in ColorOS 16 paged QS tile grid (0 = first page). */
     @Volatile @JvmField var ccTilePage: Int = 0
+
+    /** Total horizontal page count in ColorOS 16 paged QS tile grid. */
+    @Volatile @JvmField var ccTilePageCount: Int = 1
 
     /** True ONLY during an active/settling horizontal Notif <-> CC switch (eliminates 0.98 pull jitter). */
     @Volatile @JvmField var isHorizontalSwitching: Boolean = false
@@ -196,6 +280,10 @@ object YasKacaState {
             isHorizontalSwitching = active
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 gestureStateRevision.intValue = gestureStateRevision.intValue + 1
+            } else {
+                mainHandler.post {
+                    gestureStateRevision.intValue = gestureStateRevision.intValue + 1
+                }
             }
         }
     }
@@ -206,6 +294,10 @@ object YasKacaState {
             isPullingControlCenter = pulling
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 gestureStateRevision.intValue = gestureStateRevision.intValue + 1
+            } else {
+                mainHandler.post {
+                    gestureStateRevision.intValue = gestureStateRevision.intValue + 1
+                }
             }
         }
     }
@@ -232,12 +324,18 @@ object YasKacaState {
         powerMenu: YasPowerMenuConfig,
         volumeDialog: YasVolumeDialogConfig,
     ) {
+        val changed =
+            qsConfig.style != qs.style ||
+                qsConfig.isSplitSwipeEffective != qs.isSplitSwipeEffective
         qsConfig = qs
         _qsConfigFlow.value = qs
         powerMenuConfig = powerMenu
         _powerMenuConfigFlow.value = powerMenu
         volumeDialogConfig = volumeDialog
         _volumeDialogConfigFlow.value = volumeDialog
+        if (changed) {
+            notifyStateChanged()
+        }
     }
 
     internal fun update(
@@ -247,6 +345,12 @@ object YasKacaState {
         glassSurface: Boolean,
         scale: Float,
     ) {
+        val changed =
+            blurDisabled != disabled ||
+                isKacaActive != kacaActive ||
+                isBackdropActive != backdropActive ||
+                isGlassSurface != glassSurface ||
+                scrimAlphaScale != scale
         blurDisabled = disabled
         isKacaActive = kacaActive
         isBackdropActive = backdropActive
@@ -255,6 +359,9 @@ object YasKacaState {
         _blurDisabledFlow.value = disabled
         _isGlassSurfaceFlow.value = glassSurface
         _scrimAlphaScaleFlow.value = scale
+        if (changed) {
+            notifyStateChanged()
+        }
     }
 }
 
@@ -332,12 +439,24 @@ constructor(
         val blur = payload.blur
         val disabled =
             blur.backdrop == YasKacaArchetypes.OFF && blur.surface == YasKacaArchetypes.OFF
+        val customSkin = payload.qs.isCustomSkinActive
         val kacaActive =
-            blur.backdrop >= YasKacaArchetypes.FROSTED_HAZE ||
-                blur.surface >= YasKacaArchetypes.FROSTED_HAZE
-        val glassSurface = !disabled && blur.surface >= YasKacaArchetypes.FROSTED_HAZE
-        val backdropActive = blur.backdrop != YasKacaArchetypes.OFF
-        val scale = YasKacaArchetypes.scrimAlphaScaleFor(blur.backdrop, blur.surface)
+            customSkin &&
+                (blur.backdrop >= YasKacaArchetypes.FROSTED_HAZE ||
+                    blur.surface >= YasKacaArchetypes.FROSTED_HAZE)
+        val glassSurface =
+            customSkin && !disabled && blur.surface >= YasKacaArchetypes.FROSTED_HAZE
+        val backdropActive = customSkin && blur.backdrop != YasKacaArchetypes.OFF
+        val scale =
+            if (customSkin) {
+                YasKacaArchetypes.scrimAlphaScaleFor(blur.backdrop, blur.surface)
+            } else {
+                1.0f
+            }
+        if (!customSkin) {
+            YasKacaState.shadeBlurRadius = 0
+        }
+        YasKacaState.updateThemeSurfaces(payload.qs, payload.powerMenu, payload.volumeDialog)
         YasKacaState.update(
             disabled = disabled,
             kacaActive = kacaActive,
@@ -345,7 +464,6 @@ constructor(
             glassSurface = glassSurface,
             scale = scale,
         )
-        YasKacaState.updateThemeSurfaces(payload.qs, payload.powerMenu, payload.volumeDialog)
 
         val effectiveFlags = if (payload.isDark) YasKacaFlags.DARK_MODE else 0
 

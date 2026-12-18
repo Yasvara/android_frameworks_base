@@ -46,6 +46,7 @@ import androidx.core.view.doOnLayout
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.app.animation.Interpolators
 import com.android.app.displaylib.PerDisplayRepository
+import com.android.app.tracing.coroutines.launchTraced as launch
 import com.android.compose.theme.PlatformTheme
 import com.android.keyguard.AlphaOptimizedLinearLayout
 import com.android.systemui.Dumpable
@@ -58,6 +59,7 @@ import com.android.systemui.demomode.DemoModeController
 import com.android.systemui.display.dagger.SystemUIDisplaySubcomponent
 import com.android.systemui.dump.DumpManager
 import com.android.systemui.lifecycle.rememberViewModel
+import com.android.systemui.lifecycle.repeatWhenAttached
 import com.android.systemui.plugins.ActivityStarter
 import com.android.systemui.qs.ChipVisibilityListener
 import com.android.systemui.qs.HeaderPrivacyIconsController
@@ -86,6 +88,9 @@ import com.android.systemui.statusbar.policy.NextAlarmController
 import com.android.systemui.statusbar.policy.VariableDateView
 import com.android.systemui.statusbar.policy.VariableDateViewController
 import com.android.systemui.util.ViewController
+import com.android.systemui.utils.lifecycle.sysuiLifecycleScope
+import com.android.systemui.yasvara.qs.engine.YasQsKeyguardGuard
+import com.android.systemui.yasvara.theme.YasKacaController
 import com.android.systemui.yasvara.theme.YasKacaState
 import dagger.Lazy
 import java.io.PrintWriter
@@ -93,6 +98,9 @@ import javax.inject.Inject
 import javax.inject.Named
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Controller for QS header.
@@ -232,7 +240,11 @@ constructor(
         set(value) {
             if (field != value) {
                 field = value
-                if (isCustomSkinActive()) {
+                if (
+                    isCustomSkinActive() ||
+                        yasCustomHeaderSuppressed ||
+                        yasCustomConstraintsApplied
+                ) {
                     syncYasHyperOs4HeaderSuppression()
                 } else if (qsVisible) {
                     header.alpha = ShadeInterpolation.getContentAlpha(value)
@@ -392,6 +404,28 @@ constructor(
             shadeCarrierGroupControllerBuilder.setShadeCarrierGroup(mShadeCarrierGroup).build()
 
         privacyIconsController.onParentVisible()
+
+        header.repeatWhenAttached {
+            sysuiLifecycleScope.launch {
+                combine(
+                        YasQsKeyguardGuard.isSecondarySheetOpen,
+                        YasQsKeyguardGuard.editSessionActive,
+                    ) { secondaryOpen, editActive ->
+                        secondaryOpen || editActive
+                    }
+                    .collect {
+                        if (isCustomSkinActive()) {
+                            syncYasHyperOs4HeaderSuppression()
+                        }
+                    }
+            }
+            sysuiLifecycleScope.launch {
+                YasKacaState.qsConfigFlow
+                    .map { it.style }
+                    .distinctUntilChanged()
+                    .collect { syncYasHyperOs4HeaderSuppression() }
+            }
+        }
     }
 
     private fun getBgColor() =
@@ -604,22 +638,95 @@ constructor(
             else ConstraintSet.VISIBILITY_MODE_NORMAL
         val vis = if (customSkin) View.GONE else View.VISIBLE
         val a = if (customSkin) 0f else 1f
+        val privacyGapPx = (6f * resources.displayMetrics.density).toInt()
         header.getConstraintSet(QQS_HEADER_CONSTRAINT)?.let { cs ->
             cs.setVisibilityMode(R.id.clock, mode)
             cs.setVisibilityMode(R.id.date, mode)
             cs.setVisibilityMode(R.id.carrier_group, mode)
+            cs.setVisibilityMode(R.id.shade_header_system_icons, mode)
             cs.setVisibility(R.id.clock, vis)
             cs.setVisibility(R.id.date, vis)
             cs.setVisibility(R.id.carrier_group, vis)
             cs.setAlpha(R.id.clock, a)
             cs.setAlpha(R.id.date, a)
             cs.setAlpha(R.id.carrier_group, a)
+            if (customSkin) {
+                cs.clear(R.id.shade_header_system_icons, ConstraintSet.START)
+                cs.connect(
+                    R.id.shade_header_system_icons,
+                    ConstraintSet.END,
+                    R.id.end_guide,
+                    ConstraintSet.END,
+                    0,
+                )
+                cs.clear(R.id.privacy_container, ConstraintSet.START)
+                cs.connect(
+                    R.id.privacy_container,
+                    ConstraintSet.END,
+                    R.id.shade_header_system_icons,
+                    ConstraintSet.START,
+                    privacyGapPx,
+                )
+                cs.setHorizontalBias(R.id.privacy_container, 1f)
+                cs.connect(
+                    R.id.privacy_container,
+                    ConstraintSet.TOP,
+                    R.id.shade_header_system_icons,
+                    ConstraintSet.TOP,
+                    0,
+                )
+                cs.connect(
+                    R.id.privacy_container,
+                    ConstraintSet.BOTTOM,
+                    R.id.shade_header_system_icons,
+                    ConstraintSet.BOTTOM,
+                    0,
+                )
+            } else {
+                cs.connect(
+                    R.id.shade_header_system_icons,
+                    ConstraintSet.START,
+                    R.id.date,
+                    ConstraintSet.END,
+                    0,
+                )
+                cs.connect(
+                    R.id.privacy_container,
+                    ConstraintSet.START,
+                    R.id.date,
+                    ConstraintSet.END,
+                    0,
+                )
+                cs.connect(
+                    R.id.privacy_container,
+                    ConstraintSet.END,
+                    R.id.end_guide,
+                    ConstraintSet.END,
+                    0,
+                )
+                cs.setHorizontalBias(R.id.privacy_container, 1f)
+                cs.connect(
+                    R.id.privacy_container,
+                    ConstraintSet.TOP,
+                    ConstraintSet.PARENT_ID,
+                    ConstraintSet.TOP,
+                    0,
+                )
+                cs.connect(
+                    R.id.privacy_container,
+                    ConstraintSet.BOTTOM,
+                    R.id.qqs_header_bottom_guideline,
+                    ConstraintSet.BOTTOM,
+                    0,
+                )
+            }
             header.updateState(QQS_HEADER_CONSTRAINT, cs)
         }
         header.getConstraintSet(QS_HEADER_CONSTRAINT)?.let { cs ->
             cs.setVisibilityMode(R.id.clock, mode)
             cs.setVisibilityMode(R.id.date, mode)
             cs.setVisibilityMode(R.id.carrier_group, mode)
+            cs.setVisibilityMode(R.id.shade_header_system_icons, mode)
             cs.setVisibility(R.id.clock, vis)
             cs.setVisibility(R.id.date, vis)
             cs.setVisibility(R.id.carrier_group, vis)
@@ -627,6 +734,9 @@ constructor(
             cs.setAlpha(R.id.date, a)
             cs.setAlpha(R.id.carrier_group, a)
             header.updateState(QS_HEADER_CONSTRAINT, cs)
+        }
+        if (!customSkin) {
+            lastInsets?.let { updateConstraintsForInsets(header, it) }
         }
     }
 
@@ -641,20 +751,37 @@ constructor(
         if (!customSkin) {
             yasCustomHeaderSuppressed = false
             clock.isClickable = true
+            if (clock.visibility != View.VISIBLE) clock.visibility = View.VISIBLE
+            if (date.visibility != View.VISIBLE) date.visibility = View.VISIBLE
+            if (mShadeCarrierGroup.visibility != View.VISIBLE) {
+                mShadeCarrierGroup.visibility = View.VISIBLE
+            }
+            if (clock.alpha != 1f) clock.alpha = 1f
+            if (date.alpha != 1f) date.alpha = 1f
+            if (mShadeCarrierGroup.alpha != 1f) mShadeCarrierGroup.alpha = 1f
+            if (shadeHeaderSystemIcons.visibility != View.VISIBLE) {
+                shadeHeaderSystemIcons.visibility = View.VISIBLE
+            }
             if (header.translationX != 0f) header.translationX = 0f
             if (header.translationY != 0f) header.translationY = 0f
             if (header.scaleX != 1f) {
                 header.scaleX = 1f
                 header.scaleY = 1f
             }
+            header.resetPivot()
+            if (qsVisible && shadeExpandedFraction >= 0f) {
+                header.alpha = ShadeInterpolation.getContentAlpha(shadeExpandedFraction)
+            }
             header.progress = qsExpandedFraction.coerceIn(0f, 1f)
+            header.requestLayout()
             return
         }
         yasCustomHeaderSuppressed = true
 
         // Custom skins (HyperOS 4 & ColorOS 16) render their own Date / Carrier / Big Clock in
-        // Compose; keep ONLY live AOSP `shade_header_system_icons` (Wi-Fi/Signal/Battery) in
-        // QQS single-row mode (progress = 0f) and place it mathematically on Row 2 right!
+        // Compose; suppress AOSP clock/date/carrier and control `shade_header_system_icons`
+        // (signal/Wi-Fi/battery) explicitly so it never overlaps Control Center hero tiles or
+        // expanded Brightness/Volume overlays.
         if (clock.visibility != View.GONE) clock.visibility = View.GONE
         if (date.visibility != View.GONE) date.visibility = View.GONE
         if (mShadeCarrierGroup.visibility != View.GONE) mShadeCarrierGroup.visibility = View.GONE
@@ -667,60 +794,146 @@ constructor(
         val density = resources.displayMetrics.density
         val iconsTopPx =
             shadeHeaderSystemIcons.top.takeIf { it > 0 } ?: (15f * density).toInt()
-        val qsP = qsExpandedFraction.coerceIn(0f, 1f)
-        val shadeP = if (shadeExpandedFraction >= 0f) shadeExpandedFraction.coerceIn(0f, 1f) else 1f
+        val qsP = if (qsExpandedFraction.isFinite()) qsExpandedFraction.coerceIn(0f, 1f) else 0f
+        val shadeP =
+            if (shadeExpandedFraction.isFinite() && shadeExpandedFraction >= 0f) {
+                shadeExpandedFraction.coerceIn(0f, 1f)
+            } else {
+                1f
+            }
         val isHorizontalSwitch = YasKacaState.isHorizontalSwitching
+        val overlayOrEditActive =
+            YasQsKeyguardGuard.isSecondarySheetOpen.value ||
+                YasQsKeyguardGuard.editSessionActive.value
 
-        // Live-verified RE coordinate alignment (COS_CPH2841: top=34dp; HOS4: top=42dp):
-        // - ColorOS 16: stays locked continuously at y=86dp (alpha=baseAlpha, tx=0) across BOTH
-        //   CC and Notification Shade (0px jump, 0 flicker during horizontal switch!).
-        // - HyperOS 4: belongs to Control Center header (`ControlCenterHeaderView`), so during
-        //   Notif (qsP=0) <-> CC (qsP=1) horizontal switch it smoothly fades & glides horizontally
-        //   in exact lockstep with `HyperOs4ControlCenterRoot` (140dp slide + smooth alpha, NEVER
-        //   hard-snapping on/off!), and during vertical CC pull-down it morphs from top-right!
         if (isColorOs) {
-            val effectiveP =
-                if (!isHorizontalSwitch && YasKacaState.isPullingControlCenter) {
-                    minOf(shadeP, qsP)
+            val cutoutBottomPx =
+                maxOf(
+                    cutout?.safeInsetTop ?: 0,
+                    lastInsets?.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout())?.top
+                        ?: 0,
+                    (40f * density).toInt(),
+                )
+            val sbTopPx =
+                lastInsets?.getInsets(WindowInsets.Type.statusBars())?.top
+                    ?: resources.getDimensionPixelSize(
+                        com.android.internal.R.dimen.status_bar_height
+                    )
+            val iconsCenterY =
+                if (shadeHeaderSystemIcons.height > 0) {
+                    shadeHeaderSystemIcons.top + shadeHeaderSystemIcons.height * 0.5f
                 } else {
-                    shadeP
+                    iconsTopPx + 12f * density
                 }
-            val baseAlpha = (effectiveP / 0.24f).coerceIn(0f, 1f)
-            val targetTy = (86f * density) - iconsTopPx
-            if (header.alpha != baseAlpha) header.alpha = baseAlpha
-            if (header.translationX != 0f) header.translationX = 0f
+
+            val ccTargetTy = cutoutBottomPx + (66f * density) - iconsCenterY
+            val ccShiftPx = (32f * density - header.paddingEnd.toFloat()).coerceAtLeast(0f)
+            val ccTargetTx = if (header.isLayoutRtl) ccShiftPx else -ccShiftPx
+
+            val nsTargetTy = cutoutBottomPx + (67f * density) - iconsCenterY
+            val nsShiftPx = (22f * density - header.paddingEnd.toFloat()).coerceAtLeast(0f)
+            val nsTargetTx = if (header.isLayoutRtl) nsShiftPx else -nsShiftPx
+
+            val showingControlCenter =
+                !isHorizontalSwitch && (YasKacaState.isPullingControlCenter || qsP > 0.02f)
+
+            val rawAlpha: Float
+            val rawTy: Float
+            val rawTx: Float
+            if (overlayOrEditActive) {
+                rawAlpha = 0f
+                rawTy = ccTargetTy
+                rawTx = ccTargetTx
+            } else if (isHorizontalSwitch) {
+                val t = qsP.coerceIn(0f, 1f)
+                rawAlpha = (shadeP / 0.24f).coerceIn(0f, 1f)
+                rawTy = nsTargetTy + (ccTargetTy - nsTargetTy) * t
+                rawTx = nsTargetTx + (ccTargetTx - nsTargetTx) * t
+            } else if (showingControlCenter) {
+                rawAlpha = (minOf(shadeP, qsP) / 0.24f).coerceIn(0f, 1f)
+                rawTy = ccTargetTy
+                rawTx = ccTargetTx
+            } else {
+                rawAlpha = (shadeP / 0.24f).coerceIn(0f, 1f)
+                rawTy = nsTargetTy
+                rawTx = nsTargetTx
+            }
+
+            val targetAlpha = if (rawAlpha.isFinite()) rawAlpha.coerceIn(0f, 1f) else 0f
+            val targetTy = if (rawTy.isFinite()) rawTy else 0f
+            val targetTx = if (rawTx.isFinite()) rawTx else 0f
+
+            val iconsVis = if (targetAlpha > 0.01f) View.VISIBLE else View.INVISIBLE
+            if (shadeHeaderSystemIcons.visibility != iconsVis) {
+                shadeHeaderSystemIcons.visibility = iconsVis
+            }
+            if (header.alpha != targetAlpha) header.alpha = targetAlpha
+            if (header.translationX != targetTx) header.translationX = targetTx
             if (header.translationY != targetTy) header.translationY = targetTy
             if (header.scaleX != 1f) {
                 header.scaleX = 1f
                 header.scaleY = 1f
             }
         } else {
+            val sbTopPx =
+                lastInsets?.getInsets(WindowInsets.Type.statusBars())?.top
+                    ?: resources.getDimensionPixelSize(
+                        com.android.internal.R.dimen.status_bar_height
+                    )
+            val iconsCenterY =
+                if (shadeHeaderSystemIcons.height > 0) {
+                    shadeHeaderSystemIcons.top + shadeHeaderSystemIcons.height * 0.5f
+                } else {
+                    iconsTopPx + 12f * density
+                }
+
             val verticalPull = minOf(shadeP, qsP)
+            val rawPullEased = YasKacaController.verticalMorphProgress(verticalPull)
+            val pullEased = if (rawPullEased.isFinite()) rawPullEased.coerceIn(0f, 1f) else 0f
             val ccReveal =
-                if (isHorizontalSwitch) {
-                    ((qsP - 0.04f) / 0.32f).coerceIn(0f, 1f)
+                if (overlayOrEditActive) {
+                    0f
+                } else if (isHorizontalSwitch) {
+                    YasKacaController.horizontalCcReveal(qsP)
                 } else if (YasKacaState.isPullingControlCenter || qsP > 0.04f) {
-                    (verticalPull / 0.24f).coerceIn(0f, 1f)
+                    pullEased
                 } else {
                     0f
                 }
-            val smoothAlpha = ccReveal.coerceIn(0f, 1f)
+            val smoothAlpha = if (ccReveal.isFinite()) ccReveal.coerceIn(0f, 1f) else 0f
+            val iconsVis = if (smoothAlpha > 0.01f) View.VISIBLE else View.INVISIBLE
+            if (shadeHeaderSystemIcons.visibility != iconsVis) {
+                shadeHeaderSystemIcons.visibility = iconsVis
+            }
             val isRtl = header.isLayoutRtl
             val enterSign = if (YasKacaState.qsConfig.swapSplitSides == isRtl) 1f else -1f
-            val targetTx =
-                if (isHorizontalSwitch) (1f - ccReveal) * enterSign * (140f * density) else 0f
-            val pullP = (verticalPull / 0.45f).coerceIn(0f, 1f)
-            val pullInv = 1f - pullP
-            val pullEased = 1f - pullInv * pullInv * pullInv
+            val endShiftPx = (20f * density - header.paddingEnd.toFloat()).coerceAtLeast(0f)
+            val baseTx = if (isRtl) endShiftPx else -endShiftPx
+            val rawTx =
+                if (isHorizontalSwitch) {
+                    baseTx + (1f - smoothAlpha) * enterSign * (140f * density)
+                } else {
+                    baseTx
+                }
             val pullOffsetY = if (!isHorizontalSwitch) (1f - pullEased) * (-16f * density) else 0f
-            val targetTy = (66f * density) - iconsTopPx + pullOffsetY
-            val targetScale = if (!isHorizontalSwitch) 0.78f + 0.22f * pullEased else 1f
+            // HyperOs4Header sits below WindowInsets.statusBars (sbTopPx) with 125dp height and
+            // 10dp bottom padding; its 14sp bold date row (BottomStart) centers at sbTopPx + 105dp,
+            // cleanly above the hero connectivity cards starting at sbTopPx + 139dp.
+            val rawTy = sbTopPx + (105f * density) - iconsCenterY + pullOffsetY
+            val rawScale = if (!isHorizontalSwitch) 0.78f + 0.22f * pullEased else 1f
+            val rawPivotX = if (isRtl) 0f else header.width.toFloat()
+
+            val targetTx = if (rawTx.isFinite()) rawTx else 0f
+            val targetTy = if (rawTy.isFinite()) rawTy else 0f
+            val targetScale = if (rawScale.isFinite()) rawScale else 1f
+            val targetPivotX = if (rawPivotX.isFinite()) rawPivotX else 0f
+            val targetPivotY = if (iconsCenterY.isFinite()) iconsCenterY else 0f
 
             if (header.alpha != smoothAlpha) header.alpha = smoothAlpha
             if (header.translationX != targetTx) header.translationX = targetTx
             if (header.translationY != targetTy) header.translationY = targetTy
-            header.pivotX = if (isRtl) 0f else header.width.toFloat()
-            header.pivotY = (66f * density)
+            header.pivotX = targetPivotX
+            header.pivotY = targetPivotY
             if (header.scaleX != targetScale) {
                 header.scaleX = targetScale
                 header.scaleY = targetScale

@@ -5,19 +5,27 @@
 
 package com.android.systemui.yasvara.ui
 
+import android.graphics.RuntimeShader
 import android.service.quicksettings.Tile
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Remove
@@ -54,18 +63,32 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -82,6 +105,9 @@ import com.android.systemui.yasvara.qs.LocalYasBlurRegionCollector
 import com.android.systemui.yasvara.qs.hyperos4.resolveTileIcon
 import com.android.systemui.yasvara.qs.yasGlassRegion
 import com.android.systemui.yasvara.skin.LocalYasSkinTokens
+import com.android.systemui.yasvara.skin.YasActiveSurfaceStyle
+import com.android.systemui.yasvara.theme.YasHyperColorModes
+import kotlin.math.PI
 import kotlinx.coroutines.launch
 
 /**
@@ -195,9 +221,27 @@ private fun YasHeroCard(
             hasGlass = hasGlass,
             monet = MaterialTheme.colorScheme,
         )
+    val semantic = tokens.semanticAccentFor(tile.spec.spec)
+    val isColorOs = heroBadgeStyle || tokens.id == "coloros"
     val cardBgTarget =
         if (heroBadgeStyle) {
-            if (hasGlass) tokens.inactiveGlassSurface else tokens.inactiveSurface
+            when {
+                isUnavailable -> Color.White.copy(alpha = 0.12f)
+                isActive && hasGlass -> semantic.copy(alpha = 0.24f)
+                isActive -> semantic.copy(alpha = 0.30f)
+                hasGlass -> Color.White.copy(alpha = 0.18f)
+                else -> Color.White.copy(alpha = 0.22f)
+            }
+        } else if (isColorOs) {
+            when {
+                isUnavailable -> Color.White.copy(alpha = 0.12f)
+                !isActive -> Color.White.copy(alpha = if (hasGlass) 0.18f else 0.22f)
+                colorMode != YasHyperColorModes.YASVARA_MONET &&
+                    colorMode != YasHyperColorModes.HYPEROS_CLASSIC &&
+                    tokens.activeStyle == YasActiveSurfaceStyle.LIGHT_PILL_COLORED_ICON ->
+                    Color.White.copy(alpha = 0.92f)
+                else -> colors.container
+            }
         } else {
             colors.container
         }
@@ -217,7 +261,6 @@ private fun YasHeroCard(
         )
     val corner = tokens.cardCornerRadius.coerceAtMost(tokens.heroCardHeight / 2)
     val shape = RoundedCornerShape(corner)
-    val semantic = tokens.semanticAccentFor(tile.spec.spec)
 
     Expandable(
         color = Color.Transparent,
@@ -234,10 +277,20 @@ private fun YasHeroCard(
                     .yasGlassRegion(cornerRadius = corner)
                     .clip(shape)
                     .background(animatedBg)
-                    .border(
-                        width = if (isActive && !heroBadgeStyle) 1.dp else 0.75.dp,
-                        color = if (isActive && !heroBadgeStyle) tokens.activeBorder else tokens.luminousBorder,
-                        shape = shape,
+                    .then(
+                        if (isColorOs) {
+                            Modifier.border(
+                                width = 0.85.dp,
+                                brush = ColorOsMixColorTokens.specularRimBrush(isActive),
+                                shape = shape,
+                            )
+                        } else {
+                            Modifier.border(
+                                width = if (isActive && !heroBadgeStyle) 1.dp else 0.75.dp,
+                                color = if (isActive && !heroBadgeStyle) tokens.activeBorder else tokens.luminousBorder,
+                                shape = shape,
+                            )
+                        }
                     )
                     .combinedClickable(
                         interactionSource = interactionSource,
@@ -264,18 +317,28 @@ private fun YasHeroCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 // Left icon hit zone: instant ON/OFF toggle for dual-target connectivity cards!
-                val badgeBg =
-                    when {
-                        !heroBadgeStyle -> Color.Transparent
-                        isActive -> Color(0xF5FFFFFF)
-                        else -> Color(0x28FFFFFF)
-                    }
-                val iconTint =
-                    when {
-                        heroBadgeStyle && isActive -> semantic
-                        heroBadgeStyle -> Color.White
-                        else -> colors.icon
-                    }
+                val badgeBg by
+                    animateColorAsState(
+                        targetValue =
+                            when {
+                                !heroBadgeStyle -> Color.Transparent
+                                isActive -> Color.White.copy(alpha = 0.92f)
+                                else -> Color.White.copy(alpha = 0.18f)
+                            },
+                        animationSpec = tokens.stateColorSpring,
+                        label = "YasHeroBadgeBg",
+                    )
+                val iconTint by
+                    animateColorAsState(
+                        targetValue =
+                            when {
+                                heroBadgeStyle && isActive -> semantic
+                                heroBadgeStyle -> Color.White
+                                else -> colors.icon
+                            },
+                        animationSpec = tokens.stateColorSpring,
+                        label = "YasHeroIconTint",
+                    )
                 Box(
                     modifier =
                         Modifier.size(if (heroBadgeStyle) 44.dp else 36.dp)
@@ -315,12 +378,20 @@ private fun YasHeroCard(
                             ?: if (isActive) "On" else "Off"
                     Text(
                         text = subtitle,
-                        color = if (heroBadgeStyle) Color(0xB3FFFFFF) else colors.subtitle,
+                        color = if (heroBadgeStyle) Color(0xCCFFFFFF) else colors.subtitle,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.basicMarquee(iterations = 1),
+                    )
+                }
+                if (uiState.handlesToggleClick) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = if (heroBadgeStyle) Color(0x88FFFFFF) else colors.subtitle,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -423,9 +494,24 @@ fun YasSkinTileCell(
             hasGlass = hasGlass,
             monet = MaterialTheme.colorScheme,
         )
+    val isColorOs = tokens.id == "coloros"
+    val tileBgTarget =
+        if (isColorOs) {
+            when {
+                isUnavailable -> Color(0x26121622)
+                !isActive -> if (hasGlass) Color(0x3B121622) else Color(0x4A141824)
+                colorMode != YasHyperColorModes.YASVARA_MONET &&
+                    colorMode != YasHyperColorModes.HYPEROS_CLASSIC &&
+                    tokens.activeStyle == YasActiveSurfaceStyle.LIGHT_PILL_COLORED_ICON ->
+                    Color.White.copy(alpha = 0.88f)
+                else -> colors.container
+            }
+        } else {
+            colors.container
+        }
     val animatedBg by
         animateColorAsState(
-            targetValue = colors.container,
+            targetValue = tileBgTarget,
             animationSpec = tokens.stateColorSpring,
             label = "YasTileBg",
         )
@@ -443,11 +529,15 @@ fun YasSkinTileCell(
             animationSpec = if (pressed) tokens.pressDownSpring else tokens.pressSpring,
             label = "YasTileScale",
         )
-    // Tactile icon pop on active <-> inactive state morph (`COUI` & `HyperOS` tile toggle feedback)
+    // Tactile icon pop ONLY on actual active <-> inactive toggle (never shrink on initial open)
     val iconStateScale = remember { androidx.compose.animation.core.Animatable(1f) }
+    var lastActiveState by remember { mutableStateOf(isActive) }
     androidx.compose.runtime.LaunchedEffect(isActive) {
-        iconStateScale.snapTo(0.84f)
-        iconStateScale.animateTo(1f, tokens.pressSpring)
+        if (lastActiveState != isActive) {
+            lastActiveState = isActive
+            iconStateScale.snapTo(0.82f)
+            iconStateScale.animateTo(1f, tokens.pressSpring)
+        }
     }
     val tileHeight = cellSize * tokens.tileHeightRatio
     val corner = tokens.tileCornerRadius.coerceAtMost(minOf(cellSize, tileHeight) / 2)
@@ -457,7 +547,7 @@ fun YasSkinTileCell(
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isColorOs) 4.dp else 6.dp),
     ) {
         Expandable(
             color = Color.Transparent,
@@ -482,9 +572,41 @@ fun YasSkinTileCell(
                         .yasGlassRegion(cornerRadius = corner)
                         .clip(shape)
                         .background(animatedBg)
+                        .then(
+                            if (isColorOs && !isActive) {
+                                Modifier.drawBehind {
+                                    drawRect(
+                                        color = Color.White.copy(alpha = 0.14f),
+                                        blendMode = androidx.compose.ui.graphics.BlendMode.Overlay,
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .border(
-                            width = 0.75.dp,
-                            color = if (isActive) tokens.activeBorder else tokens.luminousBorder,
+                            width = if (isColorOs) 0.95.dp else if (isActive) 0.9.dp else 0.75.dp,
+                            brush =
+                                if (isColorOs) {
+                                    ColorOsMixColorTokens.specularRimBrush(isActive)
+                                } else {
+                                    Brush.verticalGradient(
+                                        colors =
+                                            if (isActive) {
+                                                listOf(
+                                                    tokens.activeBorder,
+                                                    tokens.activeBorder.copy(alpha = 0.35f),
+                                                    tokens.activeBorder.copy(alpha = 0.65f),
+                                                )
+                                            } else {
+                                                listOf(
+                                                    tokens.luminousBorder,
+                                                    tokens.luminousBorder.copy(alpha = 0.22f),
+                                                    tokens.luminousBorder.copy(alpha = 0.45f),
+                                                )
+                                            }
+                                    )
+                                },
                             shape = shape,
                         )
                         .combinedClickable(
@@ -605,8 +727,14 @@ fun YasSkinEditModeOverlay(
         }
     }
 
+    val isColorOs = tokens.id == "coloros"
     val safeCols = columns.coerceIn(3, 5)
-    val sectionBg = if (hasGlass) Color(0x28000000) else Color(0x9912151B)
+    val sectionBg =
+        when {
+            isColorOs -> Color.White.copy(alpha = if (hasGlass) 0.16f else 0.22f)
+            hasGlass -> Color(0x28000000)
+            else -> Color(0x9912151B)
+        }
     val sectionShape = RoundedCornerShape(tokens.detailSheetCornerRadius.coerceAtMost(28.dp))
 
     Column(
@@ -701,7 +829,17 @@ fun YasSkinEditModeOverlay(
                     .yasGlassRegion(cornerRadius = 20.dp)
                     .clip(wordlessShape)
                     .background(sectionBg)
-                    .border(0.75.dp, tokens.luminousBorder, wordlessShape)
+                    .then(
+                        if (isColorOs) {
+                            Modifier.border(
+                                0.85.dp,
+                                ColorOsMixColorTokens.specularRimBrush(isActive = false),
+                                wordlessShape,
+                            )
+                        } else {
+                            Modifier.border(0.75.dp, tokens.luminousBorder, wordlessShape)
+                        }
+                    )
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onToggleWordless()
@@ -746,7 +884,17 @@ fun YasSkinEditModeOverlay(
                     .yasGlassRegion(cornerRadius = 24.dp)
                     .clip(sectionShape)
                     .background(sectionBg)
-                    .border(0.75.dp, tokens.luminousBorder, sectionShape)
+                    .then(
+                        if (isColorOs) {
+                            Modifier.border(
+                                0.85.dp,
+                                ColorOsMixColorTokens.specularRimBrush(isActive = false),
+                                sectionShape,
+                            )
+                        } else {
+                            Modifier.border(0.75.dp, tokens.luminousBorder, sectionShape)
+                        }
+                    )
                     .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -803,7 +951,17 @@ fun YasSkinEditModeOverlay(
                         .yasGlassRegion(cornerRadius = 24.dp)
                         .clip(sectionShape)
                         .background(sectionBg)
-                        .border(0.75.dp, tokens.luminousBorder, sectionShape)
+                        .then(
+                        if (isColorOs) {
+                            Modifier.border(
+                                0.85.dp,
+                                ColorOsMixColorTokens.specularRimBrush(isActive = false),
+                                sectionShape,
+                            )
+                        } else {
+                            Modifier.border(0.75.dp, tokens.luminousBorder, sectionShape)
+                        }
+                    )
                         .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -847,6 +1005,7 @@ private fun EditTileSectionGrid(
     onBadgeTap: (EditTileViewModel) -> Unit,
 ) {
     val tokens = LocalYasSkinTokens.current
+    val isColorOs = tokens.id == "coloros"
     val rows = remember(tiles, columns) { tiles.chunked(columns) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -908,20 +1067,31 @@ private fun EditTileSectionGrid(
                                                 if (isSelected) {
                                                     tokens.accentBlue.copy(alpha = 0.60f)
                                                 } else if (isActiveSection) {
-                                                    Color(0x36FFFFFF)
+                                                    if (isColorOs) Color.White.copy(alpha = 0.22f) else Color(0x36FFFFFF)
                                                 } else {
-                                                    Color(0x1EFFFFFF)
+                                                    if (isColorOs) Color.White.copy(alpha = 0.16f) else Color(0x1EFFFFFF)
                                                 }
                                             )
-                                            .border(
-                                                width = if (isSelected) 2.dp else 0.75.dp,
-                                                color =
-                                                    if (isSelected) {
-                                                        Color.White
-                                                    } else {
-                                                        tokens.luminousBorder
-                                                    },
-                                                shape = shape,
+                                            .then(
+                                                if (isSelected) {
+                                                    Modifier.border(
+                                                        width = 2.dp,
+                                                        color = Color.White,
+                                                        shape = shape,
+                                                    )
+                                                } else if (isColorOs) {
+                                                    Modifier.border(
+                                                        width = 0.85.dp,
+                                                        brush = ColorOsMixColorTokens.specularRimBrush(isActive = false),
+                                                        shape = shape,
+                                                    )
+                                                } else {
+                                                    Modifier.border(
+                                                        width = 0.75.dp,
+                                                        color = tokens.luminousBorder,
+                                                        shape = shape,
+                                                    )
+                                                }
                                             )
                                             .clickable { onTileTap(tile) },
                                     contentAlignment = Alignment.Center,
@@ -991,3 +1161,473 @@ private fun EditTileSectionGrid(
         }
     }
 }
+
+/**
+ * ColorOS 16 translucent frosted liquid-glass surface tint tokens for Active/Inactive Light and
+ * Dark themes, diagonal top-left-to-bottom-right specular rim highlights (`GradientStrokeShader`),
+ * and top-down inner glow sheen (`MixColorTileInnerShadowAdapter`).
+ */
+object ColorOsMixColorTokens {
+    val ActiveLuminosityLight: Color = Color.White.copy(alpha = 0.88f)
+    val ActiveColorDodgeDark: Color = Color.White.copy(alpha = 0.14f)
+
+    val InactiveLuminosityDark: Color = Color(0x3B121622)
+    val InactiveColorDodgeLight: Color = Color(0x2E181E2C)
+
+    val SpecularRimActive: Color = Color(0x99FFFFFF)
+    val SpecularRimInactive: Color = Color(0x80FFFFFF)
+
+    internal val TopInnerGlowHeight: Dp = 13.dp
+    internal const val TopInnerGlowAlphaDark: Float = 0.10f
+    internal const val TopInnerGlowAlphaLight: Float = 0.16f
+
+    private val SpecularRimBrushActive: Brush =
+        Brush.linearGradient(
+            0.00f to Color(0x99FFFFFF),
+            0.30f to Color(0x24FFFFFF),
+            0.50f to Color(0x08FFFFFF),
+            0.70f to Color(0x24FFFFFF),
+            1.00f to Color(0x99FFFFFF),
+            start = Offset.Zero,
+            end = Offset.Infinite,
+        )
+
+    private val SpecularRimBrushInactive: Brush =
+        Brush.linearGradient(
+            0.00f to Color(0x80FFFFFF),
+            0.26f to Color(0x1EFFFFFF),
+            0.50f to Color(0x05FFFFFF),
+            0.76f to Color(0x22FFFFFF),
+            1.00f to Color(0x73FFFFFF),
+            start = Offset.Zero,
+            end = Offset.Infinite,
+        )
+
+    internal val FrostedSheenBrush: Brush =
+        Brush.linearGradient(
+            colors =
+                listOf(
+                    Color.White.copy(alpha = 0.08f),
+                    Color.Transparent,
+                ),
+            start = Offset.Zero,
+            end = Offset.Infinite,
+        )
+
+    fun specularRimBrush(isActive: Boolean): Brush =
+        if (isActive) SpecularRimBrushActive else SpecularRimBrushInactive
+
+    internal fun topInnerGlowBrush(isDark: Boolean, endY: Float): Brush {
+        val peakAlpha = if (isDark) TopInnerGlowAlphaDark else TopInnerGlowAlphaLight
+        return Brush.verticalGradient(
+            0.00f to Color.White.copy(alpha = peakAlpha),
+            0.50f to Color.White.copy(alpha = peakAlpha * 0.35f),
+            1.00f to Color.Transparent,
+            startY = 0f,
+            endY = endY.coerceAtLeast(1f),
+        )
+    }
+}
+
+/**
+ * ColorOS 16 AGSL [RuntimeShader] rendering the 2-stage liquid-glass optical fill +
+ * `GradientStrokeEffect` dual-pole 135°/315° (`powVal = 10`) specular rim in a single GPU pass.
+ */
+object ColorOsAgslLiquidGlass {
+    internal val OverlayLiftColor: Color = Color(0x24FFFFFF)
+    internal val FallbackInactiveDark: Color = Color(0x4A141824)
+    internal val FallbackInactiveLight: Color = Color(0x42FFFFFF)
+
+    internal val RimColorInactiveDark: Color = Color(0xA5FFFFFF)
+    internal val RimColorInactiveLight: Color = Color(0xD8FFFFFF)
+    internal val RimColorActive: Color = Color(0xC4FFFFFF)
+
+    internal const val ALPHA_NEAR_INACTIVE_DARK: Float = 0.35f
+    internal const val ALPHA_FAR_INACTIVE_DARK: Float = 0.40f
+    internal const val ALPHA_NEAR_INACTIVE_LIGHT: Float = 0.25f
+    internal const val ALPHA_FAR_INACTIVE_LIGHT: Float = 0.60f
+    internal const val ALPHA_NEAR_ACTIVE: Float = 0.50f
+    internal const val ALPHA_FAR_ACTIVE: Float = 0.50f
+
+    internal const val SHADER_SOURCE: String = """
+        uniform float2 uSize;
+        uniform float uRadius;
+        uniform float uStrokeWidth;
+        uniform float4 uFillColor;
+        uniform float4 uRimColor;
+        uniform float uAlphaNear;
+        uniform float uAlphaFar;
+        uniform float uSheenStrength;
+
+        float sdRoundedBox(float2 p, float2 b, float r) {
+            float2 q = abs(p) - b + float2(r);
+            return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+        }
+
+        half4 main(float2 fragCoord) {
+            float2 safeSize = max(uSize, float2(1.0));
+            float2 halfSize = safeSize * 0.5;
+            float r = min(uRadius, min(halfSize.x, halfSize.y));
+            float2 p = fragCoord - halfSize;
+            float d = sdRoundedBox(p, halfSize, r);
+
+            float insideMask = 1.0 - smoothstep(-0.75, 0.75, d);
+            if (insideMask <= 0.001) {
+                return half4(0.0);
+            }
+
+            float2 uv = clamp(fragCoord / safeSize, 0.0, 1.0);
+
+            // Stage 1: Frosted depth gradient + LUMINOSITY/DODGE_BG calibrated optical tint
+            float topSheen = pow(clamp(1.0 - uv.y, 0.0, 1.0), 2.4);
+            float diagSheen = pow(clamp(1.0 - (uv.x * 0.45 + uv.y * 0.55), 0.0, 1.0), 2.0);
+            float sheen = (topSheen * 0.65 + diagSheen * 0.35) * uSheenStrength;
+            float depthGrad = mix(1.04, 0.94, uv.y);
+
+            float3 fillRgb = clamp(uFillColor.rgb * depthGrad + float3(sheen), 0.0, 1.0);
+            float fillAlpha = clamp(uFillColor.a + sheen * 0.55, 0.0, 1.0);
+
+            // Stage 2: ColorOS 16 GradientStrokeEffect dual-pole 135°/315° powVal=10 specular rim
+            float strokeW = max(uStrokeWidth, 1.0);
+            float borderBand = insideMask * smoothstep(-strokeW - 0.75, -strokeW + 0.5, d);
+
+            float2 normPos = p / max(halfSize, float2(1.0));
+            float2 dir = normPos / max(length(normPos), 0.0001);
+            float2 lightDir135 = float2(-0.70710678, -0.70710678);
+            float dDot = dot(dir, lightDir135);
+            float poleFactor = pow(abs(dDot), 10.0);
+            float poleAlpha = dDot >= 0.0 ? uAlphaNear : uAlphaFar;
+
+            float rimIntensity = clamp(0.14 + poleFactor * 0.86, 0.0, 1.0);
+            float rimAlpha = clamp(uRimColor.a * poleAlpha * rimIntensity * borderBand, 0.0, 1.0);
+
+            float fillA = fillAlpha * insideMask;
+            float3 fillPremul = fillRgb * fillA;
+            float3 rimPremul = uRimColor.rgb * rimAlpha;
+
+            float3 outRgb = rimPremul + fillPremul * (1.0 - rimAlpha);
+            float outA = rimAlpha + fillA * (1.0 - rimAlpha);
+            return half4(outRgb, outA);
+        }
+    """
+}
+
+/**
+ * Zero-allocation AGSL liquid-glass surface modifier for ColorOS 16 cards, pills, and sub-tiles.
+ * Caches [RuntimeShader] and [ShaderBrush] across frames, updating only scalar uniforms inside
+ * `drawBehind`, with graceful fallback to [ColorOsMixColorTokens] in preview/software rendering.
+ */
+fun Modifier.colorOsAgslGlassSurface(
+    cornerRadius: Dp,
+    isActive: Boolean = false,
+    isDarkTheme: Boolean = true,
+    hasBackdropBlur: Boolean = true,
+): Modifier =
+    composed {
+        val shader = remember {
+            runCatching { RuntimeShader(ColorOsAgslLiquidGlass.SHADER_SOURCE) }.getOrNull()
+        }
+        val shaderBrush = remember(shader) { shader?.let { ShaderBrush(it) } }
+        val fallbackStrokeWidthPx = with(LocalDensity.current) { 1.dp.toPx() }
+        val fallbackStroke = remember(fallbackStrokeWidthPx) { Stroke(width = fallbackStrokeWidthPx) }
+
+        val fillColor =
+            when {
+                isActive -> ColorOsMixColorTokens.ActiveLuminosityLight
+                isDarkTheme ->
+                    if (hasBackdropBlur) ColorOsMixColorTokens.InactiveLuminosityDark
+                    else ColorOsAgslLiquidGlass.FallbackInactiveDark
+                else ->
+                    if (hasBackdropBlur) ColorOsMixColorTokens.InactiveColorDodgeLight
+                    else ColorOsAgslLiquidGlass.FallbackInactiveLight
+            }
+        val rimColor =
+            when {
+                isActive -> ColorOsAgslLiquidGlass.RimColorActive
+                isDarkTheme -> ColorOsAgslLiquidGlass.RimColorInactiveDark
+                else -> ColorOsAgslLiquidGlass.RimColorInactiveLight
+            }
+        val alphaNear =
+            when {
+                isActive -> ColorOsAgslLiquidGlass.ALPHA_NEAR_ACTIVE
+                isDarkTheme -> ColorOsAgslLiquidGlass.ALPHA_NEAR_INACTIVE_DARK
+                else -> ColorOsAgslLiquidGlass.ALPHA_NEAR_INACTIVE_LIGHT
+            }
+        val alphaFar =
+            when {
+                isActive -> ColorOsAgslLiquidGlass.ALPHA_FAR_ACTIVE
+                isDarkTheme -> ColorOsAgslLiquidGlass.ALPHA_FAR_INACTIVE_DARK
+                else -> ColorOsAgslLiquidGlass.ALPHA_FAR_INACTIVE_LIGHT
+            }
+        val sheenStrength =
+            when {
+                isActive -> 0.06f
+                isDarkTheme -> 0.10f
+                else -> 0.16f
+            }
+
+        this.drawBehind {
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f) return@drawBehind
+            val radiusPx = cornerRadius.toPx().coerceAtMost(minOf(w, h) * 0.5f)
+            if (shader != null && shaderBrush != null) {
+                if (hasBackdropBlur && !isActive) {
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.04f),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        blendMode = BlendMode.SrcOver,
+                    )
+                }
+                val strokePx = 1.05.dp.toPx().coerceAtLeast(1f)
+                shader.setFloatUniform("uSize", w, h)
+                shader.setFloatUniform("uRadius", radiusPx)
+                shader.setFloatUniform("uStrokeWidth", strokePx)
+                shader.setFloatUniform(
+                    "uFillColor",
+                    fillColor.red,
+                    fillColor.green,
+                    fillColor.blue,
+                    fillColor.alpha,
+                )
+                shader.setFloatUniform(
+                    "uRimColor",
+                    rimColor.red,
+                    rimColor.green,
+                    rimColor.blue,
+                    rimColor.alpha,
+                )
+                shader.setFloatUniform("uAlphaNear", alphaNear)
+                shader.setFloatUniform("uAlphaFar", alphaFar)
+                shader.setFloatUniform("uSheenStrength", sheenStrength)
+                drawRect(brush = shaderBrush)
+            } else {
+                drawRoundRect(
+                    color =
+                        if (isActive) ColorOsMixColorTokens.ActiveLuminosityLight
+                        else ColorOsMixColorTokens.InactiveLuminosityDark,
+                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                )
+                if (hasBackdropBlur && !isActive) {
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.04f),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        blendMode = BlendMode.SrcOver,
+                    )
+                }
+                drawRoundRect(
+                    brush = ColorOsMixColorTokens.specularRimBrush(isActive),
+                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                    style = fallbackStroke,
+                )
+            }
+        }
+    }
+
+/**
+ * ColorOS 16 translucent frosted liquid-glass surface combining luminous frosted glass tint,
+ * subtle top-down white inner glow sheen, live blur region registration, and diagonal specular rim
+ * border fading to 0% alpha along the mid-sides.
+ */
+@Composable
+fun ColorOsMixColorSurface(
+    isActive: Boolean,
+    cornerRadius: Dp,
+    modifier: Modifier = Modifier,
+    isDark: Boolean = isSystemInDarkTheme(),
+    enableGlassRegion: Boolean = true,
+    borderWidth: Dp = 0.95.dp,
+    contentAlignment: Alignment = Alignment.Center,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    val baseLayerColor =
+        when {
+            isActive -> ColorOsMixColorTokens.ActiveLuminosityLight
+            isDark -> ColorOsMixColorTokens.InactiveLuminosityDark
+            else -> ColorOsMixColorTokens.InactiveColorDodgeLight
+        }
+    val rimBrush = ColorOsMixColorTokens.specularRimBrush(isActive)
+    val topGlowHeightPx =
+        with(LocalDensity.current) { ColorOsMixColorTokens.TopInnerGlowHeight.toPx() }
+    val topGlowBrush =
+        remember(isDark, topGlowHeightPx) {
+            ColorOsMixColorTokens.topInnerGlowBrush(isDark = isDark, endY = topGlowHeightPx)
+        }
+
+    Box(
+        modifier =
+            modifier
+                .then(
+                    if (enableGlassRegion) {
+                        Modifier.yasGlassRegion(cornerRadius = cornerRadius)
+                    } else {
+                        Modifier
+                    }
+                )
+                .clip(shape)
+                .drawBehind {
+                    // Layer 1: translucent deep glass tint so colorful blurred wallpaper glows through.
+                    drawRect(color = baseLayerColor)
+                    if (!isActive) {
+                        // Layer 1b: Subtle SrcOver luminous lift (avoids BlendMode.Overlay pop
+                        // when ancestor graphicsLayer exits offscreen alpha buffer at alpha=1f).
+                        drawRect(
+                            color = Color.White.copy(alpha = if (isDark) 0.05f else 0.07f),
+                            blendMode = androidx.compose.ui.graphics.BlendMode.SrcOver,
+                        )
+                    }
+                    // Layer 2: subtle top-down white inner glow sheen over the top ~13dp.
+                    drawRect(
+                        brush = topGlowBrush,
+                        size = Size(size.width, minOf(size.height, topGlowHeightPx)),
+                    )
+                }
+                .border(width = borderWidth, brush = rimBrush, shape = shape),
+        contentAlignment = contentAlignment,
+        content = content,
+    )
+}
+
+private fun couiSpring(response: Float, bounce: Float): SpringSpec<Float> {
+    val omega = (2.0 * PI / response.coerceAtLeast(0.05f)).toFloat()
+    return spring(
+        dampingRatio = (1f - bounce).coerceIn(0.1f, 2f),
+        stiffness = omega * omega,
+    )
+}
+
+/**
+ * ColorOS 16 COUI press feedback modifier operating strictly in `graphicsLayer` (0 recompositions
+ * per frame):
+ * - Jelly (`isWidePill = false`): press `(response=0.25, bounce=0.0)`, release `(response=0.5, bounce=0.6)`.
+ * - Candy (`isWidePill = true`): press `(response=0.30, bounce=0.0)`, release `(response=0.5, bounce=0.5)`.
+ */
+fun Modifier.couiPressFeedback(
+    isWidePill: Boolean = false,
+    enabled: Boolean = true,
+    scaleDown: Float = if (isWidePill) 0.96f else 0.92f,
+): Modifier =
+    composed {
+        val scaleAnim = remember { Animatable(1f) }
+        val scope = rememberCoroutineScope()
+        val pressSpec =
+            remember(isWidePill) {
+                if (isWidePill) {
+                    couiSpring(response = 0.3f, bounce = 0f)
+                } else {
+                    couiSpring(response = 0.25f, bounce = 0f)
+                }
+            }
+        val releaseSpec =
+            remember(isWidePill) {
+                if (isWidePill) {
+                    couiSpring(response = 0.5f, bounce = 0.5f)
+                } else {
+                    couiSpring(response = 0.5f, bounce = 0.6f)
+                }
+            }
+        this.pointerInput(enabled, isWidePill, scaleDown) {
+            if (!enabled) return@pointerInput
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                scope.launch { scaleAnim.animateTo(scaleDown, pressSpec) }
+                try {
+                    do {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                    } while (event.changes.any { it.pressed })
+                } finally {
+                    scope.launch { scaleAnim.animateTo(1f, releaseSpec) }
+                }
+            }
+        }.graphicsLayer {
+            val s = scaleAnim.value
+            scaleX = s
+            scaleY = s
+        }
+    }
+
+/**
+ * HyperOS 4 Bionics surface tokens: exact `3px` bloom rim highlight and Folme release spring.
+ */
+object HyperOs4BionicsTokens {
+    const val BLOOM_RIM_WIDTH_PX: Float = 3f
+    const val FOLME_PRESS_SCALE_DOWN: Float = 0.94f
+    const val FOLME_RELEASE_DAMPING_RATIO: Float = 0.7f
+    const val FOLME_RELEASE_STIFFNESS: Float = 247f
+
+    val BloomRimTopHighlight: Color = Color(0xD8FFFFFF)
+    val BloomRimMidHighlight: Color = Color(0x38FFFFFF)
+    val BloomRimBottomGlow: Color = Color(0x66FFFFFF)
+
+    fun bloomRimBrush(isActive: Boolean = false): Brush {
+        val peakAlpha = if (isActive) 0.92f else 0.85f
+        return Brush.verticalGradient(
+            colors =
+                listOf(
+                    BloomRimTopHighlight.copy(alpha = peakAlpha),
+                    BloomRimMidHighlight,
+                    BloomRimBottomGlow,
+                )
+        )
+    }
+}
+
+/**
+ * HyperOS 4 Folme press feedback modifier (`scaleDown = 0.94f`, release spring
+ * `dampingRatio = 0.7f, stiffness = 247f`) operating strictly in `graphicsLayer` with 0
+ * recompositions per frame.
+ */
+fun Modifier.hyperOsFolmePress(
+    scaleDown: Float = HyperOs4BionicsTokens.FOLME_PRESS_SCALE_DOWN,
+    enabled: Boolean = true,
+): Modifier =
+    composed {
+        val scaleAnim = remember { Animatable(1f) }
+        val scope = rememberCoroutineScope()
+        val pressSpec = remember { spring<Float>(dampingRatio = 0.85f, stiffness = 987f) }
+        val releaseSpec =
+            remember {
+                spring<Float>(
+                    dampingRatio = HyperOs4BionicsTokens.FOLME_RELEASE_DAMPING_RATIO,
+                    stiffness = HyperOs4BionicsTokens.FOLME_RELEASE_STIFFNESS,
+                )
+            }
+        this.pointerInput(enabled, scaleDown) {
+            if (!enabled) return@pointerInput
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                scope.launch { scaleAnim.animateTo(scaleDown, pressSpec) }
+                try {
+                    do {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                    } while (event.changes.any { it.pressed })
+                } finally {
+                    scope.launch { scaleAnim.animateTo(1f, releaseSpec) }
+                }
+            }
+        }.graphicsLayer {
+            val s = scaleAnim.value
+            scaleX = s
+            scaleY = s
+        }
+    }
+
+/**
+ * HyperOS 4 Bionics `3px` specular bloom rim highlight drawn directly in pixel units on top of
+ * content without adding layout or recomposition overhead.
+ */
+fun Modifier.hyperOsBionicsBloomRim(
+    cornerRadius: Dp,
+    isActive: Boolean = false,
+): Modifier =
+    this.drawWithContent {
+        drawContent()
+        val radiusPx = cornerRadius.toPx()
+        val strokePx = HyperOs4BionicsTokens.BLOOM_RIM_WIDTH_PX
+        drawRoundRect(
+            brush = HyperOs4BionicsTokens.bloomRimBrush(isActive = isActive),
+            cornerRadius = CornerRadius(radiusPx, radiusPx),
+            style = Stroke(width = strokePx),
+        )
+    }

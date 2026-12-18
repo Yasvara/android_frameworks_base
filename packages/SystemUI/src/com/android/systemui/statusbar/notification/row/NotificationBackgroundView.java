@@ -21,10 +21,13 @@ import static com.android.systemui.util.ColorUtilKt.hexColorString;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableWrapper;
 import android.graphics.drawable.GradientDrawable;
@@ -53,11 +56,13 @@ import com.android.systemui.statusbar.notification.shared.NotificationAddXOnHove
 import com.android.systemui.util.Assert;
 import com.android.systemui.util.DrawableDumpKt;
 import com.android.systemui.yasvara.theme.YasKacaState;
+import com.android.systemui.yasvara.ui.ColorOsAgslViewRenderer;
 
 import com.google.android.material.focus.FocusRingDrawable;
 
 import java.io.PrintWriter;
 import java.util.Arrays;
+import java.util.Objects;
 
 /**
  * A view that can be used for both the dimmed and normal background of an notification.
@@ -75,6 +80,11 @@ public class NotificationBackgroundView extends View implements Dumpable,
     @Nullable private Integer mRippleColor;
     private final float[] mCornerRadii = new float[8];
     private final float[] mYasSkinCornerRadii = new float[8];
+    @Nullable private ColorOsAgslViewRenderer mColorOsAgslRenderer;
+    private final Paint mHyperOsRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path mHyperOsRimPath = new Path();
+    private final RectF mHyperOsRimRect = new RectF();
+    @Nullable private String mLastAppliedStyle;
     private boolean mBottomIsRounded;
     private boolean mBottomAmountClips = true;
     private int mActualHeight = -1;
@@ -92,6 +102,7 @@ public class NotificationBackgroundView extends View implements Dumpable,
     private final Rect mVisibleRect = new Rect();
     private final int mDefaultBlurRadius;
     private final float mDefaultCornerRadius;
+    private final float mSmallCornerRadius;
     private int mAppliedBlurRadius = -1;
     private int mAppliedBlurAlpha = -1;
     private boolean mAppliedBlurVisible = false;
@@ -105,6 +116,7 @@ public class NotificationBackgroundView extends View implements Dumpable,
             applyBlurDrawableState(false, 0, 0);
         }
     };
+    private final Runnable mKacaStateListener = this::onYasKacaStateChanged;
     @VisibleForTesting
     protected View.OnAttachStateChangeListener mOnAttachStateChangeListener;
 
@@ -146,6 +158,8 @@ public class NotificationBackgroundView extends View implements Dumpable,
                 R.dimen.notification_background_blur_radius);
         mDefaultCornerRadius = getResources().getDimensionPixelSize(
                 R.dimen.notification_corner_radius);
+        mSmallCornerRadius = getResources().getDimension(
+                R.dimen.notification_corner_radius_small);
         mLightColoredStatefulColors = getResources().getColorStateList(
                 R.color.notification_state_color_light);
         mDarkColoredStatefulColors = getResources().getColorStateList(
@@ -161,6 +175,7 @@ public class NotificationBackgroundView extends View implements Dumpable,
 
         createBlurDrawableIfNull();
         updateBlurDrawableVisibility();
+        YasKacaState.addStateChangeListener(mKacaStateListener);
         if (mBackgroundBlurDrawable != null && isBlurEligibleView()) {
             attachBlurPreDraw();
             YasKacaState.INSTANCE.addSuppressShadeGlassListener(mSuppressGlassListener);
@@ -169,6 +184,7 @@ public class NotificationBackgroundView extends View implements Dumpable,
 
     @Override
     protected void onDetachedFromWindow() {
+        YasKacaState.removeStateChangeListener(mKacaStateListener);
         detachBlurPreDraw();
         YasKacaState.INSTANCE.removeSuppressShadeGlassListener(mSuppressGlassListener);
         applyBlurDrawableState(false, 0, 0);
@@ -180,6 +196,26 @@ public class NotificationBackgroundView extends View implements Dumpable,
         mBlurDrawable = null;
 
         super.onDetachedFromWindow();
+    }
+
+    private void onYasKacaStateChanged() {
+        mLastAppliedStyle = YasKacaState.qsConfig.getStyle();
+        if (!isColorOsStyle()) {
+            mColorOsAgslRenderer = null;
+        }
+        final boolean wantKacaGlass =
+                YasKacaState.isGlassSurface && !YasKacaState.blurDisabled && isBlurEligibleView();
+        setBlurBackgroundEnabled(wantKacaGlass);
+        if (mBackgroundBlurDrawable != null) {
+            mBackgroundBlurDrawable.setColor(
+                    resolveGlassBlurTint(mTintColor != 0 ? mTintColor : mNormalColor));
+        }
+        if (!YasKacaState.qsConfig.isCustomSkinActive()) {
+            Arrays.fill(mYasSkinCornerRadii, 0f);
+        }
+        updateBackgroundRadii();
+        syncBlurState();
+        invalidate();
     }
 
     private boolean isBlurEligibleView() {
@@ -211,6 +247,7 @@ public class NotificationBackgroundView extends View implements Dumpable,
             return;
         }
         if (!isBlurEligibleView() || !isAttachedToWindow() || !isShown()
+                || !YasKacaState.isGlassSurface
                 || YasKacaState.blurDisabled || YasKacaState.suppressShadeGlass) {
             applyBlurDrawableState(false, 0, 0);
             return;
@@ -305,8 +342,109 @@ public class NotificationBackgroundView extends View implements Dumpable,
         }
     }
 
+    private boolean isColorOsStyle() {
+        return "coloros".equals(YasKacaState.qsConfig.getStyle());
+    }
+
+    private boolean isDarkTheme() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private void drawColorOsAgslGlass(Canvas canvas, Rect bounds, boolean hasBlur) {
+        if (bounds == null || !canvas.isHardwareAccelerated()) {
+            return;
+        }
+        if (mColorOsAgslRenderer == null) {
+            mColorOsAgslRenderer = new ColorOsAgslViewRenderer();
+        }
+        final float density = getResources().getDisplayMetrics().density;
+        final float fallbackOuterR = 24f * density;
+        final boolean isChildInGroup =
+                (getParent() instanceof ExpandableNotificationRow row) && row.isChildInGroup();
+        float topR = mYasSkinCornerRadii[0];
+        float bottomR = mYasSkinCornerRadii[4];
+        if (!isChildInGroup && topR <= 0.5f && bottomR <= 0.5f) {
+            topR = fallbackOuterR;
+            bottomR = fallbackOuterR;
+        }
+        final float rawOpacity = mDrawableAlpha / 255f;
+        final float opacity = Float.isFinite(rawOpacity)
+                ? Math.max(0f, Math.min(1f, rawOpacity)) : 1f;
+        mColorOsAgslRenderer.draw(
+                canvas,
+                bounds.left,
+                bounds.top,
+                bounds.right,
+                bounds.bottom,
+                Float.isFinite(topR) ? topR : fallbackOuterR,
+                Float.isFinite(bottomR) ? bottomR : fallbackOuterR,
+                opacity,
+                isDarkTheme(),
+                hasBlur,
+                Float.isFinite(density) ? density : 1f);
+    }
+
+    private void drawStatefulOverlay(Canvas canvas, Rect bounds) {
+        if (bounds != null && mBackground instanceof LayerDrawable ld
+                && ld.getNumberOfLayers() > 1) {
+            final Drawable statefulLayer = ld.getDrawable(1);
+            statefulLayer.setBounds(bounds);
+            statefulLayer.draw(canvas);
+        }
+    }
+
+    private void drawHyperOsGlassRim(Canvas canvas, Rect bounds) {
+        if (bounds == null || !YasKacaState.qsConfig.isCustomSkinActive() || isColorOsStyle()) {
+            return;
+        }
+        final float density = getResources().getDisplayMetrics().density;
+        final float strokePx = Math.max(1f, 1.0f * (Float.isFinite(density) ? density : 1f));
+        final float half = strokePx * 0.5f;
+        mHyperOsRimRect.set(
+                bounds.left + half,
+                bounds.top + half,
+                bounds.right - half,
+                bounds.bottom - half);
+        if (mHyperOsRimRect.width() <= 0f || mHyperOsRimRect.height() <= 0f) {
+            return;
+        }
+        final boolean allZero = mYasSkinCornerRadii[0] == 0f && mYasSkinCornerRadii[2] == 0f
+                && mYasSkinCornerRadii[4] == 0f && mYasSkinCornerRadii[6] == 0f;
+        mHyperOsRimPath.reset();
+        if (allZero) {
+            final float r = 24f * (Float.isFinite(density) ? density : 1f);
+            mHyperOsRimPath.addRoundRect(mHyperOsRimRect, r, r, Path.Direction.CW);
+        } else {
+            mHyperOsRimPath.addRoundRect(mHyperOsRimRect, mYasSkinCornerRadii, Path.Direction.CW);
+        }
+        mHyperOsRimPaint.setStyle(Paint.Style.STROKE);
+        mHyperOsRimPaint.setStrokeWidth(strokePx);
+        mHyperOsRimPaint.setColor(isDarkTheme() ? 0x4DFFFFFF : 0x59FFFFFF);
+        canvas.drawPath(mHyperOsRimPath, mHyperOsRimPaint);
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
+        if (!isBlurEligibleView() && YasKacaState.qsConfig.isCustomSkinActive()) {
+            return;
+        }
+        final String curStyle = YasKacaState.qsConfig.getStyle();
+        if (!Objects.equals(mLastAppliedStyle, curStyle)) {
+            mLastAppliedStyle = curStyle;
+            if (!isColorOsStyle()) {
+                mColorOsAgslRenderer = null;
+            }
+            if (!YasKacaState.qsConfig.isCustomSkinActive()) {
+                Arrays.fill(mYasSkinCornerRadii, 0f);
+            }
+            if (mBackgroundBlurDrawable != null) {
+                mBackgroundBlurDrawable.setColor(
+                        resolveGlassBlurTint(mTintColor != 0 ? mTintColor : mNormalColor));
+            }
+            updateBackgroundRadii();
+        }
+        final boolean isColorOs = isColorOsStyle();
         final boolean wantKacaGlass =
                 YasKacaState.isGlassSurface && !YasKacaState.blurDisabled && isBlurEligibleView();
         if (wantKacaGlass) {
@@ -330,10 +468,21 @@ public class NotificationBackgroundView extends View implements Dumpable,
             }
 
             if (!NotificationAddXOnHoverToDismiss.isEnabled()) {
-                if (mBackgroundBlurDrawable != null && mAppliedBlurVisible) {
+                if (isColorOs && canvas.isHardwareAccelerated()) {
+                    final Rect bounds = calculateBackgroundBoundsInLegacyMode();
+                    final boolean hasBlur = mBackgroundBlurDrawable != null && mAppliedBlurVisible;
+                    if (hasBlur) {
+                        mBackgroundBlurDrawable.setBounds(bounds);
+                        mBackgroundBlurDrawable.draw(canvas);
+                    }
+                    drawColorOsAgslGlass(canvas, bounds, hasBlur);
+                    drawStatefulOverlay(canvas, bounds);
+                } else if (mBackgroundBlurDrawable != null && mAppliedBlurVisible) {
                     Rect bounds = calculateBackgroundBoundsInLegacyMode();
                     mBackgroundBlurDrawable.setBounds(bounds);
                     mBackgroundBlurDrawable.draw(canvas);
+                    drawHyperOsGlassRim(canvas, bounds);
+                    drawStatefulOverlay(canvas, bounds);
                 } else if (mBackground != null) {
                     Rect bounds = calculateBackgroundBoundsInLegacyMode();
                     if (isLockscreenBlurForNotificationsEnabled() && mBlurDrawable != null
@@ -353,16 +502,27 @@ public class NotificationBackgroundView extends View implements Dumpable,
 
             Rect backgroundBounds = null;
             if (mBackground != null || mDrawDismissButtonCutout
-                    || (mBackgroundBlurDrawable != null && mAppliedBlurVisible)) {
+                    || (mBackgroundBlurDrawable != null && mAppliedBlurVisible)
+                    || isColorOs) {
                 backgroundBounds = calculateBackgroundBounds();
             }
 
             if (mDrawDismissButtonCutout) {
                 canvas.clipPath(calculateDismissButtonCutoutPath(backgroundBounds));
             }
-            if (mBackgroundBlurDrawable != null && mAppliedBlurVisible) {
+            if (isColorOs && canvas.isHardwareAccelerated()) {
+                final boolean hasBlur = mBackgroundBlurDrawable != null && mAppliedBlurVisible;
+                if (hasBlur) {
+                    mBackgroundBlurDrawable.setBounds(backgroundBounds);
+                    mBackgroundBlurDrawable.draw(canvas);
+                }
+                drawColorOsAgslGlass(canvas, backgroundBounds, hasBlur);
+                drawStatefulOverlay(canvas, backgroundBounds);
+            } else if (mBackgroundBlurDrawable != null && mAppliedBlurVisible) {
                 mBackgroundBlurDrawable.setBounds(backgroundBounds);
                 mBackgroundBlurDrawable.draw(canvas);
+                drawHyperOsGlassRim(canvas, backgroundBounds);
+                drawStatefulOverlay(canvas, backgroundBounds);
             } else {
                 if (isLockscreenBlurForNotificationsEnabled() && mBlurDrawable != null
                         && mShouldBlurBehind) {
@@ -594,6 +754,11 @@ public class NotificationBackgroundView extends View implements Dumpable,
     private int resolveGlassBlurTint(int color) {
         if (!YasKacaState.isGlassSurface) {
             return color;
+        }
+        if (isColorOsStyle()) {
+            // ColorOS 16 draws its optical fill and dual-pole rim in the AGSL RuntimeShader pass;
+            // keep the hardware blur layer transparent so it does not muddy the AGSL tint.
+            return Color.TRANSPARENT;
         }
         // Keep a subtle translucent tint (~11%, matching QS glass tiles) so Kaca's refractive
         // bevel, CIE dispersion, and dual-lobe specular rim shine crisply on every notification.
@@ -860,12 +1025,25 @@ public class NotificationBackgroundView extends View implements Dumpable,
 
     private void updateBackgroundRadii() {
         final float[] activeRadii;
-        if (YasKacaState.qsConfig.isCustomSkinActive()) {
-            // Exact OEM notification card corner radii: HyperOS 4 = 28dp, ColorOS 16 = 24dp.
-            final boolean isColorOs = "coloros".equals(YasKacaState.qsConfig.getStyle());
-            final float minR = (isColorOs ? 24f : 28f) * getResources().getDisplayMetrics().density;
+        final boolean isCustomSkin = YasKacaState.qsConfig.isCustomSkinActive();
+        final boolean isColorOs = isColorOsStyle();
+        final boolean isHyperOs = "hyperos4".equals(YasKacaState.qsConfig.getStyle());
+        final boolean isChildInGroup =
+                (getParent() instanceof ExpandableNotificationRow row) && row.isChildInGroup();
+        final float density = getResources().getDisplayMetrics().density;
+        final float targetOuterR = 24f * density;
+        if (isCustomSkin) {
+            final float scale = mDefaultCornerRadius > 0f ? (targetOuterR / mDefaultCornerRadius) : 1f;
             for (int i = 0; i < mCornerRadii.length; i++) {
-                mYasSkinCornerRadii[i] = Math.max(mCornerRadii[i], minR);
+                final float r = mCornerRadii[i];
+                if (r <= 0.5f) {
+                    mYasSkinCornerRadii[i] = isHyperOs ? targetOuterR : 0f;
+                } else if (r <= mSmallCornerRadius + 0.5f) {
+                    mYasSkinCornerRadii[i] =
+                            ((isColorOs && !isChildInGroup) || isHyperOs) ? targetOuterR : r;
+                } else {
+                    mYasSkinCornerRadii[i] = r * scale;
+                }
             }
             activeRadii = mYasSkinCornerRadii;
         } else {
@@ -875,7 +1053,8 @@ public class NotificationBackgroundView extends View implements Dumpable,
             final boolean allZero = activeRadii[0] == 0f && activeRadii[2] == 0f
                     && activeRadii[4] == 0f && activeRadii[6] == 0f;
             if (allZero) {
-                mBackgroundBlurDrawable.setCornerRadius(mDefaultCornerRadius);
+                mBackgroundBlurDrawable.setCornerRadius(
+                        isCustomSkin ? targetOuterR : mDefaultCornerRadius);
             } else {
                 mBackgroundBlurDrawable.setCornerRadius(
                         activeRadii[0], activeRadii[1], activeRadii[2], activeRadii[3],
@@ -886,10 +1065,11 @@ public class NotificationBackgroundView extends View implements Dumpable,
             return;
         }
         if (mBackground instanceof LayerDrawable layerDrawable) {
-            final boolean isCustomSkin = YasKacaState.qsConfig.isCustomSkinActive();
-            final int strokePx = isCustomSkin
-                    ? Math.max(1, Math.round(1.0f * getResources().getDisplayMetrics().density))
+            final boolean drawStroke = isCustomSkin && !isColorOs && (!isChildInGroup || isHyperOs);
+            final int strokePx = drawStroke
+                    ? Math.max(1, Math.round(1.0f * density))
                     : 0;
+            final int strokeColor = isDarkTheme() ? 0x4DFFFFFF : 0x59FFFFFF;
             int numberOfLayers = layerDrawable.getNumberOfLayers();
             for (int i = 0; i < numberOfLayers; i++) {
                 Drawable layer = layerDrawable.getDrawable(i);
@@ -900,8 +1080,8 @@ public class NotificationBackgroundView extends View implements Dumpable,
                 if (drawable instanceof GradientDrawable gradient) {
                     gradient.setCornerRadii(activeRadii);
                     if (i == 0) {
-                        if (isCustomSkin) {
-                            gradient.setStroke(strokePx, 0x4DFFFFFF);
+                        if (drawStroke) {
+                            gradient.setStroke(strokePx, strokeColor);
                         } else {
                             gradient.setStroke(0, 0);
                         }

@@ -258,6 +258,7 @@ public final class PentasService extends Binder {
         public void onServiceDisconnected(ComponentName name) {
             // The UI process died; BIND_AUTO_CREATE restarts it and onBind runs again.
             connected = false;
+            mHandler.post(() -> mDisplayTouchBridge.clearTransientSessionFeatures(userId));
         }
     }
 
@@ -1122,6 +1123,7 @@ public final class PentasService extends Binder {
         if (s == null) return;
         mSession = null;
         setGame(null, s.userId);
+        mDisplayTouchBridge.clearTransientSessionFeatures(s.userId);
         if (s.mode == MODE_GAME) {
             notifyPantauSession(mTopTaskId, -1, false);
         }

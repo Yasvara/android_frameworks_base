@@ -22,6 +22,7 @@ import com.android.systemui.keyguard.domain.interactor.keyguardTransitionInterac
 import com.android.systemui.keyguard.ui.transitions.FakeBouncerTransition
 import com.android.systemui.keyguard.ui.transitions.FakeGlanceableHubTransition
 import com.android.systemui.kosmos.Kosmos
+import com.android.systemui.power.domain.interactor.powerInteractor
 import com.android.systemui.shade.domain.interactor.shadeInteractor
 import com.android.systemui.wallpapers.domain.interactor.wallpaperInteractorFaked
 import com.android.systemui.window.domain.interactor.windowRootViewBlurInteractor
@@ -48,5 +49,6 @@ val Kosmos.windowRootViewModel by
             keyguardTransitionInteractor,
             wallpaperInteractorFaked,
             shadeInteractor,
+            powerInteractor,
         )
     }

@@ -16,6 +16,7 @@
 
 package com.android.internal.graphics.palette;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -41,6 +42,22 @@ public class CelebiQuantizer implements Quantizer {
 
     @Override
     public void quantize(int[] pixels, int maxColors) {
+        if (pixels != null && pixels.length > 0 && maxColors > 0) {
+            try {
+                int[] quantized = nativeQuantize(pixels, maxColors);
+                if (quantized != null) {
+                    int count = quantized.length / 2;
+                    List<Palette.Swatch> swatches = new ArrayList<>(count);
+                    for (int i = 0; i < count; i++) {
+                        swatches.add(new Palette.Swatch(quantized[i * 2], quantized[i * 2 + 1]));
+                    }
+                    mSwatches = swatches;
+                    return;
+                }
+            } catch (UnsatisfiedLinkError e) {
+                // Fall back to Java implementation (e.g. host Robolectric / Ravenwood tests).
+            }
+        }
         WuQuantizer wu = new WuQuantizer();
         wu.quantize(pixels, maxColors);
         WSMeansQuantizer kmeans = new WSMeansQuantizer(wu.getColors(), new LABPointProvider(),
@@ -48,6 +65,8 @@ public class CelebiQuantizer implements Quantizer {
         kmeans.quantize(pixels, maxColors);
         mSwatches = kmeans.getQuantizedColors();
     }
+
+    private static native int[] nativeQuantize(int[] pixels, int maxColors);
 
     @Override
     public List<Palette.Swatch> getQuantizedColors() {

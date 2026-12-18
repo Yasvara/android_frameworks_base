@@ -26,6 +26,7 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.database.ContentObserver;
 import android.net.Uri;
+import android.nfc.NfcAdapter;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.IDeviceIdleController;
@@ -34,6 +35,7 @@ import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.SystemProperties;
 import android.os.UserHandle;
+import android.provider.DeviceConfig;
 import android.provider.Settings;
 import android.util.ArrayMap;
 import android.util.ArraySet;
@@ -93,10 +95,22 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
     private static final File SENSOR_DENY = new File(DIR, "sensor_deny");
     private static final String SENSOR_GEN_PROP = "sys.yasvara.sensor_deny_gen";
     private static final int USER = UserHandle.USER_SYSTEM;
+    private static final int DEFAULTS_VERSION = 1;
     private static final int MAX_RULES = 2048;
     private static final int MAX_VALUE_CHARS = 256;
     private static final long RECONCILE_DELAY_MS = 1500;
+    private static final long NFC_SLEEP_GRACE_MS = 5000;
+    private static final long NFC_BOOT_SLEEP_DELAY_MS = 15000;
     private static final int RECENTS_MAX = 100;
+    private static final String NFC_SLEEP_SETTING = "yasvara_nfc_sleep";
+    private static final String NFC_AWAKE_PROP = "persist.sys.yasvara.nfc_awake";
+    private static final String STRONGBOX_SETTING = "yasvara_strongbox_enabled";
+    private static final String STRONGBOX_PROP = "persist.sys.yasvara.strongbox";
+    private static final String ADSERVICES_PKG = "com.android.adservices.api";
+    private static final String SE_PACKAGE = "com.android.se";
+    private static final String[] NFC_PACKAGES = {"com.android.nfc", SE_PACKAGE};
+    private static final String[] SETUP_PACKAGES = {
+            "com.google.android.setupwizard", "com.google.android.apps.restore"};
     /** Disabling these leaves no way back into Laras. */
     private static final Set<String> NEVER_CUT = Set.of("android", "com.android.systemui",
             "com.android.settings", "com.android.providers.settings", "com.android.phone",
@@ -112,16 +126,20 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
     private final ArrayMap<String, String> mSettingBefore = new ArrayMap<>();
     @GuardedBy("mLock")
     private final ArrayMap<String, ContentObserver> mObservers = new ArrayMap<>();
+    @GuardedBy("mLock")
+    private int mDefaultsVersion;
     private volatile boolean mBooted;
     private volatile boolean mUnlocked;
 
     private final Runnable mReconcile = this::reconcileRecents;
+    private final Runnable mSleepNfc = this::sleepNfcIfOff;
 
     public YasvaraLelapService(Context context) {
         mContext = context;
         for (String kind : KINDS) mRules.put(kind, new ArraySet<>());
         synchronized (mLock) {
             load();
+            seedDefaultsLocked();
             publishLocked();
             // Nothing strict was opened in this boot yet.
             for (String pkg : mRules.get(STRICT)) LelapPolicy.sleep(pkg);
@@ -141,6 +159,7 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
                     // Widgets are readable only once the user is unlocked.
                     mUnlocked = true;
                     pruneMissingStrictPackages();
+                    disableSetupAppsIfProvisioned();
                     scheduleReconcile();
                     applySync(rules(SYNC), true);
                 } else if (PowerManager.ACTION_POWER_SAVE_WHITELIST_CHANGED.equals(action)) {
@@ -240,6 +259,43 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
             if (LelapPolicy.isAsleep(pkg) && LelapPolicy.hasWidget(pkg)) out.add(pkg);
         }
         return out.toArray(new String[0]);
+    }
+
+    @Override
+    public boolean wakeNfc() {
+        if (mContext.checkCallingOrSelfPermission(PERMISSION_MANAGE)
+                != PackageManager.PERMISSION_GRANTED
+                && mContext.checkCallingOrSelfPermission(
+                        android.Manifest.permission.WRITE_SECURE_SETTINGS)
+                != PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException("Requires MANAGE_LELAP or WRITE_SECURE_SETTINGS");
+        }
+        final long token = Binder.clearCallingIdentity();
+        try {
+            mHandler.removeCallbacks(mSleepNfc);
+            wakeNfcStack();
+            NfcAdapter adapter = null;
+            for (int i = 0; i < 35; i++) {
+                adapter = NfcAdapter.getDefaultAdapter(mContext);
+                if (adapter != null) break;
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            if (adapter == null) {
+                Slog.w(TAG, "wakeNfc: NfcAdapter did not appear in time");
+                return false;
+            }
+            return adapter.isEnabled() || adapter.enable();
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "wakeNfc failed", e);
+            return false;
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
     }
 
     private void enforce() {
@@ -475,7 +531,182 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
         } catch (RemoteException e) {
             throw e.rethrowFromSystemServer();
         }
+        initStrongBoxControl();
+        initNfcSleep();
+        disableSetupAppsIfProvisioned();
         scheduleReconcile();
+    }
+
+    private boolean isStrongBoxEnabled() {
+        return Settings.Global.getInt(mContext.getContentResolver(), STRONGBOX_SETTING, 0) != 0;
+    }
+
+    private void syncStrongBoxProperty() {
+        final boolean enabled = isStrongBoxEnabled();
+        final String target = enabled ? "1" : "0";
+        try {
+            if (!target.equals(SystemProperties.get(STRONGBOX_PROP, ""))) {
+                SystemProperties.set(STRONGBOX_PROP, target);
+            }
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "Cannot set " + STRONGBOX_PROP, e);
+        }
+        if (enabled) {
+            // StrongBox SN220T uses OMAPI eSE1 (com.android.se + vendor.secure_element).
+            try {
+                final PackageManager pm = mContext.getPackageManager();
+                final int state = pm.getApplicationEnabledSetting(SE_PACKAGE);
+                if (state != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                        && state != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+                    pm.setApplicationEnabledSetting(SE_PACKAGE,
+                            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, 0);
+                }
+            } catch (RuntimeException ignored) {
+                // Package not present on this build.
+            }
+        }
+    }
+
+    private void initStrongBoxControl() {
+        syncStrongBoxProperty();
+        mContext.getContentResolver().registerContentObserver(
+                Settings.Global.getUriFor(STRONGBOX_SETTING), false,
+                new ContentObserver(mHandler) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        syncStrongBoxProperty();
+                    }
+                }, UserHandle.USER_ALL);
+    }
+
+    private void initNfcSleep() {
+        if (!mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_NFC)) return;
+        final IntentFilter nfcFilter = new IntentFilter(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED);
+        mContext.registerReceiverAsUser(new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent intent) {
+                final int st = intent.getIntExtra(NfcAdapter.EXTRA_ADAPTER_STATE,
+                        NfcAdapter.STATE_OFF);
+                if (st == NfcAdapter.STATE_OFF) {
+                    scheduleNfcSleep(NFC_SLEEP_GRACE_MS);
+                } else if (st == NfcAdapter.STATE_ON || st == NfcAdapter.STATE_TURNING_ON) {
+                    mHandler.removeCallbacks(mSleepNfc);
+                }
+            }
+        }, UserHandle.SYSTEM, nfcFilter, null, mHandler);
+
+        mContext.getContentResolver().registerContentObserver(
+                Settings.Global.getUriFor(NFC_SLEEP_SETTING), false,
+                new ContentObserver(mHandler) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        if (isNfcSleepEnabled()) {
+                            scheduleNfcSleep(1000);
+                        } else {
+                            mHandler.removeCallbacks(mSleepNfc);
+                            wakeNfcStack();
+                        }
+                    }
+                }, UserHandle.USER_ALL);
+
+        if (isNfcSleepEnabled()) {
+            scheduleNfcSleep(NFC_BOOT_SLEEP_DELAY_MS);
+        } else {
+            wakeNfcStack();
+        }
+    }
+
+    private boolean isNfcSleepEnabled() {
+        return Settings.Global.getInt(mContext.getContentResolver(), NFC_SLEEP_SETTING, 1) != 0;
+    }
+
+    private void scheduleNfcSleep(long delayMs) {
+        mHandler.removeCallbacks(mSleepNfc);
+        if (isNfcSleepEnabled()) {
+            mHandler.postDelayed(mSleepNfc, delayMs);
+        }
+    }
+
+    private void wakeNfcStack() {
+        try {
+            if (!"1".equals(SystemProperties.get(NFC_AWAKE_PROP, ""))) {
+                SystemProperties.set(NFC_AWAKE_PROP, "1");
+            }
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "Cannot set " + NFC_AWAKE_PROP, e);
+        }
+        final PackageManager pm = mContext.getPackageManager();
+        for (String pkg : NFC_PACKAGES) {
+            try {
+                final int state = pm.getApplicationEnabledSetting(pkg);
+                if (state != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                        && state != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+                    pm.setApplicationEnabledSetting(pkg,
+                            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, 0);
+                }
+            } catch (RuntimeException ignored) {
+                // Package not present on this build.
+            }
+        }
+    }
+
+    private void sleepNfcIfOff() {
+        if (!isNfcSleepEnabled()) return;
+        try {
+            final NfcAdapter adapter = NfcAdapter.getDefaultAdapter(mContext);
+            if (adapter != null && adapter.isEnabled()) {
+                if (!"1".equals(SystemProperties.get(NFC_AWAKE_PROP, ""))) {
+                    SystemProperties.set(NFC_AWAKE_PROP, "1");
+                }
+                return;
+            }
+        } catch (RuntimeException ignored) {
+            // Adapter already asleep or unavailable.
+        }
+        final PackageManager pm = mContext.getPackageManager();
+        final boolean keepSe = isStrongBoxEnabled();
+        for (String pkg : NFC_PACKAGES) {
+            if (keepSe && SE_PACKAGE.equals(pkg)) continue;
+            try {
+                final int state = pm.getApplicationEnabledSetting(pkg);
+                if (state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER) {
+                    pm.setApplicationEnabledSetting(pkg,
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER, 0);
+                }
+            } catch (RuntimeException ignored) {
+                // Package not present on this build.
+            }
+        }
+        try {
+            if (!"0".equals(SystemProperties.get(NFC_AWAKE_PROP, ""))) {
+                SystemProperties.set(NFC_AWAKE_PROP, "0");
+            }
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "Cannot clear " + NFC_AWAKE_PROP, e);
+        }
+    }
+
+    private void disableSetupAppsIfProvisioned() {
+        final ContentResolver cr = mContext.getContentResolver();
+        final boolean provisioned = Settings.Global.getInt(cr,
+                Settings.Global.DEVICE_PROVISIONED, 0) != 0;
+        final boolean setupComplete = Settings.Secure.getIntForUser(cr,
+                Settings.Secure.USER_SETUP_COMPLETE, 0, USER) != 0;
+        if (!provisioned || !setupComplete) return;
+        final PackageManager pm = mContext.getPackageManager();
+        for (String pkg : SETUP_PACKAGES) {
+            try {
+                final int state = pm.getApplicationEnabledSetting(pkg);
+                if (state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                        && state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                    pm.setApplicationEnabledSetting(pkg,
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER, 0);
+                    Slog.i(TAG, "Auto-disabled post-setup package: " + pkg);
+                }
+            } catch (RuntimeException ignored) {
+                // Package not installed.
+            }
+        }
     }
 
     private void onPackageChanged(String pkg, boolean removed) {
@@ -710,6 +941,14 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
         } catch (RuntimeException e) {
             Slog.i(TAG, "No package " + pkg);
         }
+        if (ADSERVICES_PKG.equals(pkg)) {
+            try {
+                DeviceConfig.setProperty("adservices", "global_kill_switch",
+                        cut ? "true" : "false", false);
+            } catch (RuntimeException e) {
+                Slog.w(TAG, "Cannot update adservices global_kill_switch", e);
+            }
+        }
     }
 
     // Sync
@@ -854,6 +1093,7 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
             final TypedXmlSerializer x = Xml.resolveSerializer(os);
             x.startDocument(null, true);
             x.startTag(null, "lelap");
+            x.attributeInt(null, "defaults", mDefaultsVersion);
             for (int i = 0; i < mRules.size(); i++) {
                 for (String value : mRules.valueAt(i)) {
                     x.startTag(null, "rule");
@@ -887,7 +1127,9 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
             int type;
             while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
                 if (type != XmlPullParser.START_TAG) continue;
-                if ("rule".equals(p.getName())) {
+                if ("lelap".equals(p.getName())) {
+                    mDefaultsVersion = p.getAttributeInt(null, "defaults", 0);
+                } else if ("rule".equals(p.getName())) {
                     final ArraySet<String> set = mRules.get(p.getAttributeValue(null, "kind"));
                     final String value = p.getAttributeValue(null, "value");
                     if (set != null && value != null) set.add(value);
@@ -901,5 +1143,41 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
             for (ArraySet<String> set : mRules.values()) set.clear();
             mSettingBefore.clear();
         }
+    }
+
+    /** Seeds safe default-ON anti-tracking & Ad Privacy cuts once on fresh/upgraded installs. */
+    @GuardedBy("mLock")
+    private void seedDefaultsLocked() {
+        if (mDefaultsVersion >= DEFAULTS_VERSION) return;
+        final ArraySet<String> pkgs = mRules.get(PACKAGE);
+        pkgs.add("com.android.adservices.api");
+        pkgs.add("com.android.ondevicepersonalization.services");
+        pkgs.add("com.android.federatedcompute.services");
+
+        final ArraySet<String> comps = mRules.get(COMPONENT);
+        comps.add("com.google.android.gms/com.google.android.gms.clearcut.uploader.QosUploaderService");
+        comps.add("com.google.android.gms/com.google.android.gms.westworld.WestworldService");
+        comps.add("com.google.android.gms/com.google.android.gms.usagereporting.service.UsageReportingIntentService");
+        comps.add("com.google.android.gms/com.google.android.gms.ads.jams.NegotiationService");
+        comps.add("com.google.android.gms/com.google.android.gms.ads.social.GcmSchedulerWakeupService");
+        comps.add("com.google.android.gms/com.google.android.gms.measurement.PackageMeasurementTaskService");
+
+        final ArraySet<String> sets = mRules.get(SETTING);
+        sets.add("global:adservices_enabled=0");
+        sets.add("secure:adid_enabled=0");
+        sets.add("secure:limit_ad_tracking=1");
+        sets.add("global:multi_cb=0");
+        sets.add("global:dropbox:dumpsys:usagestats=disabled");
+        sets.add("global:dropbox:dumpsys:package=disabled");
+        sets.add("global:dropbox:dumpsys:batterystats=disabled");
+        sets.add("global:dropbox:dumpsys:account=disabled");
+        sets.add("global:dropbox:dumpsys:procstats=disabled");
+        sets.add("global:dropbox:event_log=disabled");
+        sets.add("global:dropbox:event_data=disabled");
+        sets.add("global:activity_starts_logging_enabled=0");
+        sets.add("global:send_action_app_error=0");
+
+        mDefaultsVersion = DEFAULTS_VERSION;
+        save();
     }
 }

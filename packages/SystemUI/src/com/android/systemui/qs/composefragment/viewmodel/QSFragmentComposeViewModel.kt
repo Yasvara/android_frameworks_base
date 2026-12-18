@@ -77,6 +77,7 @@ import com.android.systemui.statusbar.disableflags.data.repository.DisableFlagsR
 import com.android.systemui.util.LargeScreenUtils
 import com.android.systemui.util.kotlin.emitOnStart
 import com.android.systemui.utils.coroutines.flow.conflatedCallbackFlow
+import com.android.systemui.yasvara.theme.YasKacaState
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
@@ -87,7 +88,9 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -143,10 +146,7 @@ constructor(
 
     private val hydrator = Hydrator("QSFragmentComposeViewModel.hydrator", tableLogBuffer)
 
-    val footerActionsViewModel =
-        footerActionsViewModelFactory.create(sysuiLifecycleScope).also {
-            sysuiLifecycleScope.launch { footerActionsController.init() }
-        }
+    val footerActionsViewModel = footerActionsViewModelFactory.create(sysuiLifecycleScope)
 
     var isQsExpanded by mutableStateOf(false)
 
@@ -503,20 +503,41 @@ constructor(
 
     fun onMediaSwipeToDismiss() = mediaCarouselInteractor.onSwipeToDismiss()
 
+    private var mediaHostsInitialized = false
+    private var footerActionsInitialized = false
+
     override suspend fun onActivated() {
-        initMediaHosts() // init regardless of using media (same as current QS).
         coroutineScope {
-            launch { hydrateSquishinessInteractor() }
-            if (usingMedia && !MediaControlsInComposeFlag.isEnabled) {
-                launch { hydrateQqsMediaExpansion() }
-                launch { hydrateMediaSquishiness() }
-                launch { hydrateMediaDisappearParameters() }
-            }
             launch { hydrator.activate() }
             launch { containerViewModel.activate() }
-            launch { quickQuickSettingsViewModel.activate() }
-            launch { qqsMediaInRowViewModel.activate() }
-            launch { qsMediaInRowViewModel.activate() }
+            launch {
+                YasKacaState.qsConfigFlow
+                    .map { it.isCustomSkinActive }
+                    .distinctUntilChanged()
+                    .collectLatest { customSkinActive ->
+                        if (!customSkinActive) {
+                            if (!mediaHostsInitialized) {
+                                initMediaHosts() // init regardless of using media (same as current QS).
+                                mediaHostsInitialized = true
+                            }
+                            coroutineScope {
+                                if (!footerActionsInitialized) {
+                                    footerActionsInitialized = true
+                                    launch { footerActionsController.init() }
+                                }
+                                launch { hydrateSquishinessInteractor() }
+                                if (usingMedia && !MediaControlsInComposeFlag.isEnabled) {
+                                    launch { hydrateQqsMediaExpansion() }
+                                    launch { hydrateMediaSquishiness() }
+                                    launch { hydrateMediaDisappearParameters() }
+                                }
+                                launch { quickQuickSettingsViewModel.activate() }
+                                launch { qqsMediaInRowViewModel.activate() }
+                                launch { qsMediaInRowViewModel.activate() }
+                            }
+                        }
+                    }
+            }
         }
     }
 

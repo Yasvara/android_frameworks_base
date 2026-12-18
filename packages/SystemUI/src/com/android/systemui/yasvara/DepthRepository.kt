@@ -123,10 +123,11 @@ constructor(
             .flowOn(background)
             .stateIn(scope, SharingStarted.Eagerly, Config())
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private val wallpaperChanges = callbackFlow {
-        val handler = Handler(Looper.getMainLooper())
         val listener = WallpaperManager.OnColorsChangedListener { _, _ -> trySend(Unit) }
-        wallpaperManager.addOnColorsChangedListener(listener, handler, UserHandle.USER_ALL)
+        wallpaperManager.addOnColorsChangedListener(listener, mainHandler, UserHandle.USER_ALL)
         val wallpaperReceiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
                 // Re-cropping/panning the same wallpaper may keep identical colors, so
@@ -139,7 +140,7 @@ constructor(
             UserHandle.ALL,
             IntentFilter(Intent.ACTION_WALLPAPER_CHANGED),
             null,
-            handler,
+            mainHandler,
             Context.RECEIVER_EXPORTED,
         )
         val users = object : UserTracker.Callback {
@@ -147,7 +148,7 @@ constructor(
                 trySend(Unit)
             }
         }
-        userTracker.addCallback(users, Executor { handler.post(it) })
+        userTracker.addCallback(users, Executor { mainHandler.post(it) })
         trySend(Unit)
         awaitClose {
             wallpaperManager.removeOnColorsChangedListener(listener)
@@ -273,7 +274,11 @@ constructor(
             (frame.width() * fill / COVERAGE_SCALE).toInt().coerceAtLeast(1),
             (frame.height() * fill / COVERAGE_SCALE).toInt().coerceAtLeast(1),
         )
-        val box = coverageBounds(coverage) ?: return null
+        val box = coverageBounds(coverage)
+        if (box == null) {
+            coverage.recycle()
+            return null
+        }
 
         // The subject at the size the window manager shows it, zoom included, but never
         // larger than the picture itself.
@@ -284,19 +289,35 @@ constructor(
             frame.left + (box.right * frame.width()).toInt(),
             frame.top + (box.bottom * frame.height()).toInt(),
         )
-        if (src.isEmpty) return null
+        if (src.isEmpty) {
+            coverage.recycle()
+            return null
+        }
         val outWidth = (src.width() * scale).toInt().coerceAtLeast(1)
         val outHeight = (src.height() * scale).toInt().coerceAtLeast(1)
-        val out = if (matte.subject != null) {
-            // Laras cut it out already, its colour fixed where it is see-through (hair over sea).
-            decodeRegion(BitmapRegionDecoder.newInstance(matte.subject.path), inMatte(src), outWidth, outHeight)
-        } else {
-            picture.decode(src, outWidth, outHeight).also { cut ->
-                val alpha = decodeRegion(BitmapRegionDecoder.newInstance(matte.matte.path), inMatte(src), outWidth, outHeight)
-                val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
-                Canvas(cut).drawBitmap(alpha, 0f, 0f, paint)
-                alpha.recycle()
+        val out = try {
+            if (matte.subject != null) {
+                // Laras cut it out already, its colour fixed where it is see-through (hair over sea).
+                decodeRegion(BitmapRegionDecoder.newInstance(matte.subject.path), inMatte(src), outWidth, outHeight)
+            } else {
+                val cut = picture.decode(src, outWidth, outHeight)
+                try {
+                    val alpha = decodeRegion(BitmapRegionDecoder.newInstance(matte.matte.path), inMatte(src), outWidth, outHeight)
+                    try {
+                        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
+                        Canvas(cut).drawBitmap(alpha, 0f, 0f, paint)
+                    } finally {
+                        alpha.recycle()
+                    }
+                    cut
+                } catch (t: Throwable) {
+                    cut.recycle()
+                    throw t
+                }
             }
+        } catch (t: Throwable) {
+            coverage.recycle()
+            throw t
         }
         val hardware = out.copy(Bitmap.Config.HARDWARE, false) ?: out
         if (hardware !== out) out.recycle()

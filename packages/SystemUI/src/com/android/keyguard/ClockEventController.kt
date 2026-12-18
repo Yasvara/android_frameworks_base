@@ -608,7 +608,7 @@ constructor(
         }
     }
 
-    private fun handleDoze(doze: Float) {
+    private fun handleDoze(doze: Float, updateYasLiveDoze: Boolean = true) {
         if (isPreview) {
             dozeAmount.value = doze
             return
@@ -625,7 +625,14 @@ constructor(
         smallTimeListener?.update(doze < DOZE_TICKRATE_THRESHOLD)
         largeTimeListener?.update(doze < DOZE_TICKRATE_THRESHOLD)
         dozeAmount.value = doze
-        com.android.systemui.yasvara.LockLayout.liveDozeAmount.value = doze.coerceIn(0f, 1f)
+        // Only drive Yasvara's AOD layout morph (LockLayout.liveDozeAmount) during actual AOD
+        // transitions. When AOD is off (DOZING <-> LOCKSCREEN), keeping liveDozeAmount at 0f
+        // prevents clock/date/notification coordinates from jumping out of AOD offsets on wake.
+        if (updateYasLiveDoze) {
+            com.android.systemui.yasvara.LockLayout.liveDozeAmount.value = doze.coerceIn(0f, 1f)
+        } else if (com.android.systemui.yasvara.LockLayout.liveDozeAmount.value != 0f) {
+            com.android.systemui.yasvara.LockLayout.liveDozeAmount.value = 0f
+        }
     }
 
     @DeprecatedSysuiVisibleForTesting
@@ -673,7 +680,9 @@ constructor(
 
     private fun listenForDozingToLockscreen(scope: CoroutineScope): Job {
         return scope.launch {
-            dozingToLockscreenViewModel.get().clockDozeAmount.collect { handleDoze(it) }
+            dozingToLockscreenViewModel.get().clockDozeAmount.collect {
+                handleDoze(it, updateYasLiveDoze = false)
+            }
         }
     }
 
@@ -688,7 +697,7 @@ constructor(
             keyguardTransitionInteractor
                 .transition(Edge.create(to = DOZING))
                 .filter { it.transitionState == TransitionState.FINISHED }
-                .collect { handleDoze(1f) }
+                .collect { handleDoze(1f, updateYasLiveDoze = false) }
         }
     }
 

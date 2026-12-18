@@ -29,6 +29,10 @@
 #include "utils/ByteOrder.h"
 #include "utils/Trace.h"
 
+#if !defined(_WIN32)
+#include "yasvara_arsc_hw.h"
+#endif
+
 #ifdef _WIN32
 #ifdef ERROR
 #undef ERROR
@@ -206,6 +210,7 @@ IdmapResMap::Result IdmapResMap::Lookup(uint32_t target_res_id) const {
   return {};
 }
 
+#if defined(_WIN32)
 namespace {
 template <typename T>
 const T* ReadType(const uint8_t** in_out_data_ptr, size_t* in_out_size, const char* label,
@@ -249,6 +254,7 @@ std::optional<std::string_view> ReadString(const uint8_t** in_out_data_ptr, size
   return std::string_view(data, *len);
 }
 }  // namespace
+#endif
 
 // O_PATH is a lightweight way of creating an FD, only exists on Linux
 #ifndef O_PATH
@@ -289,6 +295,96 @@ std::unique_ptr<LoadedIdmap> LoadedIdmap::Load(StringPiece idmap_path, StringPie
   size_t data_size = idmap_data.size();
   auto data_ptr = reinterpret_cast<const uint8_t*>(idmap_data.data());
 
+#if !defined(_WIN32)
+  YasvaraIdmapLayout layout{};
+  const int32_t status = yasvara_idmap_validate_header(
+      data_ptr, data_size, kIdmapMagic, kIdmapCurrentVersion,
+      sizeof(Idmap_target_entry_inline_value), sizeof(ConfigDescription), &layout);
+  if (status != YASVARA_IDMAP_OK) {
+    switch (status) {
+      case YASVARA_IDMAP_ERR_BAD_MAGIC:
+        LOG(ERROR) << StringPrintf(
+            "Invalid Idmap file: bad magic value (was 0x%08x, expected 0x%08x)", layout.magic,
+            kIdmapMagic);
+        break;
+      case YASVARA_IDMAP_ERR_BAD_VERSION:
+        LOG(ERROR) << StringPrintf("Version mismatch in Idmap (was 0x%08x, expected 0x%08x)",
+                                   layout.version, kIdmapCurrentVersion);
+        break;
+      case YASVARA_IDMAP_ERR_TRAILING_BYTES:
+        LOG(ERROR) << "idmap parsed with " << layout.trailing_bytes << "bytes remaining";
+        break;
+      case YASVARA_IDMAP_ERR_UNALIGNED:
+        LOG(ERROR) << "Idmap data is not word aligned.";
+        break;
+      case YASVARA_IDMAP_ERR_NONZERO_PADDING:
+        LOG(ERROR) << "Idmap string padding is non-zero.";
+        break;
+      default:
+        LOG(ERROR) << "Idmap validation failed (status=" << status << ").";
+        break;
+    }
+    return {};
+  }
+
+  const auto* header = reinterpret_cast<const Idmap_header*>(data_ptr);
+  const std::string_view target_path(
+      reinterpret_cast<const char*>(data_ptr + layout.target_path_offset), layout.target_path_len);
+  const std::string_view overlay_path(
+      reinterpret_cast<const char*>(data_ptr + layout.overlay_path_offset),
+      layout.overlay_path_len);
+
+  const Idmap_constraint* constraint_entries =
+      layout.constraint_count > 0
+          ? reinterpret_cast<const Idmap_constraint*>(data_ptr + layout.constraints_offset)
+          : nullptr;
+  Idmap_constraints constraints{
+      .constraint_count = layout.constraint_count,
+      .constraint_entries = constraint_entries,
+  };
+
+  const auto* data_header =
+      reinterpret_cast<const Idmap_data_header*>(data_ptr + layout.data_header_offset);
+  Idmap_target_entries target_entries{
+      .target_id = reinterpret_cast<const uint32_t*>(
+          data_ptr + layout.target_entries_target_id_offset),
+      .overlay_id = reinterpret_cast<const uint32_t*>(
+          data_ptr + layout.target_entries_overlay_id_offset),
+  };
+  Idmap_target_inline_entries target_inline_entries{
+      .target_id = reinterpret_cast<const uint32_t*>(
+          data_ptr + layout.target_inline_target_id_offset),
+      .entry = reinterpret_cast<const Idmap_target_entry_inline*>(
+          data_ptr + layout.target_inline_entry_offset),
+  };
+  const auto* target_inline_entry_values = reinterpret_cast<const Idmap_target_entry_inline_value*>(
+      data_ptr + layout.target_inline_values_offset);
+  const auto* configurations =
+      reinterpret_cast<const ConfigDescription*>(data_ptr + layout.configurations_offset);
+  Idmap_overlay_entries overlay_entries{
+      .overlay_id = reinterpret_cast<const uint32_t*>(
+          data_ptr + layout.overlay_entries_overlay_id_offset),
+      .target_id = reinterpret_cast<const uint32_t*>(
+          data_ptr + layout.overlay_entries_target_id_offset),
+  };
+
+  const std::string_view string_pool(
+      reinterpret_cast<const char*>(data_ptr + layout.string_pool_offset), layout.string_pool_len);
+  auto idmap_string_pool = util::make_unique<ResStringPool>();
+  if (!string_pool.empty()) {
+    const status_t err = idmap_string_pool->setTo(string_pool.data(), string_pool.size());
+    if (err != NO_ERROR) {
+      LOG(ERROR) << "idmap string pool corrupt.";
+      return {};
+    }
+  }
+
+  // Can't use make_unique because LoadedIdmap constructor is private.
+  return std::unique_ptr<LoadedIdmap>(
+      new LoadedIdmap(std::string(idmap_path), header, data_header, constraints, target_entries,
+                      target_inline_entries, target_inline_entry_values, configurations,
+                      overlay_entries, std::move(idmap_string_pool), overlay_path, target_path));
+#else
   // Parse the idmap header
   auto header = ReadType<Idmap_header>(&data_ptr, &data_size, "header");
   if (header == nullptr) {
@@ -403,6 +499,7 @@ std::unique_ptr<LoadedIdmap> LoadedIdmap::Load(StringPiece idmap_path, StringPie
       new LoadedIdmap(std::string(idmap_path), header, data_header, constraints, target_entries,
                       target_inline_entries, target_inline_entry_values, configurations,
                       overlay_entries, std::move(idmap_string_pool), *overlay_path, *target_path));
+#endif
 }
 
 UpToDate LoadedIdmap::IsUpToDate() const {

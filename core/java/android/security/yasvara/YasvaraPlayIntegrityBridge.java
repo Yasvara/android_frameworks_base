@@ -7,6 +7,7 @@ package android.security.yasvara;
 import android.annotation.Hide;
 import android.accounts.Account;
 import android.accounts.AccountManager;
+import android.app.ActivityManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -23,6 +24,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
+import android.os.Process;
 import android.os.ResultReceiver;
 import android.text.TextUtils;
 import android.util.Base64;
@@ -83,6 +85,12 @@ public final class YasvaraPlayIntegrityBridge {
     public static final String EXTRA_MODEL = "model";
     public static final String EXTRA_TEST_ID = "test_id";
     public static final String EXTRA_CHECKED_AT = "checked_at";
+    public static final String EXTRA_PLAY_PROTECT_CERT = "play_protect_cert";
+    public static final String EXTRA_PLAY_PROTECT_CERT_HEALED = "play_protect_cert_healed";
+
+    public static final String CERT_CERTIFIED = "CERTIFIED";
+    public static final String CERT_UNCERTIFIED = "UNCERTIFIED";
+    public static final String CERT_UNAVAILABLE = "UNAVAILABLE";
 
     public static final String EXTRA_ERROR_KIND = "error_kind";
     public static final String EXTRA_ERROR_CODE = "error_code";
@@ -253,6 +261,21 @@ public final class YasvaraPlayIntegrityBridge {
                     return;
                 }
                 ArrayList<String> labels = parseLabelsList(labelsRaw);
+                final boolean meetsBasic = labels.contains("MEETS_BASIC_INTEGRITY");
+                final boolean meetsDevice = labels.contains("MEETS_DEVICE_INTEGRITY")
+                        || labels.contains("MEETS_STRONG_INTEGRITY");
+                final boolean certHealed = meetsBasic && meetsDevice
+                        && YasvaraSpoofEngine.healDeviceVerificationValuestore(ctx);
+                final int certState = YasvaraSpoofEngine.readDeviceVerificationState(ctx);
+                final String certLabel;
+                if (certState == YasvaraSpoofEngine.DEVICE_CERT_CERTIFIED) {
+                    certLabel = CERT_CERTIFIED;
+                } else if (certState == YasvaraSpoofEngine.DEVICE_CERT_UNCERTIFIED) {
+                    certLabel = CERT_UNCERTIFIED;
+                } else {
+                    certLabel = CERT_UNAVAILABLE;
+                }
+
                 Bundle out = new Bundle();
                 out.putStringArrayList(EXTRA_LABELS, labels);
                 out.putString(EXTRA_LABELS_RAW, labelsRaw);
@@ -262,7 +285,12 @@ public final class YasvaraPlayIntegrityBridge {
                 out.putString(EXTRA_MODEL, model);
                 out.putString(EXTRA_TEST_ID, testId);
                 out.putLong(EXTRA_CHECKED_AT, System.currentTimeMillis());
+                out.putString(EXTRA_PLAY_PROTECT_CERT, certLabel);
+                out.putBoolean(EXTRA_PLAY_PROTECT_CERT_HEALED, certHealed);
                 cb.send(RESULT_OK, out);
+                if (certHealed) {
+                    scheduleBackgroundReloadIfIdle();
+                }
                 return;
             }
 
@@ -275,6 +303,25 @@ public final class YasvaraPlayIntegrityBridge {
         }
 
         sendError(cb, lastErrKind, lastErrCode, lastErrMsg);
+    }
+
+    private static void scheduleBackgroundReloadIfIdle() {
+        Thread t = new Thread(() -> {
+            try {
+                // Allow PlayIntegrityClient to consume the ResultReceiver and unbind cleanly.
+                Thread.sleep(750L);
+                ActivityManager.RunningAppProcessInfo info =
+                        new ActivityManager.RunningAppProcessInfo();
+                ActivityManager.getMyMemoryState(info);
+                if (info.importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED) {
+                    Log.i(TAG, "Recycling cached Play Store process so healed certification loads");
+                    Process.killProcess(Process.myPid());
+                }
+            } catch (Throwable ignored) {
+            }
+        }, "yasvara-pi-cert-reload");
+        t.setDaemon(true);
+        t.start();
     }
 
     private static TokenResult requestIntegrityToken(

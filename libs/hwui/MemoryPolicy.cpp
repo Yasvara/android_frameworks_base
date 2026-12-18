@@ -27,9 +27,11 @@ namespace android::uirenderer {
 
 constexpr static MemoryPolicy sDefaultMemoryPolicy;
 constexpr static MemoryPolicy sPersistentOrSystemPolicy{
+        .surfaceSizeMultiplier = 8.0f * 4.0f,
+        .backgroundRetentionPercent = 0.25f,
         .contextTimeout = 10_s,
-        .minimumResourceRetention = 15_s,
-        .maximumResourceRetention = 60_s,
+        .minimumResourceRetention = 10_s,
+        .maximumResourceRetention = 30_s,
         .useAlternativeUiHidden = true,
         .purgeScratchOnly = true,
 };

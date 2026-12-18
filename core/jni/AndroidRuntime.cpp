@@ -212,6 +212,7 @@ extern int register_com_android_internal_content_F2fsUtils(JNIEnv* env);
 extern int register_com_android_internal_content_NativeLibraryHelper(JNIEnv *env);
 extern int register_com_android_internal_content_om_OverlayConfig(JNIEnv *env);
 extern int register_com_android_internal_content_om_OverlayManagerImpl(JNIEnv* env);
+extern int register_com_android_internal_graphics_palette_CelebiQuantizer(JNIEnv* env);
 extern int register_com_android_internal_net_NetworkUtilsInternal(JNIEnv* env);
 extern int register_com_android_internal_os_ApplicationSharedMemory(JNIEnv *env);
 extern int register_com_android_internal_os_ClassLoaderFactory(JNIEnv* env);
@@ -1577,6 +1578,7 @@ static const RegJNIRec gRegJNI[] = {
         REG_JNI(register_android_content_res_ApkAssets),
         REG_JNI(register_android_content_res_CameraCompatibilityInfo),
         REG_JNI(register_android_content_res_ResourceTimer),
+        REG_JNI(register_com_android_internal_graphics_palette_CelebiQuantizer),
         REG_JNI(register_android_text_AndroidCharacter),
         REG_JNI(register_android_text_Hyphenator),
         REG_JNI(register_android_view_InputDevice),

@@ -1173,6 +1173,10 @@ constructor(
             val inOverlay = isTransitionRunning() && rootOverlay != null && canUseOverlay
             newLocation = if (inOverlay) IN_OVERLAY else newLocation
             if (currentAttachmentLocation != newLocation) {
+                val targetHost = if (inOverlay) null else getHost(newLocation)?.hostView
+                if (!inOverlay && targetHost == null) {
+                    return
+                }
                 currentAttachmentLocation = newLocation
 
                 // Remove the carousel from the old host
@@ -1182,10 +1186,9 @@ constructor(
                 if (inOverlay) {
                     rootOverlay!!.add(mediaFrame)
                 } else {
-                    val targetHost = getHost(newLocation)!!.hostView
                     // This will either do a full layout pass and remeasure, or it will bypass
                     // that and directly set the mediaFrame's bounds within the premeasured host.
-                    targetHost.addView(mediaFrame)
+                    targetHost!!.addView(mediaFrame)
                 }
                 val host = getHost(currentAttachmentLocation)
                 logger.logMediaHostAttachment(currentAttachmentLocation, host?.visible)

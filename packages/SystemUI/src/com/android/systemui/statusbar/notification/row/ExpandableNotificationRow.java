@@ -143,6 +143,7 @@ import com.android.systemui.statusbar.notification.stack.NotificationChildrenCon
 import com.android.systemui.statusbar.notification.stack.NotificationChildrenContainerLogger;
 import com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout;
 import com.android.systemui.statusbar.notification.stack.SwipeableView;
+import com.android.systemui.yasvara.theme.YasKacaState;
 import com.android.systemui.statusbar.phone.KeyguardBypassController;
 import com.android.systemui.statusbar.policy.InflatedSmartReplyState;
 import com.android.systemui.statusbar.policy.RemoteInputView;
@@ -928,6 +929,7 @@ public class ExpandableNotificationRow extends ActivatableNotificationView
 
     @Override
     protected void onDetachedFromWindow() {
+        YasKacaState.removeStateChangeListener(mKacaStateListener);
         super.onDetachedFromWindow();
 
         if (NotificationAddXOnHoverToDismiss.isEnabled()) {
@@ -1816,6 +1818,8 @@ public class ExpandableNotificationRow extends ActivatableNotificationView
                     LayoutParams.MATCH_PARENT);
             addView(mMenuRow.getMenuView(), MENU_VIEW_INDEX, lp);
         }
+        setDismissUsingRowTranslationX(!YasKacaState.qsConfig.isCustomSkinActive(), false);
+        mMenuRow.onParentHeightUpdate();
         return mMenuRow;
     }
 
@@ -2915,6 +2919,9 @@ public class ExpandableNotificationRow extends ActivatableNotificationView
      * @return
      */
     private boolean allowDismissUsingRowTranslationX() {
+        if (YasKacaState.qsConfig.isCustomSkinActive()) {
+            return false;
+        }
         if (Flags.permissionHelperInlineUiRichOngoing()) {
             return !isPromotedOngoing();
         } else {
@@ -4631,7 +4638,9 @@ public class ExpandableNotificationRow extends ActivatableNotificationView
             mShowNoBackground = true;
             mChildrenContainer.updateHeaderForExpansion(mShowNoBackground);
         } else if (mIsSummaryWithChildren) {
-            mShowNoBackground = !mShowGroupBackgroundWhenExpanded && isGroupExpanded()
+            final boolean isColorOs = "coloros".equals(YasKacaState.qsConfig.getStyle());
+            final boolean showGroupBg = mShowGroupBackgroundWhenExpanded || isColorOs;
+            mShowNoBackground = !showGroupBg && isGroupExpanded()
                     && !isGroupExpansionChanging() && !isUserSwipingToExpandRow();
             mChildrenContainer.updateHeaderForExpansion(mShowNoBackground);
             List<ExpandableNotificationRow> children = mChildrenContainer.getAttachedChildren();
@@ -4639,18 +4648,29 @@ public class ExpandableNotificationRow extends ActivatableNotificationView
                 children.get(i).updateBackgroundForGroupState();
             }
         } else if (isChildInGroup()) {
-            final int childColor = getShowingLayout().getBackgroundColorForExpansionState();
-            if (childColor == Color.TRANSPARENT) {
-                // If child is not customizing its background color, switch from the parent to
-                // the child background when the expansion finishes.
-                mShowNoBackground = !mNotificationParent.mShowNoBackground;
+            final String yasStyle = YasKacaState.qsConfig.getStyle();
+            if ("coloros".equals(yasStyle)) {
+                // Cohesive ColorOS 16 expanded group card: parent draws the unified AGSL glass
+                // background, so children stay transparent inside it.
+                mShowNoBackground = true;
+            } else if ("hyperos4".equals(yasStyle)) {
+                // HyperOS 4 expanded groups render each child as an independent 24dp blurred card
+                // while the parent hides its background cleanly.
+                mShowNoBackground = !isGroupExpanded();
             } else {
-                // Only show a background if the group is expanded OR if it is
-                // expanding / collapsing and has a custom background color.
-                final boolean showBackground = isGroupExpanded()
-                        || ((mNotificationParent.isGroupExpansionChanging()
-                        || mNotificationParent.isUserSwipingToExpandRow()) && childColor != 0);
-                mShowNoBackground = !showBackground;
+                final int childColor = getShowingLayout().getBackgroundColorForExpansionState();
+                if (childColor == Color.TRANSPARENT) {
+                    // If child is not customizing its background color, switch from the parent to
+                    // the child background when the expansion finishes.
+                    mShowNoBackground = !mNotificationParent.mShowNoBackground;
+                } else {
+                    // Only show a background if the group is expanded OR if it is
+                    // expanding / collapsing and has a custom background color.
+                    final boolean showBackground = isGroupExpanded()
+                            || ((mNotificationParent.isGroupExpansionChanging()
+                            || mNotificationParent.isUserSwipingToExpandRow()) && childColor != 0);
+                    mShowNoBackground = !showBackground;
+                }
             }
         } else {
             // Only children or parents ever need no background.
@@ -5271,14 +5291,33 @@ public class ExpandableNotificationRow extends ActivatableNotificationView
     private void updateBaseRoundness() {
         if (isChildInGroup()) {
             requestRoundnessReset(BASE_VALUE);
+        } else if ("coloros".equals(YasKacaState.qsConfig.getStyle())) {
+            requestRoundness(1f, 1f, BASE_VALUE);
         } else {
             requestRoundness(mSmallRoundness, mSmallRoundness, BASE_VALUE);
+        }
+    }
+
+    private final Runnable mKacaStateListener = this::onYasKacaStateChanged;
+
+    private void onYasKacaStateChanged() {
+        setDismissUsingRowTranslationX(!YasKacaState.qsConfig.isCustomSkinActive(), false);
+        updateBaseRoundness();
+        updateBackgroundForGroupState();
+        updateBackgroundTint();
+        setShouldBlurBehind();
+        if (mMenuRow instanceof NotificationMenuRow && mMenuRow.getMenuView() != null) {
+            mMenuRow.resetMenu();
+            mMenuRow.onNotificationUpdated();
+            mMenuRow.onParentHeightUpdate();
         }
     }
 
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        YasKacaState.addStateChangeListener(mKacaStateListener);
+        setDismissUsingRowTranslationX(!YasKacaState.qsConfig.isCustomSkinActive(), false);
         updateBaseRoundness();
     }
 

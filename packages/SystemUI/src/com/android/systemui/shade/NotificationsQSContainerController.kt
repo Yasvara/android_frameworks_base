@@ -48,6 +48,7 @@ import com.android.systemui.util.LargeScreenUtils
 import com.android.systemui.util.ViewController
 import com.android.systemui.util.concurrency.DelayableExecutor
 import com.android.systemui.utils.lifecycle.sysuiLifecycleScope
+import com.android.systemui.yasvara.theme.YasKacaState
 import dagger.Lazy
 import java.util.function.Consumer
 import javax.inject.Inject
@@ -98,6 +99,7 @@ constructor(
                 taskbarVisible = visible
             }
         }
+    private val yasKacaStateListener = Runnable { updateBottomSpacing() }
 
     // With certain configuration changes (like light/dark changes), the nav bar will disappear
     // for a bit, causing `bottomStableInsets` to be unstable for some time. Debounce the value
@@ -158,6 +160,7 @@ constructor(
     public override fun onViewAttached() {
         updateResources()
         launcherProxyService.addCallback(taskbarVisibilityListener)
+        YasKacaState.addStateChangeListener(yasKacaStateListener)
         mView.setInsetsChangedListener(delayedInsetSetter)
         mView.setQSFragmentAttachedListener { qs: QS -> qs.setContainerController(this) }
         mView.setConfigurationChangedListener { updateResources() }
@@ -166,6 +169,7 @@ constructor(
 
     override fun onViewDetached() {
         launcherProxyService.removeCallback(taskbarVisibilityListener)
+        YasKacaState.removeStateChangeListener(yasKacaStateListener)
         mView.removeOnInsetsChangedListener()
         mView.removeQSFragmentAttachedListener()
         mView.setConfigurationChangedListener(null)
@@ -269,7 +273,13 @@ constructor(
         } else if (isGestureNavigation) {
             // only default cutout padding, taskbar always hides
             containerPadding = bottomCutoutInsets
-            stackScrollMargin = notificationsBottomMargin
+            stackScrollMargin =
+                if (YasKacaState.qsConfig.isCustomSkinActive) {
+                    maxOf(bottomStableInsets, notificationsBottomMargin) +
+                        (12 * resources.displayMetrics.density).toInt()
+                } else {
+                    notificationsBottomMargin
+                }
         } else if (taskbarVisible) {
             // navigation buttons + visible taskbar means we're NOT on homescreen
             containerPadding = bottomStableInsets

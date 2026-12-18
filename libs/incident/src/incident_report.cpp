@@ -23,6 +23,7 @@
 #include <binder/IServiceManager.h>
 #include <binder/Status.h>
 #include <log/log.h>
+#include <yasvara_incident_rs.h>
 
 using android::sp;
 using android::binder::Status;
@@ -36,6 +37,9 @@ AIncidentReportArgs* AIncidentReportArgs_init() {
 }
 
 AIncidentReportArgs* AIncidentReportArgs_clone(AIncidentReportArgs* that) {
+    if (that == nullptr) {
+        return nullptr;
+    }
     return reinterpret_cast<AIncidentReportArgs*>(
             new IncidentReportArgs(*reinterpret_cast<IncidentReportArgs*>(that)));
 }
@@ -45,31 +49,74 @@ void AIncidentReportArgs_delete(AIncidentReportArgs* args) {
 }
 
 void AIncidentReportArgs_setAll(AIncidentReportArgs* args, bool all) {
+    if (args == nullptr) {
+        return;
+    }
     reinterpret_cast<IncidentReportArgs*>(args)->setAll(all);
 }
 
 void AIncidentReportArgs_setPrivacyPolicy(AIncidentReportArgs* args, int privacyPolicy) {
+    if (args == nullptr) {
+        return;
+    }
     reinterpret_cast<IncidentReportArgs*>(args)->setPrivacyPolicy(privacyPolicy);
 }
 
 void AIncidentReportArgs_addSection(AIncidentReportArgs* args, int section) {
+    if (args == nullptr) {
+        return;
+    }
     reinterpret_cast<IncidentReportArgs*>(args)->addSection(section);
 }
 
 void AIncidentReportArgs_setReceiverPackage(AIncidentReportArgs* args, char const* pkg) {
-    reinterpret_cast<IncidentReportArgs*>(args)->setReceiverPkg(string(pkg));
+    if (args == nullptr) {
+        return;
+    }
+    size_t len = 0;
+    if (yasvara_incident_validate_cstr(pkg, YASVARA_INCIDENT_MAX_STRING_BYTES, &len) !=
+        YASVARA_INCIDENT_OK) {
+        ALOGW("Ignoring invalid receiver package string");
+        return;
+    }
+    reinterpret_cast<IncidentReportArgs*>(args)->setReceiverPkg(string(pkg, len));
 }
 
 void AIncidentReportArgs_setReceiverClass(AIncidentReportArgs* args, char const* cls) {
-    reinterpret_cast<IncidentReportArgs*>(args)->setReceiverCls(string(cls));
+    if (args == nullptr) {
+        return;
+    }
+    size_t len = 0;
+    if (yasvara_incident_validate_cstr(cls, YASVARA_INCIDENT_MAX_STRING_BYTES, &len) !=
+        YASVARA_INCIDENT_OK) {
+        ALOGW("Ignoring invalid receiver class string");
+        return;
+    }
+    reinterpret_cast<IncidentReportArgs*>(args)->setReceiverCls(string(cls, len));
 }
 
 void AIncidentReportArgs_addHeader(AIncidentReportArgs* args, uint8_t const* buf, size_t size) {
-    vector<uint8_t> vec(buf, buf+size);
+    if (args == nullptr) {
+        return;
+    }
+    if (yasvara_incident_validate_header_buffer(buf, size) != YASVARA_INCIDENT_OK) {
+        ALOGW("Ignoring invalid header buffer (size=%zu)", size);
+        return;
+    }
+    vector<uint8_t> vec(size);
+    size_t written = 0;
+    if (yasvara_incident_copy_header_bytes(buf, size, vec.data(), vec.size(), &written) !=
+        YASVARA_INCIDENT_OK) {
+        ALOGW("Failed to copy header buffer (size=%zu)", size);
+        return;
+    }
     reinterpret_cast<IncidentReportArgs*>(args)->addHeader(vec);
 }
 
 int AIncidentReportArgs_takeReport(AIncidentReportArgs* argp) {
+    if (argp == nullptr) {
+        return android::BAD_VALUE;
+    }
     IncidentReportArgs* args = reinterpret_cast<IncidentReportArgs*>(argp);
 
     sp<IIncidentManager> service = android::interface_cast<IIncidentManager>(

@@ -513,15 +513,72 @@ public final class NadaService extends INadaManager.Stub {
     }
 
     private static String mapToHwDspPresetName(@Nullable String preset) {
-        if (preset == null || preset.isEmpty()) return "full";
+        if (preset == null || preset.isEmpty()) return "dynamic";
         final String p = preset.trim().toLowerCase(Locale.ROOT);
         return switch (p) {
-            case "full", "flat", "voice", "cinema", "custom" -> p;
-            case "1" -> "cinema";
-            case "3" -> "custom";
-            case "8" -> "voice";
-            default -> "full";
+            case "0", "dynamic" -> "dynamic";
+            case "1", "movie", "cinema" -> "movie";
+            case "2", "music" -> "music";
+            case "3", "custom" -> "custom";
+            case "8", "voice" -> "voice";
+            case COOP_PRESET -> COOP_PRESET;
+            case "full", "flat" -> p;
+            default -> {
+                try {
+                    yield switch (Math.round(Float.parseFloat(p))) {
+                        case 1 -> "movie";
+                        case 2 -> "music";
+                        case 3 -> "custom";
+                        case 8 -> "voice";
+                        default -> "dynamic";
+                    };
+                } catch (NumberFormatException e) {
+                    yield "dynamic";
+                }
+            }
         };
+    }
+
+    private static void appendHwDspBool(StringBuilder sb, String kvKey, @Nullable String raw) {
+        if (raw == null || raw.isEmpty()) return;
+        final String s = raw.trim();
+        final int val;
+        if ("false".equalsIgnoreCase(s)) {
+            val = 0;
+        } else if ("true".equalsIgnoreCase(s)) {
+            val = 1;
+        } else {
+            try {
+                val = Math.round(Float.parseFloat(s)) != 0 ? 1 : 0;
+            } catch (NumberFormatException e) {
+                return;
+            }
+        }
+        sb.append(';').append(kvKey).append('=').append(val);
+    }
+
+    private static void appendHwDspInt(StringBuilder sb, String kvKey, @Nullable String raw) {
+        if (raw == null || raw.isEmpty()) return;
+        try {
+            final int val = Math.round(Float.parseFloat(raw.trim()));
+            sb.append(';').append(kvKey).append('=').append(val);
+        } catch (NumberFormatException ignored) {
+            // Skip malformed numeric parameter.
+        }
+    }
+
+    private static String buildHwDspKv(@Nullable String targetPreset,
+            @NonNull Map<String, String> v) {
+        final StringBuilder sb = new StringBuilder(96);
+        sb.append("preset=").append(mapToHwDspPresetName(targetPreset));
+        appendHwDspBool(sb, "dvle", v.get("dolby.leveler"));
+        appendHwDspInt(sb, "dvla", v.get("dolby.leveler.amount"));
+        appendHwDspBool(sb, "deon", v.get("dolby.dialogue"));
+        appendHwDspInt(sb, "dea", v.get("dolby.dialogue.amount"));
+        appendHwDspBool(sb, "beon", v.get("dolby.bass"));
+        appendHwDspBool(sb, "svon", v.get("dolby.virtualizer"));
+        appendHwDspBool(sb, "ieon", v.get("dolby.ieq"));
+        return sb.toString();
     }
 
     private static int parseDapProfileIndex(@Nullable String preset, int fallback) {
@@ -651,7 +708,7 @@ public final class NadaService extends INadaManager.Stub {
                 } else if (mHwDspKvSupported) {
                     final String targetPreset = v.containsKey("dolby.profile")
                             ? v.get("dolby.profile") : savedPreset;
-                    final int st = dapSetKv("preset=" + mapToHwDspPresetName(targetPreset));
+                    final int st = dapSetKv(buildHwDspKv(targetPreset, v));
                     if (st != AudioEffect.SUCCESS) {
                         throw new IllegalStateException("HW-DSP restore status " + st);
                     }

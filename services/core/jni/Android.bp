@@ -223,6 +223,8 @@ cc_defaults {
         "libaidlcommonsupport",
         "libvirtualdevicebuildflags",
         "libPlatformProperties",
+        "libyasvara_compactor",
+        "libyasvara_memlimiter",
     ],
 
     product_variables: {

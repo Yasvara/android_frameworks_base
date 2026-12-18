@@ -208,6 +208,7 @@ public:
         std::condition_variable mDecodedCondition;
         std::queue<LoadRequest> mLoadQueue;
         std::deque<std::shared_ptr<Animation::DecodedImage>> mDecodedQueue;
+        bool mDecoding = false;
     };
 
 private:

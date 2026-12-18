@@ -298,7 +298,7 @@ class DepthSubjectView(
         val currentReveal = if (live) revealShown() else 1f
 
         val subject = subject
-        if (subject == null) {
+        if (subject == null || subject.bitmap.isRecycled) {
             revealDrawn = currentReveal
             return
         }
@@ -431,6 +431,7 @@ class DepthSubjectView(
         if (rect == occlusionKey) return clockBehind
         occlusionKey = Rect(rect)
         val map = subject.coverage
+        if (map.isRecycled) return false
         placeFrame(subject)
         if (frame.isEmpty) return false
         val sx = map.width / frame.width()
@@ -571,7 +572,16 @@ class YasAodBackdropView(context: Context) : View(context) {
         syncState()
     }
 
+    private val releaseBitmapRunnable = Runnable {
+        if (dozeAmount <= 0.01f) {
+            bitmap = null
+            loadedPath = null
+            loadingPath = null
+        }
+    }
+
     override fun onDetachedFromWindow() {
+        removeCallbacks(releaseBitmapRunnable)
         if (unlockReceiverRegistered) {
             runCatching { context.applicationContext.unregisterReceiver(unlockReceiver) }
             unlockReceiverRegistered = false
@@ -583,7 +593,8 @@ class YasAodBackdropView(context: Context) : View(context) {
         val isCustom = aodConfig.effectiveWallpaperMode == "custom"
         val rawPath = aodConfig.wallpaperPath
         if (!isCustom || rawPath.isBlank()) {
-            if (bitmap != null) {
+            removeCallbacks(releaseBitmapRunnable)
+            if (bitmap != null || loadedPath != null || loadingPath != null) {
                 bitmap = null
                 loadedPath = null
                 loadingPath = null
@@ -594,11 +605,16 @@ class YasAodBackdropView(context: Context) : View(context) {
         val normalized = DepthSubjectView.normalizeStudioMediaUri(rawPath)
         val wantVisible = dozeAmount > 0.01f
         if (wantVisible) {
+            removeCallbacks(releaseBitmapRunnable)
             ensureBitmap(normalized)
             if (visibility != VISIBLE) visibility = VISIBLE
             invalidate()
         } else {
             if (visibility != GONE) visibility = GONE
+            removeCallbacks(releaseBitmapRunnable)
+            if (bitmap != null || loadedPath != null || loadingPath != null) {
+                postDelayed(releaseBitmapRunnable, RELEASE_DELAY_MS)
+            }
         }
     }
 
@@ -623,7 +639,10 @@ class YasAodBackdropView(context: Context) : View(context) {
                 while ((opts.outWidth / (sample * 2)) >= maxDim && (opts.outHeight / (sample * 2)) >= maxDim) {
                     sample *= 2
                 }
-                val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                }
                 openStream()?.use { android.graphics.BitmapFactory.decodeStream(it, null, decodeOpts) }
             }.onFailure {
                 android.util.Log.w("YasAodBackdrop", "Failed to load custom AOD image: $uriStr", it)
@@ -661,5 +680,6 @@ class YasAodBackdropView(context: Context) : View(context) {
 
     companion object {
         val VIEW_ID = generateViewId()
+        private const val RELEASE_DELAY_MS = 3_000L
     }
 }

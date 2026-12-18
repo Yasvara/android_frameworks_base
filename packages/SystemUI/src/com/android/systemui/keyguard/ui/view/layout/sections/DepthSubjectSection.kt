@@ -97,15 +97,14 @@ constructor(
                         .collect { view.shownFraction = it }
                 }
                 launch {
-                    // Drive live dozeAmount (0 awake .. 1 full AOD) from both transitions AND
-                    // ClockEventController's authoritative LockLayout.liveDozeAmount so Depth Cutout,
-                    // Custom AOD Wallpaper, Stickers, and Independent AOD Clock & Date always match.
+                    // Drive live dozeAmount (0 awake .. 1 full AOD) from AOD transitions AND
+                    // ClockEventController's authoritative LockLayout.liveDozeAmount (excluding
+                    // DOZING when AOD is off so waking from screen-off never morphs out of AOD).
                     combine(
                         transitions.transitionValue(KeyguardState.AOD),
-                        transitions.transitionValue(KeyguardState.DOZING),
                         com.android.systemui.yasvara.LockLayout.liveDozeAmount,
-                    ) { aod, dozing, clockDoze ->
-                        maxOf(aod, dozing, clockDoze).coerceIn(0f, 1f)
+                    ) { aod, clockDoze ->
+                        maxOf(aod, clockDoze).coerceIn(0f, 1f)
                     }
                         .collect { doze ->
                             view.dozeAmount = doze

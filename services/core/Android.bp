@@ -147,7 +147,9 @@ filegroup {
     path: "java",
     // Soong lets packages outside //vendor name only the whole of it.
     visibility: [
+        "//frameworks/base/packages/SystemUI",
         "//packages/apps/Laras",
+        "//packages/apps/Settings",
         "//vendor:__subpackages__",
     ],
 }

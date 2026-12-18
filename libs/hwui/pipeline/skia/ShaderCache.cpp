@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <mutex>
 #include <thread>
 
@@ -260,6 +261,7 @@ void ShaderCache::store(const SkData& key, const SkData& data, const SkString& /
 }
 
 void ShaderCache::onVkFrameFlushed(GrDirectContext* context) {
+    static constexpr auto kMinPipelineCacheStoreInterval = std::chrono::seconds(10);
     {
         mMutex.lock_shared();
         if (!mInitialized || !mTryToStorePipelineCache) {
@@ -268,10 +270,19 @@ void ShaderCache::onVkFrameFlushed(GrDirectContext* context) {
         }
         mMutex.unlock_shared();
     }
+    const auto now = std::chrono::steady_clock::now();
+    if (mLastPipelineCacheStoreTime.time_since_epoch().count() != 0 &&
+        (now - mLastPipelineCacheStoreTime) < kMinPipelineCacheStoreInterval) {
+        return;
+    }
     {
         std::lock_guard lock(mMutex);
+        if (!mInitialized || !mTryToStorePipelineCache) {
+            return;
+        }
         mTryToStorePipelineCache = false;
     }
+    mLastPipelineCacheStoreTime = now;
     mInStoreVkPipelineInProgress = true;
     context->storeVkPipelineCacheData(getLimits().maxValueSize - 1);
     mInStoreVkPipelineInProgress = false;

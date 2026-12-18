@@ -53,7 +53,9 @@ import android.view.animation.PathInterpolator;
 import android.view.inputmethod.Flags;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 
+import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.inputmethod.InputMethodNavButtonFlags;
 
@@ -73,6 +75,10 @@ public final class NavigationBarController implements Window.DecorCallback,
     // Copied from com.android.systemui.animation.Interpolators#LEGACY_DECELERATE
     private static final Interpolator LEGACY_DECELERATE = new PathInterpolator(0f, 0f, 0.2f, 1f);
 
+    private static final Object sYasHideImeSpaceLock = new Object();
+    @GuardedBy("sYasHideImeSpaceLock")
+    private static int sYasHideImeSpaceCount = 0;
+
     @NonNull
     private final Delegate mDelegate;
 
@@ -83,6 +89,24 @@ public final class NavigationBarController implements Window.DecorCallback,
 
     /** Last raw nav button flags delivered by IMMS, used for live hideImeSpace re-evaluation. */
     private int mRawNavButtonFlags = 0;
+
+    private boolean mYasHideImeSpace = false;
+    private int mYasGboardHolderId = -1;
+
+    private void updateYasHideImeSpaceState(boolean enabled) {
+        synchronized (sYasHideImeSpaceLock) {
+            if (mYasHideImeSpace == enabled) {
+                return;
+            }
+            mYasHideImeSpace = enabled;
+            if (enabled) {
+                sYasHideImeSpaceCount++;
+            } else if (sYasHideImeSpaceCount > 0) {
+                sYasHideImeSpaceCount--;
+            }
+            android.content.res.Resources.setYasHideImeSpaceActive(sYasHideImeSpaceCount > 0);
+        }
+    }
 
     @Nullable
     private ContentObserver mYasThemeObserver;
@@ -302,6 +326,7 @@ public final class NavigationBarController implements Window.DecorCallback,
      * @param originalInsets the insets to check and modify to include the IME navigation bar.
      */
     void updateInsets(@NonNull InputMethodService.Insets originalInsets) {
+        syncYasImeBottomSpacer(mYasHideImeSpace);
         if (!mImeDrawsImeNavBar || mNavigationBarFrame == null
                 || mNavigationBarFrame.getVisibility() != View.VISIBLE
                 || mDelegate.isFullscreenMode()) {
@@ -444,6 +469,7 @@ public final class NavigationBarController implements Window.DecorCallback,
         mAppearance = window.getSystemBarAppearance();
         window.setDecorCallback(this);
         registerYasThemeObserverIfNeeded();
+        isYasHideImeSpaceEnabled();
     }
 
     private void registerYasThemeObserverIfNeeded() {
@@ -490,20 +516,68 @@ public final class NavigationBarController implements Window.DecorCallback,
             mTintAnimator.cancel();
             mTintAnimator = null;
         }
+        updateYasHideImeSpaceState(false);
         mDestroyed = true;
     }
 
     /** Reads Yasvara `yasvara_theme.navbar.hideImeSpace` cleanly with zero allocation on stock. */
     private boolean isYasHideImeSpaceEnabled() {
+        boolean enabled = false;
         try {
             final String raw = Settings.Secure.getString(
                     mDelegate.getContext().getContentResolver(), "yasvara_theme");
-            if (raw == null || !raw.contains("\"hideImeSpace\"")) return false;
-            final org.json.JSONObject root = new org.json.JSONObject(raw);
-            final org.json.JSONObject nav = root.optJSONObject("navbar");
-            return nav != null && nav.optBoolean("hideImeSpace", false);
+            if (raw != null && raw.contains("\"hideImeSpace\"")) {
+                final org.json.JSONObject root = new org.json.JSONObject(raw);
+                final org.json.JSONObject nav = root.optJSONObject("navbar");
+                enabled = nav != null && nav.optBoolean("hideImeSpace", false);
+            }
         } catch (Throwable ignored) {
-            return false;
+            enabled = false;
+        }
+        updateYasHideImeSpaceState(enabled);
+        return enabled;
+    }
+
+    /**
+     * Collapses Gboard's synthetic bottom spacer FrameLayout (driven by its Phenotype
+     * {@code keyboard_bottom_to_screen_inch} flag when {@code navBarHeight == 0}) while
+     * {@code hideImeSpace} is enabled, and restores it live when disabled.
+     */
+    private void syncYasImeBottomSpacer(boolean hideImeSpace) {
+        final Context ctx = mDelegate.getContext();
+        if (ctx == null || !"com.google.android.inputmethod.latin".equals(ctx.getPackageName())) {
+            return;
+        }
+        final Window window = mDelegate.getWindow();
+        final View decor = window != null ? window.peekDecorView() : null;
+        if (decor == null) {
+            return;
+        }
+        if (mYasGboardHolderId == -1) {
+            mYasGboardHolderId = ctx.getResources().getIdentifier(
+                    "keyboard_holder", "id", ctx.getPackageName());
+        }
+        if (mYasGboardHolderId <= 0) {
+            return;
+        }
+        final View holder = decor.findViewById(mYasGboardHolderId);
+        if (holder == null || !(holder.getParent() instanceof LinearLayout)) {
+            return;
+        }
+        final LinearLayout parent = (LinearLayout) holder.getParent();
+        if (parent.getOrientation() != LinearLayout.VERTICAL) {
+            return;
+        }
+        final int idx = parent.indexOfChild(holder);
+        if (idx < 0 || idx + 1 >= parent.getChildCount()) {
+            return;
+        }
+        final View spacer = parent.getChildAt(idx + 1);
+        if (spacer instanceof FrameLayout && ((FrameLayout) spacer).getChildCount() == 0) {
+            final int desired = hideImeSpace ? View.GONE : View.VISIBLE;
+            if (spacer.getVisibility() != desired) {
+                spacer.setVisibility(desired);
+            }
         }
     }
 
@@ -524,11 +598,13 @@ public final class NavigationBarController implements Window.DecorCallback,
                 }
             }
             uninstallNavigationBarFrameIfNecessary();
+            syncYasImeBottomSpacer(true);
             return;
         } else if (!mImeDrawsImeNavBar
                 && (mRawNavButtonFlags & InputMethodNavButtonFlags.IME_DRAWS_IME_NAV_BAR) != 0) {
             onNavButtonFlagsChanged(mRawNavButtonFlags);
         }
+        syncYasImeBottomSpacer(false);
         if (!mImeDrawsImeNavBar || mNavigationBarFrame == null) {
             return;
         }
@@ -606,6 +682,7 @@ public final class NavigationBarController implements Window.DecorCallback,
         } else {
             uninstallNavigationBarFrameIfNecessary();
         }
+        syncYasImeBottomSpacer(yasHideImeSpace);
 
         if (decor != null) {
             decor.requestApplyInsets();

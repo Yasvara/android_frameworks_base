@@ -14,23 +14,29 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.service.quicksettings.Tile
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -71,33 +77,76 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.android.systemui.qs.panels.ui.viewmodel.TileViewModel
 import com.android.systemui.qs.panels.ui.viewmodel.toUiState
 import com.android.systemui.yasvara.qs.LocalYasBlurRegionCollector
+import com.android.systemui.yasvara.qs.engine.YasQsKeyguardGuard
 import com.android.systemui.yasvara.qs.yasGlassRegion
 import com.android.systemui.yasvara.skin.LocalYasSkinTokens
+import com.android.systemui.yasvara.ui.ColorOsRotatingSunIcon
 import com.android.systemui.yasvara.ui.YasFillSlider
 import com.android.systemui.yasvara.volume.HyperOs4VolumeExpandedSheet
 import com.android.systemui.yasvara.volume.VolumeStreamSnapshot
+
+private object HyperSecondaryTokens {
+    val SheetWidth = 328.dp
+    val SheetHeight = 403.dp
+    val DetailSheetMaxHeight = 500.dp
+    val SheetCornerRadius = 36.dp
+    val SheetGlassBg = Color(0x45141720)
+    val SheetFallbackBg = Color(0xBD1A1A1A)
+
+    val BrightnessSliderWidth = 88.8.dp
+    val BrightnessSliderHeight = 195.dp
+
+    val VolumeColWidth3 = 76.dp
+    val VolumeColWidth4 = 60.dp
+    val VolumeColHeight = 195.dp
+
+    val FlashlightBarWidth = 7.dp
+    val FlashlightBarHeight = 139.dp
+}
+
+/**
+ * Synchronizes [YasQsKeyguardGuard.setSecondarySheetOpen] with secondary sheet lifecycle and wires
+ * system Back handling to cleanly dismiss the active secondary panel.
+ */
+@Composable
+private fun SecondarySheetGuardEffect(onBack: () -> Unit) {
+    DisposableEffect(Unit) {
+        YasQsKeyguardGuard.setSecondarySheetOpen(true)
+        onDispose { YasQsKeyguardGuard.setSecondarySheetOpen(false) }
+    }
+    BackHandler(enabled = true) { onBack() }
+}
 
 /**
  * True Source-Rect -> Target-Rect Folme/COUI shared-bounds morph host (`DetailPanelAnimator`):
@@ -116,6 +165,7 @@ fun YasSourceRectMorphContainer(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     backdropColor: Color = Color(0x52000000),
+    onDismissStart: () -> Unit = {},
     content: @Composable (sizeProgress: () -> Float, requestDismiss: () -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -132,26 +182,36 @@ fun YasSourceRectMorphContainer(
     fun triggerDismiss() {
         if (dismissing) return
         dismissing = true
+        onDismissStart()
+        val closeSpec = spring(dampingRatio = 1.0f, stiffness = 438.6f, visibilityThreshold = 0.001f)
         scope.launch {
-            launch { sizeProgress.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f)) }
-            posProgress.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f))
+            val sizeJob = launch { sizeProgress.animateTo(0f, closeSpec) }
+            val posJob = launch { posProgress.animateTo(0f, closeSpec) }
+            sizeJob.join()
+            posJob.join()
             onDismiss()
         }
     }
 
-    Box(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = posProgress.value.coerceIn(0f, 1f) }
-                .background(backdropColor)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { triggerDismiss() },
-                ),
-        contentAlignment = Alignment.Center,
-    ) {
+    SecondarySheetGuardEffect { triggerDismiss() }
+
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        // Independent sibling backdrop scrim so the morphing card never suffers double-alpha
+        // multiplication with the scrim fade!
+        Box(
+            modifier =
+                Modifier.fillMaxSize()
+                    .graphicsLayer {
+                        val rawPp = posProgress.value
+                        alpha = if (rawPp.isFinite()) rawPp.coerceIn(0f, 1f) else 0f
+                    }
+                    .background(backdropColor)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { triggerDismiss() },
+                    )
+        )
         Box(
             modifier =
                 Modifier.onGloballyPositioned { coords ->
@@ -160,10 +220,16 @@ fun YasSourceRectMorphContainer(
                         }
                     }
                     .graphicsLayer {
-                        val sp = sizeProgress.value.coerceIn(0f, 1.08f)
-                        val pp = posProgress.value.coerceIn(0f, 1f)
+                        val rawSp = sizeProgress.value
+                        val rawPp = posProgress.value
+                        val sp = if (rawSp.isFinite()) rawSp.coerceIn(0f, 1.08f) else 0f
+                        val pp = if (rawPp.isFinite()) rawPp.coerceIn(0f, 1f) else 0f
                         val from = sourceBounds
                         val to = targetBounds
+                        if (from != null && to == null) {
+                            alpha = 0f
+                            return@graphicsLayer
+                        }
                         if (from != null && to != null && to.width > 1f && to.height > 1f) {
                             val startSx = (from.width / to.width).coerceIn(0.18f, 1f)
                             val startSy = (from.height / to.height).coerceIn(0.18f, 1f)
@@ -176,7 +242,7 @@ fun YasSourceRectMorphContainer(
                             scaleX = s
                             scaleY = s
                         }
-                        alpha = (pp * 2.2f).coerceIn(0f, 1f)
+                        alpha = (pp / 0.12f).coerceIn(0f, 1f)
                     }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -184,7 +250,10 @@ fun YasSourceRectMorphContainer(
                         onClick = {},
                     )
         ) {
-            content({ sizeProgress.value }) { triggerDismiss() }
+            content({
+                val v = sizeProgress.value
+                if (v.isFinite()) v else 0f
+            }) { triggerDismiss() }
         }
     }
 }
@@ -205,6 +274,7 @@ fun HyperOs4BrightnessSecondaryOverlay(
     onBrightnessStopped: (Float) -> Unit,
     onAutoBrightnessToggle: () -> Unit,
     onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalYasSkinTokens.current
@@ -225,40 +295,60 @@ fun HyperOs4BrightnessSecondaryOverlay(
     fun triggerDismiss() {
         if (dismissing) return
         dismissing = true
+        onDismissStart()
+        val closeSpec = spring(dampingRatio = 1.0f, stiffness = 438.6f, visibilityThreshold = 0.001f)
         scope.launch {
-            launch { sizeProgress.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f)) }
-            posProgress.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f))
+            val sizeJob = launch { sizeProgress.animateTo(0f, closeSpec) }
+            val posJob = launch { posProgress.animateTo(0f, closeSpec) }
+            sizeJob.join()
+            posJob.join()
             onDismiss()
         }
     }
 
-    val darkTile = remember(allTiles) {
-        allTiles.firstOrNull { it.spec.spec.equals("dark", ignoreCase = true) }
-    }
+    SecondarySheetGuardEffect { triggerDismiss() }
+
+    // HyperOS 4 3 sub-tiles: `autobrightness`, `night` (Dark mode), `papermode` (Reading mode)
     val nightTile = remember(allTiles) {
         allTiles.firstOrNull {
-            it.spec.spec.equals("night", ignoreCase = true) ||
-                it.spec.spec.equals("reading_mode", ignoreCase = true)
+            it.spec.spec.equals("dark", ignoreCase = true) ||
+                it.spec.spec.equals("night_mode", ignoreCase = true) ||
+                it.spec.spec.equals("ui_mode_night", ignoreCase = true)
         }
     }
-    val darkActive by
-        produceState(darkTile?.currentState?.state == Tile.STATE_ACTIVE, darkTile, resources) {
-            val t = darkTile ?: return@produceState
-            t.state.collect { value = it.toUiState(resources).visualState == Tile.STATE_ACTIVE }
+    val paperModeTile = remember(allTiles) {
+        allTiles.firstOrNull {
+            it.spec.spec.equals("papermode", ignoreCase = true) ||
+                it.spec.spec.equals("paper_mode", ignoreCase = true) ||
+                it.spec.spec.equals("reading_mode", ignoreCase = true) ||
+                it.spec.spec.equals("night", ignoreCase = true)
         }
+    }
     val nightActive by
         produceState(nightTile?.currentState?.state == Tile.STATE_ACTIVE, nightTile, resources) {
             val t = nightTile ?: return@produceState
             t.state.collect { value = it.toUiState(resources).visualState == Tile.STATE_ACTIVE }
         }
+    val paperModeActive by
+        produceState(
+            paperModeTile?.currentState?.state == Tile.STATE_ACTIVE,
+            paperModeTile,
+            resources,
+        ) {
+            val t = paperModeTile ?: return@produceState
+            t.state.collect { value = it.toUiState(resources).visualState == Tile.STATE_ACTIVE }
+        }
 
-    val sheetShape = RoundedCornerShape(36.dp)
+    val sheetShape = RoundedCornerShape(HyperSecondaryTokens.SheetCornerRadius)
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         // Independent backdrop scrim so the morphing vertical slider stays at alpha=1.0 from frame 0!
         Box(
             modifier =
                 Modifier.fillMaxSize()
-                    .graphicsLayer { alpha = posProgress.value.coerceIn(0f, 1f) }
+                    .graphicsLayer {
+                        val rawPp = posProgress.value
+                        alpha = if (rawPp.isFinite()) rawPp.coerceIn(0f, 1f) else 0f
+                    }
                     .background(Color(0x52000000))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -269,7 +359,8 @@ fun HyperOs4BrightnessSecondaryOverlay(
 
         Box(
             modifier =
-                Modifier.width(328.dp)
+                Modifier.width(HyperSecondaryTokens.SheetWidth)
+                    .height(HyperSecondaryTokens.SheetHeight)
                     .onGloballyPositioned { coords ->
                         if (sheetBounds == null && coords.size.width > 0 && coords.size.height > 0) {
                             sheetBounds = coords.boundsInRoot()
@@ -286,10 +377,16 @@ fun HyperOs4BrightnessSecondaryOverlay(
                 modifier =
                     Modifier.matchParentSize()
                         .graphicsLayer {
-                            val sp = sizeProgress.value.coerceIn(0f, 1.08f)
-                            val pp = posProgress.value.coerceIn(0f, 1f)
+                            val rawSp = sizeProgress.value
+                            val rawPp = posProgress.value
+                            val sp = if (rawSp.isFinite()) rawSp.coerceIn(0f, 1.08f) else 0f
+                            val pp = if (rawPp.isFinite()) rawPp.coerceIn(0f, 1f) else 0f
                             val from = sourceBounds
                             val to = sheetBounds
+                            if (from != null && to == null) {
+                                alpha = 0f
+                                return@graphicsLayer
+                            }
                             if (from != null && to != null && to.width > 1f && to.height > 1f) {
                                 val sx = (from.width / to.width).coerceIn(0.20f, 1f)
                                 val sy = (from.height / to.height).coerceIn(0.32f, 1f)
@@ -300,19 +397,30 @@ fun HyperOs4BrightnessSecondaryOverlay(
                             }
                             alpha = ((sp - 0.12f) / 0.88f).coerceIn(0f, 1f)
                         }
-                        .yasGlassRegion(cornerRadius = 36.dp)
+                        .yasGlassRegion(
+                            cornerRadius = HyperSecondaryTokens.SheetCornerRadius,
+                            alpha = {
+                                val rawSp = sizeProgress.value
+                                if (rawSp.isFinite()) ((rawSp - 0.12f) / 0.88f).coerceIn(0f, 1f)
+                                else 0f
+                            },
+                        )
                         .clip(sheetShape)
-                        .background(if (hasGlass) Color(0x45141720) else Color(0xEC161922))
+                        .background(
+                            if (hasGlass) HyperSecondaryTokens.SheetGlassBg
+                            else HyperSecondaryTokens.SheetFallbackBg
+                        )
                         .border(1.dp, tokens.luminousBorder, sheetShape)
             )
 
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 26.dp),
+                modifier =
+                    Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(24.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 // Exact HyperOS 4 `BrightnessPanelAnimator`: vertical slider physically morphs
-                // directly out of `sourceBounds` -> `88×195dp` at alpha=1.0 + `SCALE_SLIDER` 0.94->1!
+                // directly out of `sourceBounds` -> `88.8×195dp` at alpha=1.0!
                 YasFillSlider(
                     fraction = brightnessFraction,
                     icon = brightnessIconFor(brightnessFraction, brightnessAuto),
@@ -320,12 +428,31 @@ fun HyperOs4BrightnessSecondaryOverlay(
                     contentDescription = "Display brightness",
                     orientation = Orientation.Vertical,
                     cornerRadius = 24.dp,
+                    iconSize = HyperOs4Tokens.SliderIconSize,
+                    iconBottomPadding = HyperOs4Tokens.SliderIconBottomMargin,
+                    tintFlipThreshold = HyperOs4Tokens.SliderTintFlipThreshold,
+                    iconScaleProvider = {
+                        val rawSp = sizeProgress.value
+                        val sp = if (rawSp.isFinite()) rawSp.coerceIn(0f, 1.08f) else 1f
+                        val from = sourceBounds
+                        val to = sliderBounds
+                        if (from != null && to != null && to.width > 1f && to.height > 1f) {
+                            val sx = (from.width / to.width).coerceIn(0.40f, 1.40f)
+                            val sy = (from.height / to.height).coerceIn(0.40f, 1.40f)
+                            val curSx = (sx + (1f - sx) * sp).coerceAtLeast(0.25f)
+                            val curSy = (sy + (1f - sy) * sp).coerceAtLeast(0.25f)
+                            Pair(1f / curSx, 1f / curSy)
+                        } else {
+                            val rebound = (0.94f + 0.06f * sp.coerceIn(0f, 1f)).coerceAtLeast(0.25f)
+                            Pair(1f / rebound, 1f / rebound)
+                        }
+                    },
                     onValueChange = onBrightnessDragging,
                     onValueChangeFinished = onBrightnessStopped,
                     onIconClick = onAutoBrightnessToggle,
                     modifier =
-                        Modifier.width(88.dp)
-                            .height(195.dp)
+                        Modifier.width(HyperSecondaryTokens.BrightnessSliderWidth)
+                            .height(HyperSecondaryTokens.BrightnessSliderHeight)
                             .onGloballyPositioned { coords ->
                                 if (sliderBounds == null &&
                                     coords.size.width > 0 &&
@@ -335,30 +462,40 @@ fun HyperOs4BrightnessSecondaryOverlay(
                                 }
                             }
                             .graphicsLayer {
-                                val sp = sizeProgress.value.coerceIn(0f, 1.08f)
-                                val pp = posProgress.value.coerceIn(0f, 1f)
-                                val rebound = 0.94f + 0.06f * sp.coerceIn(0f, 1f)
+                                val rawSp = sizeProgress.value
+                                val rawPp = posProgress.value
+                                val sp = if (rawSp.isFinite()) rawSp.coerceIn(0f, 1.08f) else 0f
+                                val pp = if (rawPp.isFinite()) rawPp.coerceIn(0f, 1f) else 0f
                                 val from = sourceBounds
                                 val to = sliderBounds
+                                if (from != null && to == null) {
+                                    alpha = 0f
+                                    return@graphicsLayer
+                                }
                                 if (from != null && to != null && to.width > 1f && to.height > 1f) {
                                     val sx = (from.width / to.width).coerceIn(0.40f, 1.40f)
                                     val sy = (from.height / to.height).coerceIn(0.40f, 1.40f)
-                                    scaleX = (sx + (1f - sx) * sp) * rebound
-                                    scaleY = (sy + (1f - sy) * sp) * rebound
+                                    scaleX = sx + (1f - sx) * sp
+                                    scaleY = sy + (1f - sy) * sp
                                     translationX = (from.center.x - to.center.x) * (1f - pp)
                                     translationY = (from.center.y - to.center.y) * (1f - pp)
                                 } else {
+                                    val rebound = 0.94f + 0.06f * sp.coerceIn(0f, 1f)
                                     scaleX = rebound
                                     scaleY = rebound
                                 }
                             },
                 )
 
+                val quickTilesAlpha: () -> Float = {
+                    val rawSp = sizeProgress.value
+                    if (rawSp.isFinite()) ((rawSp - 0.20f) * 1.25f).coerceIn(0f, 1f) else 0f
+                }
                 Row(
                     modifier =
                         Modifier.fillMaxWidth().graphicsLayer {
                             // Quick tiles reveal: clamp((size - 0.20) * 1.25, 0, 1)
-                            val a = ((sizeProgress.value - 0.20f) * 1.25f).coerceIn(0f, 1f)
+                            val a = quickTilesAlpha()
                             alpha = a
                             val s = 0.88f + 0.12f * a
                             scaleX = s
@@ -367,30 +504,36 @@ fun HyperOs4BrightnessSecondaryOverlay(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.Top,
                 ) {
+                    // Sub-tile 1: `autobrightness`
                     SecondaryQuickCircle(
                         icon = Icons.Rounded.BrightnessAuto,
                         label = "Auto brightness",
                         active = brightnessAuto,
                         activeTint = tokens.brightnessIconTint,
                         onClick = onAutoBrightnessToggle,
+                        morphAlpha = quickTilesAlpha,
                         modifier = Modifier.weight(1f),
                     )
+                    // Sub-tile 2: `night` (Dark mode)
                     SecondaryQuickCircle(
                         icon = Icons.Rounded.Contrast,
                         label = "Dark mode",
-                        active = darkActive,
+                        active = nightActive,
                         activeTint = tokens.accentBlue,
-                        enabled = darkTile != null,
-                        onClick = { darkTile?.mainClick(null) },
+                        enabled = nightTile != null,
+                        onClick = { nightTile?.mainClick(null) },
+                        morphAlpha = quickTilesAlpha,
                         modifier = Modifier.weight(1f),
                     )
+                    // Sub-tile 3: `papermode` (Reading mode)
                     SecondaryQuickCircle(
                         icon = Icons.Rounded.Visibility,
                         label = "Reading mode",
-                        active = nightActive,
+                        active = paperModeActive,
                         activeTint = tokens.brightnessIconTint,
-                        enabled = nightTile != null,
-                        onClick = { nightTile?.mainClick(null) },
+                        enabled = paperModeTile != null,
+                        onClick = { paperModeTile?.mainClick(null) },
+                        morphAlpha = quickTilesAlpha,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -401,9 +544,9 @@ fun HyperOs4BrightnessSecondaryOverlay(
 
 /**
  * 1:1 HyperOS 4 Volume Secondary Panel (`VolumePanelAnimator` — Photo 3 right):
- * Column 0 (Media Volume) physically morphs directly out of [sourceBounds] at alpha=1.0 while
- * extra columns (Ring, Alarm) emerge horizontally from behind Column 0 (`node = 0.30, 0.50`) and
- * the glass sheet expands smoothly around them!
+ * Centered `328×403dp`, `r=36dp` sheet with 3/4 vertical columns (`76dp`/`60dp × 195dp`) and
+ * Ringer/DND footer. Column 0 (Media Volume) physically morphs directly out of [sourceBounds] at
+ * alpha=1.0 while extra columns emerge horizontally (`node = 0.30, 0.50`).
  */
 @Composable
 fun HyperOs4VolumeSecondaryOverlay(
@@ -411,6 +554,7 @@ fun HyperOs4VolumeSecondaryOverlay(
     volumeInteractor: YasControlCenterVolumeInteractor,
     sourceBounds: Rect? = null,
     onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -428,12 +572,18 @@ fun HyperOs4VolumeSecondaryOverlay(
     fun triggerDismiss() {
         if (dismissing) return
         dismissing = true
+        onDismissStart()
+        val closeSpec = spring(dampingRatio = 1.0f, stiffness = 438.6f, visibilityThreshold = 0.001f)
         scope.launch {
-            launch { sizeProgress.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f)) }
-            posProgress.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f))
+            val sizeJob = launch { sizeProgress.animateTo(0f, closeSpec) }
+            val posJob = launch { posProgress.animateTo(0f, closeSpec) }
+            sizeJob.join()
+            posJob.join()
             onDismiss()
         }
     }
+
+    SecondarySheetGuardEffect { triggerDismiss() }
 
     val nm = remember(context) { context.getSystemService(NotificationManager::class.java) }
     var isDnd by remember {
@@ -478,7 +628,10 @@ fun HyperOs4VolumeSecondaryOverlay(
         Box(
             modifier =
                 Modifier.fillMaxSize()
-                    .graphicsLayer { alpha = posProgress.value.coerceIn(0f, 1f) }
+                    .graphicsLayer {
+                        val rawPp = posProgress.value
+                        alpha = if (rawPp.isFinite()) rawPp.coerceIn(0f, 1f) else 0f
+                    }
                     .background(Color(0x52000000))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -494,9 +647,16 @@ fun HyperOs4VolumeSecondaryOverlay(
             silentTimerIdx = silentTimerIdx,
             dndTimerIdx = dndTimerIdx,
             hasGlass = hasGlass,
-            expandProgress = { sizeProgress.value },
-            posProgress = { posProgress.value },
+            expandProgress = {
+                val v = sizeProgress.value
+                if (v.isFinite()) v else 0f
+            },
+            posProgress = {
+                val v = posProgress.value
+                if (v.isFinite()) v else 0f
+            },
             sourceSliderBounds = sourceBounds,
+            fromControlCenter = true,
             onStreamChange = { st, f ->
                 volumeInteractor.setStreamFraction(st.stream, f, st.min, st.max)
             },
@@ -538,6 +698,14 @@ fun HyperOs4VolumeSecondaryOverlay(
                 isDnd = next
             },
             onInteraction = {},
+            sheetWidth = HyperSecondaryTokens.SheetWidth,
+            sheetHeight = HyperSecondaryTokens.SheetHeight,
+            columnWidth =
+                if (streams.size >= 4) HyperSecondaryTokens.VolumeColWidth4
+                else HyperSecondaryTokens.VolumeColWidth3,
+            columnHeight = HyperSecondaryTokens.VolumeColHeight,
+            panelCorner = HyperSecondaryTokens.SheetCornerRadius,
+            panelFallbackBg = HyperSecondaryTokens.SheetFallbackBg,
             modifier =
                 Modifier.clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -564,6 +732,7 @@ fun ColorOsBrightnessSecondaryOverlay(
     onBrightnessStopped: (Float) -> Unit,
     onAutoBrightnessToggle: () -> Unit,
     onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalYasSkinTokens.current
@@ -585,12 +754,19 @@ fun ColorOsBrightnessSecondaryOverlay(
     fun triggerDismiss() {
         if (dismissing) return
         dismissing = true
+        onDismissStart()
+        val fadeCloseSpec = spring(dampingRatio = 1.0f, stiffness = 987.0f, visibilityThreshold = 0.001f)
+        val morphCloseSpec = spring(dampingRatio = 1.0f, stiffness = 438.6f, visibilityThreshold = 0.001f)
         scope.launch {
-            launch { detailFade.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 987.0f)) }
-            sliderMorph.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f))
+            val fadeJob = launch { detailFade.animateTo(0f, fadeCloseSpec) }
+            val morphJob = launch { sliderMorph.animateTo(0f, morphCloseSpec) }
+            fadeJob.join()
+            morphJob.join()
             onDismiss()
         }
     }
+
+    SecondarySheetGuardEffect { triggerDismiss() }
 
     val darkTile = remember(allTiles) {
         allTiles.firstOrNull { it.spec.spec.equals("dark", ignoreCase = true) }
@@ -666,6 +842,35 @@ fun ColorOsBrightnessSecondaryOverlay(
                 contentDescription = "Display brightness",
                 orientation = Orientation.Vertical,
                 cornerRadius = 55.dp,
+                iconSize = 24.dp,
+                iconBottomPadding = 16.dp,
+                tintFlipThreshold = 0.145f,
+                iconScaleProvider = {
+                    val rawP = sliderMorph.value
+                    val p = if (rawP.isFinite()) rawP.coerceIn(0f, 1.08f) else 1f
+                    val mult = 1f + (32f / 24f - 1f) * p.coerceIn(0f, 1f)
+                    val from = sourceBounds
+                    val to = targetSliderBounds
+                    if (from != null && to != null && to.width > 1f && to.height > 1f) {
+                        val sx = (from.width / to.width).coerceIn(0.25f, 1f)
+                        val sy = (from.height / to.height).coerceIn(0.25f, 1f)
+                        val curSx = (sx + (1f - sx) * p).coerceAtLeast(0.20f)
+                        val curSy = (sy + (1f - sy) * p).coerceAtLeast(0.20f)
+                        Pair(mult / curSx, mult / curSy)
+                    } else {
+                        val s = (0.72f + 0.28f * p).coerceAtLeast(0.20f)
+                        Pair(mult / s, mult / s)
+                    }
+                },
+                customIconContent = { fracProvider, fillColor ->
+                    ColorOsRotatingSunIcon(
+                        fractionProvider = fracProvider,
+                        brightnessAuto = brightnessAuto,
+                        fillColor = fillColor,
+                        autoSunColor = tokens.brightnessIconTint,
+                        tintFlipThreshold = 0.145f,
+                    )
+                },
                 onValueChange = onBrightnessDragging,
                 onValueChangeFinished = onBrightnessStopped,
                 modifier =
@@ -680,9 +885,14 @@ fun ColorOsBrightnessSecondaryOverlay(
                             }
                         }
                         .graphicsLayer {
-                            val p = sliderMorph.value.coerceIn(0f, 1.08f)
+                            val rawP = sliderMorph.value
+                            val p = if (rawP.isFinite()) rawP.coerceIn(0f, 1.08f) else 0f
                             val from = sourceBounds
                             val to = targetSliderBounds
+                            if (from != null && to == null) {
+                                alpha = 0f
+                                return@graphicsLayer
+                            }
                             if (from != null && to != null && to.width > 1f && to.height > 1f) {
                                 val sx = (from.width / to.width).coerceIn(0.25f, 1f)
                                 val sy = (from.height / to.height).coerceIn(0.25f, 1f)
@@ -756,6 +966,7 @@ fun ColorOsVolumeSecondaryOverlay(
     volumeInteractor: YasControlCenterVolumeInteractor,
     sourceBounds: Rect? = null,
     onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalYasSkinTokens.current
@@ -776,12 +987,19 @@ fun ColorOsVolumeSecondaryOverlay(
     fun triggerDismiss() {
         if (dismissing) return
         dismissing = true
+        onDismissStart()
+        val fadeCloseSpec = spring(dampingRatio = 1.0f, stiffness = 987.0f, visibilityThreshold = 0.001f)
+        val morphCloseSpec = spring(dampingRatio = 1.0f, stiffness = 438.6f, visibilityThreshold = 0.001f)
         scope.launch {
-            launch { detailFade.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 987.0f)) }
-            sliderMorph.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f))
+            val fadeJob = launch { detailFade.animateTo(0f, fadeCloseSpec) }
+            val morphJob = launch { sliderMorph.animateTo(0f, morphCloseSpec) }
+            fadeJob.join()
+            morphJob.join()
             onDismiss()
         }
     }
+
+    SecondarySheetGuardEffect { triggerDismiss() }
 
     val isSilent = volumeState.ringerMode == AudioManager.RINGER_MODE_SILENT
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -840,6 +1058,26 @@ fun ColorOsVolumeSecondaryOverlay(
                 contentDescription = "Media volume",
                 orientation = Orientation.Vertical,
                 cornerRadius = 55.dp,
+                iconSize = 24.dp,
+                iconBottomPadding = 16.dp,
+                tintFlipThreshold = 0.145f,
+                iconScaleProvider = {
+                    val rawP = sliderMorph.value
+                    val p = if (rawP.isFinite()) rawP.coerceIn(0f, 1.08f) else 1f
+                    val mult = 1f + (32f / 24f - 1f) * p.coerceIn(0f, 1f)
+                    val from = sourceBounds
+                    val to = targetSliderBounds
+                    if (from != null && to != null && to.width > 1f && to.height > 1f) {
+                        val sx = (from.width / to.width).coerceIn(0.25f, 1f)
+                        val sy = (from.height / to.height).coerceIn(0.25f, 1f)
+                        val curSx = (sx + (1f - sx) * p).coerceAtLeast(0.20f)
+                        val curSy = (sy + (1f - sy) * p).coerceAtLeast(0.20f)
+                        Pair(mult / curSx, mult / curSy)
+                    } else {
+                        val s = (0.72f + 0.28f * p).coerceAtLeast(0.20f)
+                        Pair(mult / s, mult / s)
+                    }
+                },
                 isMutedOrInactive = volumeState.musicMuted,
                 onValueChange = { f ->
                     volumeInteractor.setStreamFraction(
@@ -861,9 +1099,14 @@ fun ColorOsVolumeSecondaryOverlay(
                             }
                         }
                         .graphicsLayer {
-                            val p = sliderMorph.value.coerceIn(0f, 1.08f)
+                            val rawP = sliderMorph.value
+                            val p = if (rawP.isFinite()) rawP.coerceIn(0f, 1.08f) else 0f
                             val from = sourceBounds
                             val to = targetSliderBounds
+                            if (from != null && to == null) {
+                                alpha = 0f
+                                return@graphicsLayer
+                            }
                             if (from != null && to != null && to.width > 1f && to.height > 1f) {
                                 val sx = (from.width / to.width).coerceIn(0.25f, 1f)
                                 val sy = (from.height / to.height).coerceIn(0.25f, 1f)
@@ -921,13 +1164,14 @@ fun HyperOs4MediaSecondaryOverlay(
     volumeState: YasVolumeUiState,
     volumeInteractor: YasControlCenterVolumeInteractor,
     onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
     morphProgress: () -> Float = { 1f },
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalYasSkinTokens.current
     val context = LocalContext.current
     val hasGlass = LocalYasBlurRegionCollector.current != null
-    val sheetShape = RoundedCornerShape(36.dp)
+    val sheetShape = RoundedCornerShape(HyperSecondaryTokens.SheetCornerRadius)
 
     var artworkBitmap by remember(mediaState.artwork) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(mediaState.artwork) {
@@ -969,10 +1213,19 @@ fun HyperOs4MediaSecondaryOverlay(
     Column(
         modifier =
             modifier
-                .width(332.dp)
-                .yasGlassRegion(cornerRadius = 36.dp)
+                .width(HyperSecondaryTokens.SheetWidth)
+                .yasGlassRegion(
+                    cornerRadius = HyperSecondaryTokens.SheetCornerRadius,
+                    alpha = {
+                        val p = morphProgress()
+                        if (p.isFinite()) (p / 0.12f).coerceIn(0f, 1f) else 0f
+                    },
+                )
                 .clip(sheetShape)
-                .background(if (hasGlass) Color(0x45161A24) else Color(0xEE181C24))
+                .background(
+                    if (hasGlass) HyperSecondaryTokens.SheetGlassBg
+                    else HyperSecondaryTokens.SheetFallbackBg
+                )
                 .border(1.dp, tokens.luminousBorder, sheetShape)
                 .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -1083,7 +1336,8 @@ fun HyperOs4MediaSecondaryOverlay(
             Column(
                 modifier =
                     Modifier.graphicsLayer {
-                        alpha = ((morphProgress() - 0.15f) * 1.18f).coerceIn(0f, 1f)
+                        val p = morphProgress()
+                        alpha = if (p.isFinite()) ((p - 0.15f) * 1.18f).coerceIn(0f, 1f) else 0f
                     },
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -1185,6 +1439,7 @@ private fun SecondaryQuickCircle(
     status: String? = null,
     enabled: Boolean = true,
     onClick: () -> Unit,
+    morphAlpha: () -> Float = { 1f },
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalYasSkinTokens.current
@@ -1196,7 +1451,7 @@ private fun SecondaryQuickCircle(
         Box(
             modifier =
                 Modifier.size(56.dp)
-                    .yasGlassRegion(cornerRadius = 28.dp)
+                    .yasGlassRegion(cornerRadius = 28.dp, alpha = morphAlpha)
                     .clip(CircleShape)
                     .background(
                         when {
@@ -1369,98 +1624,348 @@ private fun rememberYasTorchController(): Pair<YasTorchState, (Boolean, Int?) ->
 }
 
 /**
- * 1:1 HyperOS 4 Flashlight Intensity Secondary Panel (`mi_flashlight_layout.xml`):
- * Centered `328dp`, `r=36dp` Kaca Liquid Glass sheet (hosted inside [YasSourceRectMorphContainer])
- * with warm-amber torch icon + intensity percentage, enlarged `92×210dp` vertical dimmable torch
- * slider (`CameraManager.turnOnTorchWithStrengthLevel`), and circular Power button!
+ * 1:1 HyperOS 4 Detail Secondary Sheet (`DetailPanelController`):
+ * Centered `328dp` wide (`maxHeight = 500dp`), `r=36dp`, `#BD1A1A1A` fallback sheet for expandable
+ * QS tile details (Wi-Fi, Bluetooth, DND, etc.) with keyguard guard and BackHandler sync.
  */
 @Composable
-fun HyperOs4FlashlightSecondaryOverlay(
+fun HyperOs4DetailSecondaryOverlay(
+    title: String,
+    subtitle: String? = null,
     onDismiss: () -> Unit,
+    onMoreSettings: (() -> Unit)? = null,
+    onDismissStart: () -> Unit = {},
     morphProgress: () -> Float = { 1f },
     modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = LocalYasSkinTokens.current
     val hasGlass = LocalYasBlurRegionCollector.current != null
-    val (torch, applyTorch) = rememberYasTorchController()
-    val sheetShape = RoundedCornerShape(36.dp)
-    val warmAccent = Color(0xFFFFB74D)
+    val sheetShape = RoundedCornerShape(HyperSecondaryTokens.SheetCornerRadius)
 
     Column(
         modifier =
             modifier
-                .width(328.dp)
-                .yasGlassRegion(cornerRadius = 36.dp)
+                .width(HyperSecondaryTokens.SheetWidth)
+                .heightIn(max = HyperSecondaryTokens.DetailSheetMaxHeight)
+                .yasGlassRegion(
+                    cornerRadius = HyperSecondaryTokens.SheetCornerRadius,
+                    alpha = {
+                        val p = morphProgress()
+                        if (p.isFinite()) (p / 0.12f).coerceIn(0f, 1f) else 0f
+                    },
+                )
                 .clip(sheetShape)
-                .background(if (hasGlass) Color(0x45141720) else Color(0xEC161922))
+                .background(
+                    if (hasGlass) HyperSecondaryTokens.SheetGlassBg
+                    else HyperSecondaryTokens.SheetFallbackBg
+                )
                 .border(1.dp, tokens.luminousBorder, sheetShape)
-                .padding(horizontal = 24.dp, vertical = 26.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(horizontal = 22.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier =
+                Modifier.fillMaxWidth().graphicsLayer {
+                    val p = morphProgress()
+                    alpha = if (p.isFinite()) ((p - 0.12f) * 1.15f).coerceIn(0f, 1f) else 0f
+                },
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "Flashlight",
+                text = title,
                 color = Color.White,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text =
-                    when {
-                        !torch.enabled -> "Off"
-                        torch.maxLevel > 1 -> "${(torch.fraction * 100f).toInt()}%"
-                        else -> "On"
-                    },
-                color = if (torch.enabled) warmAccent else Color(0x99FFFFFF),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = Color(0xA6FFFFFF),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
-        YasFillSlider(
-            fraction = torch.fraction,
-            icon = if (torch.enabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
-            activeIconTint = warmAccent,
-            contentDescription = "Flashlight brightness",
-            orientation = Orientation.Vertical,
-            cornerRadius = 26.dp,
-            isMutedOrInactive = !torch.enabled,
-            onValueChange = { f ->
-                if (f <= 0.04f) {
-                    applyTorch(false, null)
-                } else if (torch.maxLevel > 1) {
-                    val lvl = kotlin.math.ceil(f * torch.maxLevel).toInt().coerceIn(1, torch.maxLevel)
-                    applyTorch(true, lvl)
-                } else {
-                    applyTorch(true, 1)
-                }
-            },
-            onIconClick = { applyTorch(!torch.enabled, null) },
+        Column(
             modifier =
-                Modifier.width(92.dp).height(210.dp).graphicsLayer {
-                    val p = morphProgress().coerceIn(0f, 1f)
-                    val s = 0.94f + 0.06f * p
-                    scaleX = s
-                    scaleY = s
-                },
-        )
-
-        SecondaryQuickCircle(
-            icon = Icons.Rounded.PowerSettingsNew,
-            label = if (torch.enabled) "Turn off" else "Turn on",
-            active = torch.enabled,
-            activeTint = warmAccent,
-            onClick = { applyTorch(!torch.enabled, null) },
-            modifier =
-                Modifier.graphicsLayer {
-                    val a = ((morphProgress() - 0.20f) * 1.25f).coerceIn(0f, 1f)
+                Modifier.fillMaxWidth().weight(1f, fill = false).graphicsLayer {
+                    val p = morphProgress()
+                    val a = if (p.isFinite()) ((p - 0.18f) * 1.22f).coerceIn(0f, 1f) else 0f
                     alpha = a
                 },
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content,
         )
+
+        if (onMoreSettings != null) {
+            Row(
+                modifier =
+                    Modifier.fillMaxWidth().graphicsLayer {
+                        val p = morphProgress()
+                        alpha = if (p.isFinite()) ((p - 0.22f) * 1.28f).coerceIn(0f, 1f) else 0f
+                    },
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier.weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color(0x28FFFFFF))
+                            .clickable(onClick = onMoreSettings),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "More settings",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Box(
+                    modifier =
+                        Modifier.weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color(0xF5FFFFFF))
+                            .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Done",
+                        color = Color(0xFF111111),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 1:1 HyperOS 4 Flashlight Intensity Secondary Panel (`mi_flashlight_layout.xml`):
+ * Centered `328dp`, `r=36dp`, `#BD1A1A1A` fallback sheet (hosted inside
+ * [YasSourceRectMorphContainer]) with warm-amber conical beam glow, exact `7×139dp` vertical
+ * brightness bar (`CameraManager.turnOnTorchWithStrengthLevel`), and circular Power button.
+ * All drag scrubbing and beam glow rendering run purely in `Canvas` / `graphicsLayer` (0 recomps).
+ */
+@Composable
+fun HyperOs4FlashlightSecondaryOverlay(
+    onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
+    morphProgress: () -> Float = { 1f },
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalYasSkinTokens.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val hasGlass = LocalYasBlurRegionCollector.current != null
+    val (torch, applyTorch) = rememberYasTorchController()
+    val sheetShape = RoundedCornerShape(HyperSecondaryTokens.SheetCornerRadius)
+    val warmAccent = Color(0xFFFFB74D)
+
+    val animatedFraction = remember { Animatable(torch.fraction) }
+    var isDragging by remember { mutableStateOf(false) }
+
+    LaunchedEffect(torch.fraction, isDragging) {
+        if (!isDragging) {
+            animatedFraction.animateTo(
+                torch.fraction.coerceIn(0f, 1f),
+                spring(dampingRatio = 0.9f, stiffness = 987f),
+            )
+        }
+    }
+
+    Box(
+        modifier =
+            modifier
+                .width(HyperSecondaryTokens.SheetWidth)
+                .yasGlassRegion(
+                    cornerRadius = HyperSecondaryTokens.SheetCornerRadius,
+                    alpha = {
+                        val p = morphProgress()
+                        if (p.isFinite()) (p / 0.12f).coerceIn(0f, 1f) else 0f
+                    },
+                )
+                .clip(sheetShape)
+                .background(
+                    if (hasGlass) HyperSecondaryTokens.SheetGlassBg
+                    else HyperSecondaryTokens.SheetFallbackBg
+                )
+                .border(1.dp, tokens.luminousBorder, sheetShape)
+    ) {
+        // Pure draw-phase warm-amber radial/conical beam glow behind the 7x139dp bar (0 recomps).
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val intensity = animatedFraction.value.coerceIn(0f, 1f)
+            if (intensity > 0.01f) {
+                val cx = size.width * 0.5f
+                val beamOriginY = size.height * 0.56f
+                val glowRadius = size.width * (0.36f + 0.34f * intensity)
+                drawCircle(
+                    brush =
+                        Brush.radialGradient(
+                            colors =
+                                listOf(
+                                    Color(0xFFFFD180).copy(alpha = 0.42f * intensity),
+                                    Color(0xFFFFB74D).copy(alpha = 0.18f * intensity),
+                                    Color.Transparent,
+                                ),
+                            center = Offset(cx, beamOriginY - glowRadius * 0.28f),
+                            radius = glowRadius,
+                        ),
+                    radius = glowRadius,
+                    center = Offset(cx, beamOriginY - glowRadius * 0.28f),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 26.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Flashlight",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text =
+                        when {
+                            !torch.enabled -> "Off"
+                            torch.maxLevel > 1 -> "${(torch.fraction * 100f).toInt()}%"
+                            else -> "On"
+                        },
+                    color = if (torch.enabled) warmAccent else Color(0x99FFFFFF),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            // Exact HyperOS 4 `7.dp x 139.dp` vertical brightness bar inside a 64.dp touch lane.
+            Box(
+                modifier =
+                    Modifier.width(64.dp)
+                        .height(HyperSecondaryTokens.FlashlightBarHeight)
+                        .graphicsLayer {
+                            val rawP = morphProgress()
+                            val p = if (rawP.isFinite()) rawP.coerceIn(0f, 1f) else 0f
+                            val s = 0.94f + 0.06f * p
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .pointerInput(torch.maxLevel) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = true)
+                                val hPx = size.height.toFloat().coerceAtLeast(1f)
+                                isDragging = true
+
+                                fun dispatchFraction(f: Float) {
+                                    val clamped = f.coerceIn(0f, 1f)
+                                    scope.launch { animatedFraction.snapTo(clamped) }
+                                    if (clamped <= 0.04f) {
+                                        applyTorch(false, null)
+                                    } else if (torch.maxLevel > 1) {
+                                        val lvl =
+                                            kotlin.math.ceil(clamped * torch.maxLevel)
+                                                .toInt()
+                                                .coerceIn(1, torch.maxLevel)
+                                        applyTorch(true, lvl)
+                                    } else {
+                                        applyTorch(true, 1)
+                                    }
+                                }
+
+                                val initialFrac = (1f - down.position.y / hPx).coerceIn(0f, 1f)
+                                var lastStep = (initialFrac * 16f).toInt()
+                                dispatchFraction(initialFrac)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change =
+                                        event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    if (abs(change.positionChange().y) > 0.2f) {
+                                        change.consume()
+                                        val nextFrac =
+                                            (1f - change.position.y / hPx).coerceIn(0f, 1f)
+                                        dispatchFraction(nextFrac)
+                                        val step = (nextFrac * 16f).toInt()
+                                        if (step != lastStep) {
+                                            lastStep = step
+                                            haptic.performHapticFeedback(
+                                                HapticFeedbackType.TextHandleMove
+                                            )
+                                        }
+                                    }
+                                }
+                                isDragging = false
+                            }
+                        },
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(
+                    modifier =
+                        Modifier.width(HyperSecondaryTokens.FlashlightBarWidth)
+                            .height(HyperSecondaryTokens.FlashlightBarHeight)
+                ) {
+                    val corner = CornerRadius(size.width * 0.5f, size.width * 0.5f)
+                    // Inactive track
+                    drawRoundRect(
+                        color = Color(0x38FFFFFF),
+                        size = size,
+                        cornerRadius = corner,
+                    )
+                    // Active warm-white brightness fill
+                    val fillFrac = animatedFraction.value.coerceIn(0f, 1f)
+                    val fillH = size.height * fillFrac
+                    if (fillH > 0.5f) {
+                        drawRoundRect(
+                            brush =
+                                Brush.verticalGradient(
+                                    colors = listOf(Color(0xFFFFE0B2), Color.White),
+                                    startY = size.height - fillH,
+                                    endY = size.height,
+                                ),
+                            topLeft = Offset(0f, size.height - fillH),
+                            size = Size(size.width, fillH),
+                            cornerRadius = corner,
+                        )
+                    }
+                }
+            }
+
+            val torchBtnAlpha: () -> Float = {
+                val rawP = morphProgress()
+                if (rawP.isFinite()) ((rawP - 0.20f) * 1.25f).coerceIn(0f, 1f) else 0f
+            }
+            SecondaryQuickCircle(
+                icon =
+                    if (torch.enabled) Icons.Rounded.FlashlightOn
+                    else Icons.Rounded.FlashlightOff,
+                label = if (torch.enabled) "Turn off" else "Turn on",
+                active = torch.enabled,
+                activeTint = warmAccent,
+                onClick = { applyTorch(!torch.enabled, null) },
+                morphAlpha = torchBtnAlpha,
+                modifier =
+                    Modifier.graphicsLayer {
+                        alpha = torchBtnAlpha()
+                    },
+            )
+        }
     }
 }
 
@@ -1474,6 +1979,7 @@ fun HyperOs4FlashlightSecondaryOverlay(
 fun ColorOsFlashlightSecondaryOverlay(
     sourceBounds: Rect? = null,
     onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -1495,12 +2001,19 @@ fun ColorOsFlashlightSecondaryOverlay(
     fun triggerDismiss() {
         if (dismissing) return
         dismissing = true
+        onDismissStart()
+        val fadeCloseSpec = spring(dampingRatio = 1.0f, stiffness = 987.0f, visibilityThreshold = 0.001f)
+        val morphCloseSpec = spring(dampingRatio = 1.0f, stiffness = 438.6f, visibilityThreshold = 0.001f)
         scope.launch {
-            launch { detailFade.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 987.0f)) }
-            sliderMorph.animateTo(0f, spring(dampingRatio = 0.90f, stiffness = 438.6f))
+            val fadeJob = launch { detailFade.animateTo(0f, fadeCloseSpec) }
+            val morphJob = launch { sliderMorph.animateTo(0f, morphCloseSpec) }
+            fadeJob.join()
+            morphJob.join()
             onDismiss()
         }
     }
+
+    SecondarySheetGuardEffect { triggerDismiss() }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Box(
@@ -1597,9 +2110,14 @@ fun ColorOsFlashlightSecondaryOverlay(
                             }
                         }
                         .graphicsLayer {
-                            val p = sliderMorph.value.coerceIn(0f, 1.08f)
+                            val rawP = sliderMorph.value
+                            val p = if (rawP.isFinite()) rawP.coerceIn(0f, 1.08f) else 0f
                             val from = sourceBounds
                             val to = targetSliderBounds
+                            if (from != null && to == null) {
+                                alpha = 0f
+                                return@graphicsLayer
+                            }
                             if (from != null && to != null && to.width > 1f && to.height > 1f) {
                                 val sx = (from.width / to.width).coerceIn(0.25f, 1f)
                                 val sy = (from.height / to.height).coerceIn(0.20f, 1f)

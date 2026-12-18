@@ -122,7 +122,9 @@ import com.android.systemui.yasvara.qs.LocalYasGlassRevealAlpha
 import com.android.systemui.yasvara.qs.LocalYasGlassSceneVisible
 import com.android.systemui.yasvara.qs.LocalYasGlassSharedTileVisible
 import com.android.systemui.yasvara.qs.YasBlurRegionHost
+import com.android.systemui.yasvara.qs.engine.YasQsKeyguardGuard
 import com.android.systemui.yasvara.skin.YasQsRenderer
+import com.android.systemui.yasvara.qs.YasGestureArbiter
 import com.android.systemui.yasvara.theme.YasKacaState
 import javax.inject.Provider
 import com.android.systemui.compose.modifiers.sysuiResTag
@@ -165,6 +167,7 @@ import com.android.systemui.qs.ui.composable.QuickSettingsShade.systemGestureExc
 import com.android.systemui.qs.ui.composable.QuickSettingsTheme
 import com.android.systemui.res.R
 import com.android.systemui.shade.ShadeDisplayAware
+import com.android.systemui.statusbar.StatusBarState
 import com.android.systemui.statusbar.policy.ConfigurationController
 import com.android.systemui.statusbar.policy.ConfigurationController.ConfigurationListener
 import com.android.systemui.util.LifecycleFragment
@@ -253,14 +256,24 @@ constructor(
 
         val canScrollQs =
             object : CanScrollQs {
+                private fun canScrollForEditMode(): Boolean {
+                    val statusBarState = viewModel.statusBarState
+                    val isKeyguard = statusBarState == StatusBarState.KEYGUARD
+                    return isCustomizing &&
+                        YasQsKeyguardGuard.canRenderEditMode(
+                            isKeyguardShowing = isKeyguard,
+                            statusBarState = statusBarState,
+                        )
+                }
+
                 override fun forward(): Boolean {
                     return (scrollState.canScrollForward && viewModel.isQsFullyExpanded) ||
-                        isCustomizing
+                        canScrollForEditMode()
                 }
 
                 override fun backward(): Boolean {
                     return (scrollState.canScrollBackward && viewModel.isQsFullyExpanded) ||
-                        isCustomizing
+                        canScrollForEditMode()
                 }
             }
 
@@ -277,6 +290,9 @@ constructor(
                     viewModel.isEditing &&
                         bottomBarPositionInRoot.contains(IntOffset(x.toInt(), y.toInt()))
                 },
+                isCustomSkinArbitrated = {
+                    YasKacaState.qsConfig.isCustomSkinActive && !viewModel.isEditing
+                },
             )
         frame.addView(
             composeView,
@@ -290,9 +306,41 @@ constructor(
     private fun Content(modifier: Modifier = Modifier) {
         val isGlassSurface by YasKacaState.isGlassSurfaceFlow.collectAsStateWithLifecycle()
         val qsConfig by YasKacaState.qsConfigFlow.collectAsStateWithLifecycle()
+        LaunchedEffect(viewModel) {
+            snapshotFlow {
+                    var mask = 0
+                    if (viewModel.statusBarState == StatusBarState.KEYGUARD) mask = mask or 1
+                    if (viewModel.isQsFullyCollapsed) mask = mask or 2
+                    if (!viewModel.isQsFullyExpanded) mask = mask or 4
+                    if (viewModel.isEditing) mask = mask or 8
+                    mask
+                }
+                .collect { mask ->
+                    val onKeyguard = (mask and 1) != 0
+                    val collapsed = (mask and 2) != 0
+                    val notExpanded = (mask and 4) != 0
+                    val editing = (mask and 8) != 0
+                    YasGestureArbiter.isEditing = editing
+                    val shouldTeardownEdit =
+                        (onKeyguard || collapsed || notExpanded) &&
+                            (editing || YasQsKeyguardGuard.editSessionActive.value)
+                    val shouldTeardownSheet =
+                        (onKeyguard || collapsed) && YasQsKeyguardGuard.isSecondarySheetOpen.value
+                    if (shouldTeardownEdit || shouldTeardownSheet) {
+                        YasQsKeyguardGuard.teardownOnKeyguardOrCollapse {
+                            viewModel.containerViewModel.editModeViewModel.stopEditing()
+                        }
+                    }
+                }
+        }
+        LaunchedEffect(qsConfig.style) {
+            if (viewModel.isEditing) {
+                viewModel.containerViewModel.editModeViewModel.stopEditing()
+            }
+        }
         PlatformTheme(isDarkTheme = if (notificationShadeBlur()) isSystemInDarkTheme() else true) {
             YasBlurRegionHost(
-                enabled = isGlassSurface,
+                enabled = isGlassSurface && qsConfig.isCustomSkinActive,
                 visible = { viewModel.isQsVisibleAndAnyShadeExpanded },
                 hostAlpha = { viewModel.viewAlpha },
             ) {
@@ -547,10 +595,18 @@ constructor(
     override fun getQsMinExpansionHeight(): Int {
         if (YasKacaState.qsConfig.isSplitSwipeEffective && !viewModel.isInSplitShade) {
             val density = view?.resources?.displayMetrics?.density ?: 3f
-            // Below-cutout Notification Header: COS16 ends at 110dp (+12dp gap=122dp),
-            // HOS4 ends at 114dp (+12dp gap=126dp).
+            val cutoutBottomPx =
+                maxOf(
+                    view?.rootWindowInsets?.displayCutout?.safeInsetTop ?: 0,
+                    (40f * density).toInt(),
+                )
             val isColorOs = YasKacaState.qsConfig.style == "coloros"
-            val notifHeaderPx = ((if (isColorOs) 122f else 126f) * density).toInt()
+            val notifHeaderPx =
+                if (isColorOs) {
+                    cutoutBottomPx + (90f * density).toInt()
+                } else {
+                    maxOf((126f * density).toInt(), cutoutBottomPx + (86f * density).toInt())
+                }
             return maxOf(viewModel.qqsHeaderHeight, notifHeaderPx)
         }
         return if (viewModel.isInSplitShade) {
@@ -624,10 +680,13 @@ constructor(
     }
 
     override fun isShowingDetail(): Boolean {
-        return isCustomizing
+        return isCustomizing || YasQsKeyguardGuard.isSecondarySheetOpen.value
     }
 
     override fun closeDetail() {
+        if (YasQsKeyguardGuard.isSecondarySheetOpen.value) {
+            YasQsKeyguardGuard.setSecondarySheetOpen(false)
+        }
         closeCustomizer()
     }
 
@@ -1319,6 +1378,7 @@ private class FrameLayoutTouchPassthrough(
     private val logBuffer: TableLogBuffer,
     private val backgroundDispatcher: CoroutineDispatcher,
     private val isInBottomReservedArea: (Float, Float) -> Boolean,
+    private val isCustomSkinArbitrated: () -> Boolean = { false },
 ) : FrameLayout(context) {
 
     private val lastConfig = Configuration(context.resources.configuration)
@@ -1438,7 +1498,20 @@ private class FrameLayoutTouchPassthrough(
     var downX = 0f
     var preventingIntercept = false
 
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        if (disallowIntercept && isCustomSkinArbitrated()) {
+            if (YasGestureArbiter.shouldAllowDisallowIntercept()) {
+                super.requestDisallowInterceptTouchEvent(true)
+            }
+            return
+        }
+        super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (isCustomSkinArbitrated()) {
+            return super.onTouchEvent(event)
+        }
         val action = event.actionMasked
         when (action) {
             MotionEvent.ACTION_DOWN -> {
@@ -1470,6 +1543,13 @@ private class FrameLayoutTouchPassthrough(
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        // Custom Control Center skins (HyperOS 4 / ColorOS 16) arbitrate vertical scroll,
+        // vertical dismiss, slider drags, and horizontal Notif <-> CC switching via
+        // YasGestureArbiter in NotificationPanelViewController; never disallow parent
+        // intercept on ACTION_DOWN or prematurely steal vertical drags here.
+        if (isCustomSkinArbitrated()) {
+            return super.onInterceptTouchEvent(ev)
+        }
         // If there's a touch on this view and we can scroll down, we don't want to be intercepted
         val action = ev.actionMasked
 

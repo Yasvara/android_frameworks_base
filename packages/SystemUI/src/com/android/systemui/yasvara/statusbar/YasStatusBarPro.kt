@@ -5,15 +5,18 @@
 
 package com.android.systemui.yasvara.statusbar
 
+import android.app.StatusBarManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
@@ -26,19 +29,31 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.AttributeSet
 import android.util.TypedValue
+import android.view.DisplayCutout
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewTreeObserver
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.TextView
 import androidx.lifecycle.lifecycleScope
+import com.android.app.animation.Interpolators
+import com.android.systemui.Dependency
 import com.android.systemui.lifecycle.repeatWhenAttached
 import com.android.systemui.plugins.DarkIconDispatcher
+import com.android.systemui.statusbar.CommandQueue
 import com.android.systemui.yasvara.theme.YasStatusBarProConfig
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -733,18 +748,46 @@ class YasBatteryBarView @JvmOverloads constructor(
 
 /**
  * Circular battery ring around the top camera punch-hole cutout (`DisplayCutout`).
- * Zero overhead (`GONE`, no receiver) when `cutoutRing == false`.
+ * Renders in a fixed, non-touchable `TYPE_STATUS_BAR_ADDITIONAL` overlay window pinned to the
+ * cached camera cutout coordinates so WindowManager's upward `TYPE_STATUS_BAR` slide-out
+ * animation (fullscreen / immersive hide) or any parent `translationY` shift can never detach the
+ * ring upward from the punch-hole. Hide/show transitions animate `alpha` only in place.
+ * Zero overhead (`GONE`, no receiver, no overlay window) when `cutoutRing == false`.
  */
 class YasCutoutRingView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : View(context, attrs), DarkIconDispatcher.DarkReceiver {
 
+    private val powerManager = context.getSystemService(PowerManager::class.java)
+    private val windowManager = context.getSystemService(WindowManager::class.java)
+
     private var enabled = false
     private var level = 100
     private var charging = false
     private var baseTint = Color.WHITE
+    private var screenOn = true
+    private var statusBarWindowVisible = true
     private var receiverRegistered = false
+    private var commandQueue: CommandQueue? = null
+    private var commandQueueRegistered = false
+    private var preDrawRegistered = false
+
+    private var cachedRotation = -1
+    private var hasCachedCutout = false
+    private var cachedDisplayCx = 0f
+    private var cachedDisplayCy = 0f
+    private var cachedBaseRadius = 0f
+
+    private var overlayView: RingOverlayView? = null
+    private var overlayLp: WindowManager.LayoutParams? = null
+    private var overlayAttached = false
+    private var targetVisible = false
+
+    private val screenLoc = IntArray(2)
+    private val cutoutBounds = RectF()
+    private val topRectPath = Path()
+    private val topCutoutPath = Path()
     private val arcRect = RectF()
     private val bgPaint =
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -760,13 +803,47 @@ class YasCutoutRingView @JvmOverloads constructor(
     private val receiver =
         object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
-                val rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 100)
-                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
-                level = ((rawLevel * 100) / scale).coerceIn(0, 100)
-                charging = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-                invalidate()
+                when (intent?.action) {
+                    Intent.ACTION_BATTERY_CHANGED -> {
+                        val rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 100)
+                        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                        level = ((rawLevel * 100) / scale).coerceIn(0, 100)
+                        charging = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+                        invalidateRing()
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        screenOn = true
+                        updateRingVisibility(animate = true)
+                    }
+                    Intent.ACTION_SCREEN_OFF -> {
+                        screenOn = false
+                        updateRingVisibility(animate = false)
+                    }
+                }
             }
+        }
+
+    private val commandQueueCallback =
+        object : CommandQueue.Callbacks {
+            override fun setWindowState(displayId: Int, window: Int, state: Int) {
+                val myDisplayId = display?.displayId ?: context.displayId
+                if (displayId != myDisplayId || window != StatusBarManager.WINDOW_STATUS_BAR) {
+                    return
+                }
+                val visible = state == StatusBarManager.WINDOW_STATE_SHOWING
+                if (statusBarWindowVisible != visible) {
+                    statusBarWindowVisible = visible
+                    post { updateRingVisibility(animate = true) }
+                }
+            }
+        }
+
+    private val preDrawListener =
+        ViewTreeObserver.OnPreDrawListener {
+            if (!overlayAttached && enabled) {
+                syncFallbackTranslation()
+            }
+            true
         }
 
     init {
@@ -783,55 +860,347 @@ class YasCutoutRingView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        animate().cancel()
         unregisterSafe()
+        removeOverlayImmediate()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        if (!enabled || !isAttachedToWindow) return
+        resolveAndCacheCutout(rootWindowInsets)
+        if (hasCachedCutout) {
+            ensureOrUpdateOverlay()
+        }
+        updateRingVisibility(animate = false)
+        invalidateRing()
     }
 
     override fun onDarkChanged(areas: ArrayList<Rect>?, darkIntensity: Float, tint: Int) {
         baseTint = tint
-        if (enabled) invalidate()
+        if (enabled) invalidateRing()
+    }
+
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        if (enabled && isAttachedToWindow) {
+            resolveAndCacheCutout(insets)
+            if (hasCachedCutout) {
+                ensureOrUpdateOverlay()
+            }
+            updateRingVisibility(animate = !targetVisible)
+            invalidateRing()
+        }
+        return super.onApplyWindowInsets(insets)
     }
 
     private fun syncState() {
         val active = enabled && isAttachedToWindow
         if (active) {
-            if (!receiverRegistered) {
-                val sticky =
-                    context.registerReceiver(
-                        receiver,
-                        IntentFilter(Intent.ACTION_BATTERY_CHANGED),
-                        Context.RECEIVER_NOT_EXPORTED,
-                    )
-                if (sticky != null) receiver.onReceive(context, sticky)
-                receiverRegistered = true
-            }
+            screenOn = powerManager?.isInteractive != false
+            registerSafe()
             visibility = VISIBLE
-            invalidate()
+            resolveAndCacheCutout(rootWindowInsets)
+            if (hasCachedCutout) {
+                ensureOrUpdateOverlay()
+            }
+            updateRingVisibility(animate = true)
+            invalidateRing()
         } else {
             unregisterSafe()
-            visibility = GONE
+            updateRingVisibility(animate = isAttachedToWindow, removeOverlayOnHide = true)
+            if (!isAttachedToWindow) {
+                removeOverlayImmediate()
+                visibility = GONE
+            }
+        }
+    }
+
+    private fun registerSafe() {
+        if (!receiverRegistered) {
+            val filter =
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_BATTERY_CHANGED)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                }
+            val sticky =
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            if (sticky != null) receiver.onReceive(context, sticky)
+            receiverRegistered = true
+        }
+        if (!commandQueueRegistered) {
+            try {
+                val cq = commandQueue ?: Dependency.get(CommandQueue::class.java).also { commandQueue = it }
+                cq.addCallback(commandQueueCallback)
+                commandQueueRegistered = true
+            } catch (_: Throwable) {}
+        }
+        if (!preDrawRegistered && viewTreeObserver.isAlive) {
+            viewTreeObserver.addOnPreDrawListener(preDrawListener)
+            preDrawRegistered = true
         }
     }
 
     private fun unregisterSafe() {
-        if (!receiverRegistered) return
-        try {
-            context.unregisterReceiver(receiver)
-        } catch (_: IllegalArgumentException) {}
-        receiverRegistered = false
+        if (receiverRegistered) {
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (_: IllegalArgumentException) {}
+            receiverRegistered = false
+        }
+        if (commandQueueRegistered) {
+            try {
+                commandQueue?.removeCallback(commandQueueCallback)
+            } catch (_: Throwable) {}
+            commandQueueRegistered = false
+        }
+        if (preDrawRegistered) {
+            if (viewTreeObserver.isAlive) {
+                viewTreeObserver.removeOnPreDrawListener(preDrawListener)
+            }
+            preDrawRegistered = false
+        }
     }
 
-    override fun onDraw(canvas: Canvas) {
-        if (!enabled) return
-        val cutout = rootWindowInsets?.displayCutout ?: return
-        val topRect = cutout.boundingRectTop
-        if (topRect.isEmpty) return
+    private fun resolveAndCacheCutout(insets: WindowInsets?): Boolean {
+        val rotation = display?.rotation ?: context.display?.rotation ?: Surface.ROTATION_0
+        if (rotation != cachedRotation) {
+            cachedRotation = rotation
+            hasCachedCutout = false
+        }
+
+        val cutout: DisplayCutout? =
+            insets?.displayCutout ?: display?.cutout ?: context.display?.cutout
+        val topRect = cutout?.boundingRectTop
+        if (cutout == null || topRect == null || topRect.isEmpty) {
+            // Preserve the cached cutout coordinates for the current rotation so transient
+            // inset collapse during hide animations never pulls the ring upward toward y=0.
+            return hasCachedCutout
+        }
+
+        // Use the actual punch-hole path bounds (not boundingRectTop, which starts at y=0 and
+        // pulls centerY upward toward the top edge of the display). Intersect with topRect into a
+        // reusable Path so we never mutate the system-cached cutoutPath and ignore bottom cutouts.
+        var hasPathBounds = false
+        val cutoutPath = cutout.cutoutPath
+        if (cutoutPath != null && !cutoutPath.isEmpty) {
+            topRectPath.rewind()
+            topRectPath.addRect(
+                topRect.left.toFloat(),
+                topRect.top.toFloat(),
+                topRect.right.toFloat(),
+                topRect.bottom.toFloat(),
+                Path.Direction.CW,
+            )
+            topCutoutPath.rewind()
+            if (topCutoutPath.op(cutoutPath, topRectPath, Path.Op.INTERSECT) && !topCutoutPath.isEmpty) {
+                topCutoutPath.computeBounds(cutoutBounds)
+                hasPathBounds = !cutoutBounds.isEmpty
+            }
+        }
+
+        if (hasPathBounds) {
+            cachedDisplayCx = cutoutBounds.centerX()
+            cachedDisplayCy = cutoutBounds.centerY()
+            cachedBaseRadius = min(cutoutBounds.width(), cutoutBounds.height()) * 0.5f
+        } else {
+            cachedBaseRadius = min(topRect.width(), topRect.height()) * 0.5f
+            cachedDisplayCx = topRect.exactCenterX()
+            cachedDisplayCy =
+                if (topRect.top == 0 && topRect.height() > topRect.width()) {
+                    topRect.bottom - cachedBaseRadius
+                } else {
+                    topRect.exactCenterY()
+                }
+        }
+        hasCachedCutout = cachedBaseRadius > 0f
+        return hasCachedCutout
+    }
+
+    private fun ringRadiusPx(): Float {
+        val density = resources.displayMetrics.density
+        val strokePx = STROKE_DP * density
+        val pad = strokePx * 0.6f + 1.5f * density
+        return cachedBaseRadius + pad
+    }
+
+    private fun ensureOrUpdateOverlay() {
+        val wm = windowManager ?: return
+        if (!hasCachedCutout) return
 
         val density = resources.displayMetrics.density
-        val strokePx = 2.2f * density
-        val pad = strokePx * 0.6f + 1.5f * density
-        val cx = topRect.exactCenterX()
-        val cy = topRect.exactCenterY()
-        val r = min(topRect.width(), topRect.height()) * 0.5f + pad
+        val strokePx = STROKE_DP * density
+        val marginPx = ceil((strokePx * 0.5f + 2f * density).toDouble()).toInt()
+        val boxHalf = ceil((ringRadiusPx() + marginPx).toDouble()).toInt().coerceAtLeast(1)
+        val boxSize = boxHalf * 2
+        val winX = (cachedDisplayCx - boxHalf).roundToInt()
+        val winY = (cachedDisplayCy - boxHalf).roundToInt()
+
+        if (!overlayAttached) {
+            val view =
+                RingOverlayView(context).apply {
+                    alpha = 0f
+                    visibility = INVISIBLE
+                    isForceDarkAllowed = false
+                }
+            val lp =
+                WindowManager.LayoutParams(
+                    boxSize,
+                    boxSize,
+                    winX,
+                    winY,
+                    WindowManager.LayoutParams.TYPE_STATUS_BAR_ADDITIONAL,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    setFitInsetsTypes(0)
+                    privateFlags =
+                        privateFlags or
+                            WindowManager.LayoutParams.SYSTEM_FLAG_SHOW_FOR_ALL_USERS or
+                            WindowManager.LayoutParams.PRIVATE_FLAG_NO_MOVE_ANIMATION or
+                            WindowManager.LayoutParams.PRIVATE_FLAG_TRUSTED_OVERLAY or
+                            WindowManager.LayoutParams.PRIVATE_FLAG_COLOR_SPACE_AGNOSTIC
+                    title = "YasCutoutRing"
+                }
+            try {
+                wm.addView(view, lp)
+                overlayView = view
+                overlayLp = lp
+                overlayAttached = true
+                setWillNotDraw(true)
+            } catch (_: Throwable) {
+                overlayView = null
+                overlayLp = null
+                overlayAttached = false
+                setWillNotDraw(false)
+            }
+        } else {
+            val view = overlayView ?: return
+            val lp = overlayLp ?: return
+            if (lp.x != winX || lp.y != winY || lp.width != boxSize || lp.height != boxSize) {
+                lp.x = winX
+                lp.y = winY
+                lp.width = boxSize
+                lp.height = boxSize
+                try {
+                    wm.updateViewLayout(view, lp)
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private fun removeOverlayImmediate() {
+        val view = overlayView
+        if (view != null) {
+            view.animate().cancel()
+            if (overlayAttached) {
+                try {
+                    windowManager?.removeViewImmediate(view)
+                } catch (_: Throwable) {}
+            }
+        }
+        overlayView = null
+        overlayLp = null
+        overlayAttached = false
+        targetVisible = false
+        setWillNotDraw(false)
+    }
+
+    private fun updateRingVisibility(animate: Boolean, removeOverlayOnHide: Boolean = false) {
+        val shouldShow =
+            enabled && isAttachedToWindow && hasCachedCutout && statusBarWindowVisible && screenOn
+        val target: View =
+            if (overlayAttached) {
+                overlayView ?: return
+            } else {
+                this
+            }
+
+        if (shouldShow) {
+            targetVisible = true
+            target.animate().cancel()
+            if (overlayAttached) {
+                target.translationY = 0f
+            } else {
+                syncFallbackTranslation()
+            }
+            if (target.visibility != VISIBLE) {
+                target.visibility = VISIBLE
+            }
+            if (animate && target.alpha < 1f) {
+                target
+                    .animate()
+                    .alpha(1f)
+                    .setDuration(FADE_IN_DURATION_MS)
+                    .setInterpolator(Interpolators.ALPHA_IN)
+                    .withEndAction(null)
+                    .start()
+            } else {
+                target.alpha = 1f
+            }
+            target.invalidate()
+        } else {
+            targetVisible = false
+            target.animate().cancel()
+            if (animate && target.visibility == VISIBLE && target.alpha > 0f) {
+                target
+                    .animate()
+                    .alpha(0f)
+                    .setDuration(FADE_OUT_DURATION_MS)
+                    .setInterpolator(Interpolators.ALPHA_OUT)
+                    .withEndAction {
+                        if (!targetVisible) {
+                            target.visibility = INVISIBLE
+                            if (removeOverlayOnHide && !enabled) {
+                                removeOverlayImmediate()
+                                visibility = GONE
+                            }
+                        }
+                    }
+                    .start()
+            } else {
+                target.alpha = 0f
+                target.visibility = INVISIBLE
+                if (removeOverlayOnHide && !enabled) {
+                    removeOverlayImmediate()
+                    visibility = GONE
+                }
+            }
+        }
+    }
+
+    private fun syncFallbackTranslation() {
+        var ancestorTy = 0f
+        var p = parent
+        while (p is View) {
+            ancestorTy += p.translationY
+            p = p.parent
+        }
+        val counterTy = -ancestorTy
+        if (translationY != counterTy) {
+            translationY = counterTy
+        }
+    }
+
+    private fun invalidateRing() {
+        if (overlayAttached) {
+            overlayView?.invalidate()
+        } else {
+            invalidate()
+        }
+    }
+
+    private fun drawRingAt(canvas: Canvas, cx: Float, cy: Float) {
+        val density = resources.displayMetrics.density
+        val strokePx = STROKE_DP * density
+        val r = ringRadiusPx()
 
         arcRect.set(cx - r, cy - r, cx + r, cy + r)
         bgPaint.strokeWidth = strokePx
@@ -847,6 +1216,33 @@ class YasCutoutRingView @JvmOverloads constructor(
         canvas.drawOval(arcRect, bgPaint)
         canvas.drawArc(arcRect, -90f, 360f * (level / 100f), false, fgPaint)
     }
+
+    override fun onDraw(canvas: Canvas) {
+        if (!enabled || overlayAttached) return
+        if (!hasCachedCutout && !resolveAndCacheCutout(rootWindowInsets)) return
+
+        // Fallback path when overlay window cannot be attached: convert cached display
+        // coordinates into local Canvas coordinates while counteracting ancestor translationY.
+        syncFallbackTranslation()
+        getLocationOnScreen(screenLoc)
+        val cx = cachedDisplayCx - screenLoc[0]
+        val cy = cachedDisplayCy - screenLoc[1]
+        drawRingAt(canvas, cx, cy)
+    }
+
+    private inner class RingOverlayView(context: Context) : View(context) {
+        override fun onDraw(canvas: Canvas) {
+            if (!hasCachedCutout) return
+            val lp = overlayLp ?: return
+            drawRingAt(canvas, cachedDisplayCx - lp.x, cachedDisplayCy - lp.y)
+        }
+    }
+
+    private companion object {
+        const val STROKE_DP = 2.2f
+        const val FADE_IN_DURATION_MS = 180L
+        const val FADE_OUT_DURATION_MS = 150L
+    }
 }
 
 /**
@@ -860,8 +1256,10 @@ class YasStatusBarBrightnessController(private val context: Context) {
     private var downY = 0f
     private var tracking = false
     private var canceled = false
-    private var startBrightness = 0.5f
-    private var lastBrightness = 0.5f
+    private var minBrightness = PowerManager.BRIGHTNESS_MIN
+    private var maxBrightness = PowerManager.BRIGHTNESS_MAX
+    private var startGamma = 0.5f
+    private var lastLinearBrightness = 0.5f
     private var lastHapticStep = -1
 
     /**
@@ -879,9 +1277,11 @@ class YasStatusBarBrightnessController(private val context: Context) {
                 downY = event.y
                 tracking = false
                 canceled = false
-                startBrightness = readNormalizedBrightness()
-                lastBrightness = startBrightness
-                lastHapticStep = (startBrightness * 10f).roundToInt()
+                refreshBrightnessRange()
+                val currentLinear = readLinearBrightness()
+                lastLinearBrightness = currentLinear
+                startGamma = linearToGammaNorm(currentLinear)
+                lastHapticStep = (startGamma * 10f).roundToInt()
                 return false
             }
             MotionEvent.ACTION_MOVE -> {
@@ -902,10 +1302,11 @@ class YasStatusBarBrightnessController(private val context: Context) {
                     }
                 }
                 val span = (view.width * 0.78f).coerceAtLeast(240f)
-                val target = (startBrightness + dx / span).coerceIn(0.02f, 1.0f)
-                lastBrightness = target
-                applyTemporaryBrightness(target)
-                val step = (target * 10f).roundToInt()
+                val targetGamma = (startGamma + dx / span).coerceIn(0f, 1f)
+                val targetLinear = gammaNormToLinear(targetGamma)
+                lastLinearBrightness = targetLinear
+                applyTemporaryBrightness(targetLinear)
+                val step = (targetGamma * 10f).roundToInt()
                 if (step != lastHapticStep) {
                     lastHapticStep = step
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -916,7 +1317,7 @@ class YasStatusBarBrightnessController(private val context: Context) {
             MotionEvent.ACTION_CANCEL -> {
                 val wasTracking = tracking
                 if (wasTracking) {
-                    commitBrightness(lastBrightness)
+                    commitBrightness(lastLinearBrightness)
                 }
                 reset()
                 return wasTracking
@@ -925,22 +1326,104 @@ class YasStatusBarBrightnessController(private val context: Context) {
         return false
     }
 
+    /**
+     * Returns `true` while a horizontal drag could still lock into brightness control so the
+     * modernized Compose shade-forwarding modifier does not hijack the gesture between
+     * `1.0 * touchSlop` and `1.5 * touchSlop`.
+     */
+    fun shouldDeferShadeIntercept(event: MotionEvent, shadeCollapsed: Boolean): Boolean {
+        if (!YasStatusBarPolicy.current.brightnessSlide || !shadeCollapsed || canceled) {
+            return false
+        }
+        if (tracking) return true
+        if (event.actionMasked != MotionEvent.ACTION_MOVE) return false
+        val dx = abs(event.x - downX)
+        val dy = abs(event.y - downY)
+        return dx > dy * 1.6f && dy <= touchSlop
+    }
+
+    /** Commits any in-flight brightness change and resets tracking state if canceled mid-gesture. */
+    fun finishIfTracking() {
+        if (tracking) {
+            commitBrightness(lastLinearBrightness)
+        }
+        reset()
+    }
+
     private fun reset() {
         tracking = false
         canceled = false
     }
 
-    private fun readNormalizedBrightness(): Float {
+    private fun refreshBrightnessRange() {
+        val info =
+            try {
+                context.display?.brightnessInfo
+            } catch (_: Throwable) {
+                null
+            }
+        val minVal = info?.brightnessMinimum ?: PowerManager.BRIGHTNESS_MIN
+        val maxVal = info?.brightnessMaximum ?: PowerManager.BRIGHTNESS_MAX
+        if (!minVal.isNaN() && !maxVal.isNaN() && maxVal > minVal) {
+            minBrightness = minVal
+            maxBrightness = maxVal
+        } else {
+            minBrightness = PowerManager.BRIGHTNESS_MIN
+            maxBrightness = PowerManager.BRIGHTNESS_MAX
+        }
+    }
+
+    private fun readLinearBrightness(): Float {
+        val infoBrightness =
+            try {
+                context.display?.brightnessInfo?.brightness ?: Float.NaN
+            } catch (_: Throwable) {
+                Float.NaN
+            }
+        if (!infoBrightness.isNaN() && infoBrightness in minBrightness..maxBrightness) {
+            return infoBrightness
+        }
         val current =
             try {
                 displayManager?.getBrightness(context.displayId) ?: -1f
             } catch (_: Throwable) {
                 -1f
             }
-        if (current in 0f..1f) return current
+        if (!current.isNaN() && current in minBrightness..maxBrightness) return current
         val legacy =
             Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-        return (legacy / 255f).coerceIn(0.02f, 1.0f)
+        return (legacy / 255f).coerceIn(minBrightness, maxBrightness)
+    }
+
+    /**
+     * Exact HLG perceptual brightness curve matching AOSP SettingsLib BrightnessUtils
+     * (R=0.5, A=0.17883277, B=0.28466892, C=0.55991073) so status bar slide reaches true 2-nit
+     * minimum smoothly without requiring SettingsLibDisplayUtils in strict_deps.
+     */
+    private fun linearToGammaNorm(linear: Float): Float {
+        val range = maxBrightness - minBrightness
+        if (range <= 0f) return 0f
+        val norm = ((linear.coerceIn(minBrightness, maxBrightness) - minBrightness) / range) * 12f
+        val ret =
+            if (norm <= 1f) {
+                sqrt(norm) * 0.5f
+            } else {
+                0.17883277f * ln(norm - 0.28466892f) + 0.55991073f
+            }
+        return ret.coerceIn(0f, 1f)
+    }
+
+    private fun gammaNormToLinear(gammaNorm: Float): Float {
+        val v = gammaNorm.coerceIn(0f, 1f)
+        val norm =
+            if (v <= 0.5f) {
+                (v / 0.5f) * (v / 0.5f)
+            } else {
+                exp((v - 0.55991073f) / 0.17883277f) + 0.28466892f
+            }
+        val t = (norm / 12f).coerceIn(0f, 1f)
+        return (minBrightness + (maxBrightness - minBrightness) * t)
+            .coerceIn(minBrightness, maxBrightness)
     }
 
     private fun applyTemporaryBrightness(value: Float) {
@@ -957,7 +1440,7 @@ class YasStatusBarBrightnessController(private val context: Context) {
                 Settings.System.putInt(
                     context.contentResolver,
                     Settings.System.SCREEN_BRIGHTNESS,
-                    (value * 255f).roundToInt().coerceIn(5, 255),
+                    (value * 255f).roundToInt().coerceIn(0, 255),
                 )
             } catch (_: Throwable) {}
         }

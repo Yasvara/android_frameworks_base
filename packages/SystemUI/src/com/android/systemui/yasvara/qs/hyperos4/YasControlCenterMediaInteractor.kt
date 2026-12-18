@@ -7,6 +7,7 @@ package com.android.systemui.yasvara.qs.hyperos4
 
 import android.app.PendingIntent
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.media.MediaMetadata
 import android.media.session.MediaController
@@ -75,6 +76,29 @@ constructor(
                 var activeKey: String? = null
                 var activeController: MediaController? = null
 
+                fun downscaleArtwork(bmp: Bitmap): Bitmap {
+                    val w = bmp.width
+                    val h = bmp.height
+                    if (w <= MAX_ARTWORK_PX && h <= MAX_ARTWORK_PX) return bmp
+                    val scale = minOf(MAX_ARTWORK_PX.toFloat() / w, MAX_ARTWORK_PX.toFloat() / h)
+                    val outW = (w * scale).toInt().coerceAtLeast(1)
+                    val outH = (h * scale).toInt().coerceAtLeast(1)
+                    return Bitmap.createScaledBitmap(bmp, outW, outH, true)
+                }
+
+                fun pruneInactiveEntries() {
+                    val inactiveKeys =
+                        entries.entries
+                            .filter { (k, v) -> k != activeKey && v.isPlaying != true && !v.active }
+                            .map { it.key }
+                    val excess = inactiveKeys.size - MAX_INACTIVE_ENTRIES
+                    if (excess > 0) {
+                        for (i in 0 until excess) {
+                            entries.remove(inactiveKeys[i])
+                        }
+                    }
+                }
+
                 fun snapshotFromController(ctrl: MediaController): YasMediaUiState {
                     val meta = ctrl.metadata
                     val pb = ctrl.playbackState
@@ -100,7 +124,7 @@ constructor(
                         isPlaying = playing,
                         positionMs = pos,
                         durationMs = dur,
-                        artwork = bmp?.let { Icon.createWithBitmap(it) },
+                        artwork = bmp?.takeIf { !it.isRecycled }?.let { Icon.createWithBitmap(downscaleArtwork(it)) },
                         token = ctrl.sessionToken,
                     )
                 }
@@ -173,10 +197,12 @@ constructor(
                                 entries.remove(oldKey)
                                 if (activeKey == oldKey) activeKey = key
                             }
+                            entries.remove(key)
                             entries[key] = data
                             if (activeKey == null || data.isPlaying == true || data.active) {
                                 activeKey = key
                             }
+                            pruneInactiveEntries()
                             emitBest()
                         }
 
@@ -191,8 +217,10 @@ constructor(
                         override fun onCurrentActiveMediaChanged(key: String?, data: MediaData?) {
                             activeKey = key
                             if (key != null && data != null) {
+                                entries.remove(key)
                                 entries[key] = data
                             }
+                            pruneInactiveEntries()
                             emitBest()
                         }
                     }
@@ -292,5 +320,10 @@ constructor(
             prevRunnable = semantic?.prevOrCustom?.action,
             nextRunnable = semantic?.nextOrCustom?.action,
         )
+    }
+
+    private companion object {
+        private const val MAX_ARTWORK_PX = 256
+        private const val MAX_INACTIVE_ENTRIES = 3
     }
 }

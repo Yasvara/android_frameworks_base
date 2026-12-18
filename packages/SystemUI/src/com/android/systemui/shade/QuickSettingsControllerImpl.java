@@ -119,6 +119,7 @@ import com.android.systemui.utils.windowmanager.WindowManagerProvider;
 
 import android.provider.Settings;
 import com.android.internal.yasvara.YasvaraSettings;
+import com.android.systemui.yasvara.qs.YasGestureArbiter;
 import com.android.systemui.yasvara.theme.YasKacaState;
 import com.android.systemui.yasvara.theme.YasQsConfig;
 
@@ -719,7 +720,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                 && !mExpansionFromOverscroll);
     }
 
-    private void setTracking(boolean tracking) {
+    void setTracking(boolean tracking) {
         mShadeRepository.setLegacyQsTracking(tracking);
     }
 
@@ -781,7 +782,9 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         // In HyperOS 4 split-swipe mode, Notifications live to the LEFT of Control Center (not
         // below it): never vertically pull QS down from Notification Shade, and let swiping UP
         // inside Control Center close the shade directly instead of dropping into Notifications.
-        if (YasKacaState.qsConfig.isSplitSwipeEffective() && !keyguardShowing) {
+        if ((YasKacaState.qsConfig.isSplitSwipeEffective()
+                        || (YasKacaState.qsConfig.isCustomSkinActive() && getExpanded()))
+                && !keyguardShowing) {
             return false;
         }
         int headerTop, headerBottom;
@@ -804,6 +807,10 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         final boolean onHeader = mInterceptRegion.contains((int) x, (int) y);
 
         if (getExpanded()) {
+            if (yDiff < 0 && YasKacaState.qsConfig.isCustomSkinActive()
+                    && !YasGestureArbiter.INSTANCE.canYieldUpwardSwipe()) {
+                return false;
+            }
             return onHeader || (yDiff < 0 && isTouchInQsArea(x, y));
         } else {
             return onHeader;
@@ -1160,12 +1167,17 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                 && !mAnimating) {
             YasKacaState.setHorizontalSwitching(false);
         }
-        if (mShadeExpandedFraction <= 0.005f
-                && qsExpansionFraction <= 0.005f
-                && !isTracking()
-                && !isExpandImmediate()) {
+        if (!YasKacaState.isHorizontalSwitching
+                && !isExpandImmediate()
+                && !getExpanded()
+                && qsExpansionFraction <= 0.005f) {
             YasKacaState.setPullingControlCenter(false);
+            if (!mSplitShadeEnabled && mBarState != KEYGUARD
+                    && YasKacaState.qsConfig.isSplitSwipeEffective()) {
+                mNotificationStackScrollLayoutController.setShouldShowShelfOnly(false);
+            }
         }
+        final boolean isSplitShowingQs = isCustomControlCenterShowing(qsExpansionFraction);
         final float adjustedExpansionFraction = mSplitShadeEnabled
                 ? 1f : computeExpansionFraction();
         mQs.setQsExpansion(
@@ -1178,7 +1190,9 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                 && mPanelViewControllerLazy.get().mAnimateBack) {
             mPanelViewControllerLazy.get().adjustBackAnimationScale(adjustedExpansionFraction);
         }
-        mMediaHierarchyManager.setQsExpansion(qsExpansionFraction);
+        if (!isSplitShowingQs) {
+            mMediaHierarchyManager.setQsExpansion(qsExpansionFraction);
+        }
         int qsPanelBottomY = calculateBottomPosition(qsExpansionFraction);
         mScrimController.setQsPosition(qsExpansionFraction, qsPanelBottomY);
         setClippingBounds();
@@ -1213,7 +1227,9 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                         final boolean isRtl = mPanelView != null && mPanelView.isLayoutRtl();
                         final float dir = (YasKacaState.qsConfig.getSwapSplitSides() == isRtl)
                                 ? -1f : 1f;
-                        nssl.setTranslationX(dir * qsExpansionFraction * w);
+                        final boolean isColorOs = "coloros".equals(YasKacaState.qsConfig.getStyle());
+                        final float travelDist = isColorOs ? w : w * 0.48f;
+                        nssl.setTranslationX(dir * qsExpansionFraction * travelDist);
                         if (nssl instanceof NotificationStackScrollLayout) {
                             ((NotificationStackScrollLayout) nssl)
                                     .setYasHorizontalSwitch(qsExpansionFraction, dir);
@@ -1363,6 +1379,16 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
         mNotificationBoundsAnimationDelay = delay;
     }
 
+    private boolean isCustomControlCenterShowing(float qsExpansionFraction) {
+        return YasKacaState.qsConfig.isCustomSkinActive()
+                && !mSplitShadeEnabled
+                && (qsExpansionFraction > 0.01f
+                        || isExpandImmediate()
+                        || YasKacaState.isPullingControlCenter
+                        || YasKacaState.isHorizontalSwitching
+                        || getExpanded());
+    }
+
     /**
      * Updates scrim bounds, QS clipping, notifications clipping and keyguard status view clipping
      * as well based on the bounds of the shade and QS state.
@@ -1386,6 +1412,17 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                         && mBarState != KEYGUARD
                         && mShadeExpandedFraction > 0f;
         final boolean qsOrQqsVisible = qqsVisible || qsVisible || keepCustomNotifHeaderVisible;
+
+        if (isCustomControlCenterShowing(qsExpansionFraction)) {
+            if (mClippingAnimator != null) {
+                mClippingAnimator.cancel();
+                mClippingAnimator = null;
+                mIsTranslationResettingAnimator = false;
+                mIsPulseExpansionResettingAnimator = false;
+            }
+            mAnimateNextNotificationBounds = false;
+            mNotificationBoundsAnimationDelay = 0;
+        }
 
         int bottom = calculateBottomClippingBound(top);
         int left = calculateLeftClippingBound();
@@ -1497,7 +1534,9 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
             int clipBottom = (int) (bottom - currentTranslation - mQsFrame.getTop());
             mVisible = qsVisible;
             mQs.setQsVisible(qsVisible);
-            if (mEnableClipping) {
+            final boolean isSplitShowingQs =
+                    isCustomControlCenterShowing(computeExpansionFraction());
+            if (mEnableClipping && !isSplitShowingQs) {
                 mQs.setFancyClipping(
                         mDisplayLeftInset,
                         clipTop,
@@ -1676,7 +1715,12 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
 
     private float getEdgePosition() {
         // TODO: replace StackY with unified calculation
-        return Math.max(mQuickQsHeaderHeight * mAmbientState.getExpansionFraction(),
+        final float minHeaderFloor = (YasKacaState.qsConfig.isSplitSwipeEffective()
+                && !mSplitShadeEnabled
+                && mBarState != KEYGUARD)
+                ? Math.max(mQuickQsHeaderHeight, getMinExpansionHeight())
+                : mQuickQsHeaderHeight;
+        return Math.max(minHeaderFloor * mAmbientState.getExpansionFraction(),
                 mAmbientState.getStackY()
                         // need to adjust for extra margin introduced by large screen shade header
                         + mAmbientState.getStackTopMargin() * mAmbientState.getExpansionFraction()
@@ -1940,6 +1984,13 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                     return;
                 }
             }
+            if (YasKacaState.qsConfig.isSplitSwipeEffective()
+                    && !mSplitShadeEnabled
+                    && !isExpandImmediate()
+                    && mBarState == SHADE
+                    && mShadeExpandedFraction >= 0.85f) {
+                return;
+            }
             if (shouldQuickSettingsIntercept(event.getX(), event.getY(), -1, event)) {
                 mShadeLog.logMotionEvent(event,
                         "handleQsDown: down action, QS tracking enabled");
@@ -2046,7 +2097,10 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                 float qsExpansionFraction = computeExpansionFraction();
                 // Intercept the touch if QS is between fully collapsed and fully expanded state
                 if (!mSplitShadeEnabled
-                        && qsExpansionFraction > 0.0 && qsExpansionFraction < 1.0) {
+                        && qsExpansionFraction > 0.0 && qsExpansionFraction < 1.0
+                        && !(YasKacaState.qsConfig.isSplitSwipeEffective()
+                                && mBarState != KEYGUARD
+                                && qsExpansionFraction >= 0.95f)) {
                     mShadeLog.logMotionEvent(event,
                             "onQsIntercept: down action, QS partially expanded/collapsed");
                     return true;
@@ -2245,6 +2299,7 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
                         && YasKacaState.isHorizontalSwitching
                         && !YasKacaState.isHorizontalSwitchDragging) {
                     YasKacaState.setHorizontalSwitching(false);
+                    updateExpansion();
                 }
                 mPanelViewControllerLazy.get().notifyExpandingFinished();
                 mNotificationStackScrollLayoutController.resetCheckSnoozeLeavebehind();

@@ -15,6 +15,7 @@
  */
 
 #include <android/util/protobuf.h>
+#include <yasvara_protoutil.h>
 
 namespace android {
 namespace util {
@@ -22,47 +23,34 @@ namespace util {
 uint8_t
 read_wire_type(uint32_t varint)
 {
-    return (uint8_t) (varint & WIRE_TYPE_MASK);
+    return yasvara_proto_read_wire_type(varint);
 }
 
 uint32_t
 read_field_id(uint32_t varint)
 {
-    return varint >> FIELD_ID_SHIFT;
+    return yasvara_proto_read_field_id(varint);
 }
 
 size_t
 get_varint_size(uint64_t varint)
 {
-    size_t size = 1;
-    while ((varint & ~0x7F)) {
-        size++;
-        varint >>= 7;
-    }
-    return size;
+    return yasvara_proto_get_varint_size(varint);
 }
 
 uint8_t*
 write_raw_varint(uint8_t* buf, uint64_t val)
 {
-    uint8_t* p = buf;
-    while (true) {
-        if ((val & ~0x7F) == 0) {
-            *p++ = (uint8_t)val;
-            return p;
-        } else {
-            *p++ = (uint8_t)((val & 0x7F) | 0x80);
-            val >>= 7;
-        }
-    }
+    size_t written = yasvara_proto_write_raw_varint(buf, YASVARA_PROTO_MAX_VARINT_LEN, val);
+    return buf + written;
 }
 
 uint8_t*
 write_length_delimited_tag_header(uint8_t* buf, uint32_t fieldId, size_t size)
 {
-    buf = write_raw_varint(buf, (fieldId << FIELD_ID_SHIFT) | WIRE_TYPE_LENGTH_DELIMITED);
-    buf = write_raw_varint(buf, size);
-    return buf;
+    size_t written = yasvara_proto_write_length_delimited_tag_header(
+            buf, YASVARA_PROTO_MAX_LENGTH_DELIMITED_HEADER_LEN, fieldId, size);
+    return buf + written;
 }
 
 } // util

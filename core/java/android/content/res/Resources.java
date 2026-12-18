@@ -757,6 +757,23 @@ public class Resources {
         return array;
     }
 
+    private static volatile boolean sYasHideImeSpace = false;
+
+    @Hide
+    public static void setYasHideImeSpaceActive(boolean active) {
+        sYasHideImeSpace = active;
+    }
+
+    private static boolean isYasZeroedImeNavDimen(@DimenRes int id) {
+        return sYasHideImeSpace
+                && (id == com.android.internal.R.dimen.input_method_navigation_bar_height
+                        || id == com.android.internal.R.dimen.navigation_bar_frame_height
+                        || id == com.android.internal.R.dimen.navigation_bar_frame_height_landscape
+                        || id == com.android.internal.R.dimen.navigation_bar_height
+                        || id == com.android.internal.R.dimen.navigation_bar_height_landscape
+                        || id == com.android.internal.R.dimen.navigation_bar_gesture_height);
+    }
+
     /**
      * Retrieve a dimensional for a particular resource ID.  Unit
      * conversions are based on the current {@link DisplayMetrics} associated
@@ -774,6 +791,9 @@ public class Resources {
      * @see #getDimensionPixelSize
      */
     public float getDimension(@DimenRes int id) throws NotFoundException {
+        if (isYasZeroedImeNavDimen(id)) {
+            return 0f;
+        }
         final TypedValue value = obtainTempTypedValue();
         try {
             final ResourcesImpl impl = mResourcesImpl;
@@ -808,6 +828,9 @@ public class Resources {
      * @see #getDimensionPixelSize
      */
     public int getDimensionPixelOffset(@DimenRes int id) throws NotFoundException {
+        if (isYasZeroedImeNavDimen(id)) {
+            return 0;
+        }
         final TypedValue value = obtainTempTypedValue();
         try {
             final ResourcesImpl impl = mResourcesImpl;
@@ -844,6 +867,9 @@ public class Resources {
      * @see #getDimensionPixelOffset
      */
     public int getDimensionPixelSize(@DimenRes int id) throws NotFoundException {
+        if (isYasZeroedImeNavDimen(id)) {
+            return 0;
+        }
         final TypedValue value = obtainTempTypedValue();
         try {
             final ResourcesImpl impl = mResourcesImpl;
@@ -1214,6 +1240,10 @@ public class Resources {
      * @return Returns the boolean value contained in the resource.
      */
     public boolean getBoolean(@BoolRes int id) throws NotFoundException {
+        if (sYasHideImeSpace
+                && id == com.android.internal.R.bool.config_imeDrawsImeNavBar) {
+            return false;
+        }
         final TypedValue value = obtainTempTypedValue();
         try {
             mResourcesImpl.getValue(id, value, true);

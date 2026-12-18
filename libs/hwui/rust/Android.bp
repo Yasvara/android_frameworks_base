@@ -5,15 +5,11 @@ package {
 
 rust_ffi_shared {
     name: "libhwui_vk_rs",
+    defaults: ["yasvara_hw_rust_defaults"],
     crate_name: "hwui_vk_rs",
-    edition: "2021",
     srcs: ["src/lib.rs"],
     include_dirs: ["include"],
-    arch: {
-        arm64: {
-            flags: ["-C", "target-feature=+crc"],
-        },
-    },
+    rustlibs: ["libyasvara_hw"],
     apex_available: [
         "//apex_available:platform",
     ],
@@ -29,5 +25,6 @@ rust_test_host {
     crate_name: "hwui_vk_rs",
     edition: "2021",
     srcs: ["src/lib.rs"],
+    rustlibs: ["libyasvara_hw"],
     test_suites: ["general-tests"],
 }

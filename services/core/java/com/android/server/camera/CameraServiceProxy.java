@@ -79,10 +79,10 @@ import android.os.ServiceManager;
 import android.os.ShellCallback;
 import android.os.ShellCommand;
 import android.os.SystemClock;
-import android.provider.Settings;
 import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.os.UserManager;
+import android.provider.Settings;
 import android.stats.camera.nano.CameraProtos.CameraStreamProto;
 import android.util.ArrayMap;
 import android.util.ArraySet;
@@ -247,9 +247,9 @@ public class CameraServiceProxy extends SystemService
     private final List<CameraEvent> mCameraEventHistory = new ArrayList<CameraEvent>();
 
     private static final String NFC_NOTIFICATION_PROP = "ro.camera.notify_nfc";
-    /** Laras writes this. Missing means stay awake, matching the switch default. */
+    /** Laras writes this. Missing means sleep enabled (1), matching the switch default. */
     private static final String CAMERA_PROVIDER_SLEEP_SETTING = "yasvara_camera_provider_sleep";
-    /** Read by cameraserver when deciding whether to stop the idle vendor provider. */
+    /** Read by the lazy vendor camera provider when deciding whether to exit after idle grace. */
     private static final String CAMERA_PROVIDER_SLEEP_PROP = "persist.sys.camera.provider_sleep";
     private static final String VENDOR_CAMERA_PROVIDER_CTL =
             "aidl/android.hardware.camera.provider.ICameraProvider/vendor_qti/0";
@@ -1247,19 +1247,17 @@ public class CameraServiceProxy extends SystemService
     private ContentObserver mCameraProviderSleepObserver;
 
     /**
-     * Mirrors Laras's switch into the property cameraserver reads. Turning sleep off also
-     * starts the vendor provider so the flashlight does not wait for the next cold start.
+     * Mirrors Laras's switch into persist.sys.camera.provider_sleep. Turning sleep off triggers
+     * init's property rule in vendor.qti.camera.provider-service_64.rc to start the provider
+     * immediately without requiring ctl.interface_start permission in system_server.
      */
     private void publishCameraProviderSleep() {
         final boolean sleep = Settings.Global.getInt(mContext.getContentResolver(),
-                CAMERA_PROVIDER_SLEEP_SETTING, 0) != 0;
+                CAMERA_PROVIDER_SLEEP_SETTING, 1) != 0;
         final String value = sleep ? "1" : "0";
         try {
             if (!value.equals(SystemProperties.get(CAMERA_PROVIDER_SLEEP_PROP, ""))) {
                 SystemProperties.set(CAMERA_PROVIDER_SLEEP_PROP, value);
-            }
-            if (!sleep) {
-                SystemProperties.set("ctl.interface_start", VENDOR_CAMERA_PROVIDER_CTL);
             }
         } catch (RuntimeException e) {
             Slog.w(TAG, "Cannot publish camera provider sleep", e);

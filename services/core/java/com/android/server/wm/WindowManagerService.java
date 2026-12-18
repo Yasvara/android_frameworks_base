@@ -434,7 +434,7 @@ public class WindowManagerService extends IWindowManager.Stub
 
     // Poll interval in milliseconds for watching boot animation finished.
     // TODO(b/159045990) Migrate to SystemService.waitForState with dedicated thread.
-    private static final int BOOT_ANIMATION_POLL_INTERVAL = 50;
+    private static final int BOOT_ANIMATION_POLL_INTERVAL = 16;
 
     // The name of the boot animation service in init.rc.
     private static final String BOOT_ANIMATION_SERVICE = "bootanim";

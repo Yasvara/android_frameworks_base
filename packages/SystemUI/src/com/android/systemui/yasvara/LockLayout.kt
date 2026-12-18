@@ -1051,10 +1051,15 @@ constructor(
         }
 
         private val stickerBitmapCache =
-            object : LruCache<String, Bitmap>(16 * 1024) {
+            object : LruCache<String, Bitmap>(4 * 1024) {
                 override fun sizeOf(key: String, value: Bitmap): Int =
                     (value.allocationByteCount / 1024).coerceAtLeast(1)
             }
+
+        @JvmStatic
+        fun trimStickerCache() {
+            stickerBitmapCache.evictAll()
+        }
 
         private val stickerLoader =
             java.util.concurrent.Executors.newSingleThreadExecutor { r ->
@@ -1094,7 +1099,7 @@ constructor(
 
             for (s in transform.stickers) {
                 var iv = root.findViewWithTag<ImageView>(s.viewTag)
-                val targetPx = (s.sizeDp * d).toInt().coerceAtLeast(1)
+                val layoutPx = (s.sizeDp * d).toInt().coerceAtLeast(1)
                 if (iv == null) {
                     iv = ImageView(root.context).apply {
                         id = View.generateViewId()
@@ -1106,22 +1111,22 @@ constructor(
                     }
                     val lp =
                         if (root is ConstraintLayout) {
-                            ConstraintLayout.LayoutParams(targetPx, targetPx).apply {
+                            ConstraintLayout.LayoutParams(layoutPx, layoutPx).apply {
                                 startToStart = ConstraintLayout.LayoutParams.PARENT_ID
                                 endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
                                 topToTop = ConstraintLayout.LayoutParams.PARENT_ID
                                 bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
                             }
                         } else {
-                            ViewGroup.LayoutParams(targetPx, targetPx)
+                            ViewGroup.LayoutParams(layoutPx, layoutPx)
                         }
                     root.addView(iv, lp)
                     addedOrResized = true
                 } else {
                     val lp = iv.layoutParams
-                    if (lp != null && (lp.width != targetPx || lp.height != targetPx)) {
-                        lp.width = targetPx
-                        lp.height = targetPx
+                    if (lp != null && (lp.width != layoutPx || lp.height != layoutPx)) {
+                        lp.width = layoutPx
+                        lp.height = layoutPx
                         iv.layoutParams = lp
                         addedOrResized = true
                     }
@@ -1154,34 +1159,72 @@ constructor(
 
                 // Async bitmap load via ContentResolver (`content://org.yasvara.laras.media/stickers/...`)
                 val normalizedUri = DepthSubjectView.normalizeStudioMediaUri(s.uri)
-                val boundUri = iv.getTag(TAG_STICKER_URI) as? String
-                if (boundUri != normalizedUri) {
-                    iv.setTag(TAG_STICKER_URI, normalizedUri)
-                    val cached = stickerBitmapCache.get(normalizedUri)
+                val effScale = maxOf(1f, abs(s.scaleX), abs(s.scaleY))
+                val targetPx = (s.sizeDp * d * effScale).toInt().coerceIn(1, 1024)
+                val cacheKey = "$normalizedUri@$targetPx"
+                val boundKey = iv.getTag(TAG_STICKER_URI) as? String
+                if (boundKey != cacheKey) {
+                    iv.setTag(TAG_STICKER_URI, cacheKey)
+                    val cached = stickerBitmapCache.get(cacheKey)
                     if (cached != null && !cached.isRecycled) {
                         iv.setImageBitmap(cached)
                     } else {
                         val targetView = iv
                         val uriStr = normalizedUri
+                        val keyStr = cacheKey
+                        val maxDim = targetPx
                         val appCtx = root.context.applicationContext
                         stickerLoader.execute {
                             val bmp =
                                 runCatching {
-                                    appCtx.contentResolver.openInputStream(Uri.parse(uriStr))?.use {
-                                        BitmapFactory.decodeStream(it)
+                                    val parsedUri = Uri.parse(uriStr)
+                                    val bounds =
+                                        BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                    appCtx.contentResolver.openInputStream(parsedUri)?.use {
+                                        BitmapFactory.decodeStream(it, null, bounds)
+                                    }
+                                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                                        return@runCatching null
+                                    }
+                                    var sample = 1
+                                    while (
+                                        (bounds.outWidth / (sample * 2)) >= maxDim &&
+                                            (bounds.outHeight / (sample * 2)) >= maxDim
+                                    ) {
+                                        sample *= 2
+                                    }
+                                    val decodeOpts =
+                                        BitmapFactory.Options().apply { inSampleSize = sample }
+                                    val decoded =
+                                        appCtx.contentResolver.openInputStream(parsedUri)?.use {
+                                            BitmapFactory.decodeStream(it, null, decodeOpts)
+                                        } ?: return@runCatching null
+                                    if (decoded.width > maxDim || decoded.height > maxDim) {
+                                        val scale =
+                                            min(
+                                                maxDim.toFloat() / decoded.width,
+                                                maxDim.toFloat() / decoded.height,
+                                            )
+                                        val outW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                                        val outH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                                        val scaled = Bitmap.createScaledBitmap(decoded, outW, outH, true)
+                                        if (scaled !== decoded) decoded.recycle()
+                                        scaled
+                                    } else {
+                                        decoded
                                     }
                                 }.getOrNull()
                             if (bmp != null) {
-                                stickerBitmapCache.put(uriStr, bmp)
+                                stickerBitmapCache.put(keyStr, bmp)
                                 targetView.post {
-                                    if (targetView.getTag(TAG_STICKER_URI) == uriStr) {
+                                    if (targetView.getTag(TAG_STICKER_URI) == keyStr) {
                                         targetView.setImageBitmap(bmp)
                                         onBoundsReady?.invoke()
                                     }
                                 }
                             } else {
                                 targetView.post {
-                                    if (targetView.getTag(TAG_STICKER_URI) == uriStr) {
+                                    if (targetView.getTag(TAG_STICKER_URI) == keyStr) {
                                         targetView.setTag(TAG_STICKER_URI, null)
                                     }
                                 }

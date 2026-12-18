@@ -265,6 +265,7 @@ cc_defaults_for_libandroid_runtime {
                 "com_android_internal_os_ApplicationSharedMemory.cpp",
                 "com_android_internal_os_ClassLoaderFactory.cpp",
                 "com_android_internal_os_DebugStore.cpp",
+                "com_android_internal_graphics_palette_CelebiQuantizer.cpp",
                 "com_android_internal_os_FuseAppLoop.cpp",
                 "com_android_internal_os_KernelAllocationStats.cpp",
                 "com_android_internal_os_KernelCpuBpfTracking.cpp",
@@ -314,6 +315,9 @@ cc_defaults_for_libandroid_runtime {
                 "libgrallocusage",
                 "libscrypt_static",
                 "libstatssocket_lazy",
+                "libyasvara_kcpu_parser",
+                "libyasvara_palette",
+                "libyasvara_proc_parser",
                 "pw_status",
             ] + select(release_flag("RELEASE_BUILD_EXECUTE_ONLY_MEMORY"), {
                 true: [

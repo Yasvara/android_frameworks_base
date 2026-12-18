@@ -10,17 +10,22 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ScrollState
 import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.android.systemui.plugins.ActivityStarter
 import com.android.systemui.plugins.VolumeDialogController
 import com.android.systemui.qs.composefragment.viewmodel.QSFragmentComposeViewModel
 import com.android.systemui.yasvara.powermenu.YasPowerMenuCallbacks
+import com.android.systemui.yasvara.qs.engine.YasQsKeyguardGuard
 import com.android.systemui.yasvara.theme.YasHyperColorModes
 import com.android.systemui.yasvara.theme.YasQsConfig
+import com.android.systemui.yasvara.theme.YasQsStyles
 
 /**
  * How an active QS tile/card paints itself:
@@ -242,6 +247,70 @@ val DEFAULT_HYPEROS4_TOKENS =
 
 // ── Zero-Facade Pluggable Surface Renderer Contracts (bound via Dagger @IntoMap Provider<T>) ──
 
+/** Optional [ActivityStarter] in composition scope for keyguard-aware custom skin edit flows. */
+val LocalYasActivityStarter = staticCompositionLocalOf<ActivityStarter?> { null }
+
+/**
+ * Optional keyguard-aware edit-mode trigger lambda provided to custom QS skin renderers.
+ * Invoking it routes custom skin edit requests through [YasQsKeyguardGuard] while leaving
+ * `"aosp"` mode completely untouched.
+ */
+val LocalYasEditModeTrigger = staticCompositionLocalOf<((onGranted: () -> Unit) -> Unit)?> { null }
+
+/**
+ * Routes a custom skin Edit Mode request through [YasQsKeyguardGuard], dismissing keyguard via
+ * [activityStarter] when available. Strictly a no-op when [qsConfig] is in `"aosp"` mode.
+ */
+fun requestCustomSkinEditMode(
+    qsConfig: YasQsConfig,
+    activityStarter: ActivityStarter?,
+    onGranted: () -> Unit,
+) {
+    if (qsConfig.style == YasQsStyles.AOSP || !qsConfig.isCustomSkinActive) return
+    YasQsKeyguardGuard.requestEditMode(activityStarter = activityStarter, onGranted = onGranted)
+}
+
+/**
+ * Returns `true` only when a custom skin is active and [YasQsKeyguardGuard] permits rendering
+ * edit mode. Always returns `false` for `"aosp"` mode.
+ */
+fun canRenderCustomSkinEditMode(
+    qsConfig: YasQsConfig,
+    isKeyguardShowing: Boolean,
+    statusBarState: Int,
+): Boolean {
+    if (qsConfig.style == YasQsStyles.AOSP || !qsConfig.isCustomSkinActive) return false
+    return YasQsKeyguardGuard.canRenderEditMode(isKeyguardShowing, statusBarState)
+}
+
+/**
+ * Clears active custom skin edit-mode / secondary-sheet state via [YasQsKeyguardGuard].
+ * Strictly a no-op when [qsConfig] is in `"aosp"` mode.
+ */
+fun teardownCustomSkinEditMode(qsConfig: YasQsConfig, onStopEditing: () -> Unit) {
+    if (qsConfig.style == YasQsStyles.AOSP || !qsConfig.isCustomSkinActive) return
+    YasQsKeyguardGuard.teardownOnKeyguardOrCollapse(onStopEditing)
+}
+
+/**
+ * Remembers a keyguard-aware Edit Mode trigger lambda for custom QS skins, resolving
+ * [LocalYasActivityStarter] from composition scope when [activityStarter] is not passed directly.
+ */
+@Composable
+fun rememberYasEditModeTrigger(
+    qsConfig: YasQsConfig,
+    activityStarter: ActivityStarter? = LocalYasActivityStarter.current,
+): (onGranted: () -> Unit) -> Unit =
+    remember(qsConfig.style, activityStarter) {
+        { onGranted ->
+            requestCustomSkinEditMode(
+                qsConfig = qsConfig,
+                activityStarter = activityStarter,
+                onGranted = onGranted,
+            )
+        }
+    }
+
 /** Stateless pluggable Quick Settings / Control Center renderer. */
 interface YasQsRenderer {
     @Composable
@@ -252,6 +321,39 @@ interface YasQsRenderer {
         bottomContentPaddingPx: Int,
         modifier: Modifier,
     )
+}
+
+/**
+ * Invokes [YasQsRenderer.Render] with [LocalYasActivityStarter] and [LocalYasEditModeTrigger]
+ * wired through [YasQsKeyguardGuard] without altering [YasQsRenderer.Render]'s signature.
+ * Strictly a no-op when [qsConfig] is `"aosp"` so stock AOSP QS stays 100% untouched.
+ */
+@Composable
+fun YasQsRenderer.RenderWithEditGuard(
+    viewModel: QSFragmentComposeViewModel,
+    qsConfig: YasQsConfig,
+    scrollState: ScrollState,
+    bottomContentPaddingPx: Int,
+    modifier: Modifier = Modifier,
+    activityStarter: ActivityStarter? = LocalYasActivityStarter.current,
+    onRequestEditMode: ((onGranted: () -> Unit) -> Unit)? = null,
+) {
+    if (qsConfig.style == YasQsStyles.AOSP || !qsConfig.isCustomSkinActive) return
+    val editTrigger =
+        onRequestEditMode
+            ?: rememberYasEditModeTrigger(qsConfig = qsConfig, activityStarter = activityStarter)
+    CompositionLocalProvider(
+        LocalYasActivityStarter provides activityStarter,
+        LocalYasEditModeTrigger provides editTrigger,
+    ) {
+        Render(
+            viewModel = viewModel,
+            qsConfig = qsConfig,
+            scrollState = scrollState,
+            bottomContentPaddingPx = bottomContentPaddingPx,
+            modifier = modifier,
+        )
+    }
 }
 
 /** Stateless pluggable Volume Dialog renderer (zero-relayout fixed MATCH_PARENT host). */

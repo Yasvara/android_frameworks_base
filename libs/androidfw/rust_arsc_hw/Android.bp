@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: The Yasvara Project
+// SPDX-License-Identifier: Apache-2.0
+
+package {
+    default_applicable_licenses: ["frameworks_base_libs_androidfw_license"],
+}
+
+rust_ffi_static {
+    name: "libyasvara_arsc_hw",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "yasvara_arsc_hw",
+    srcs: ["src/lib.rs"],
+    export_include_dirs: ["include"],
+    rustlibs: ["libyasvara_hw"],
+    host_supported: true,
+    vendor_available: true,
+    product_available: true,
+    recovery_available: true,
+    min_sdk_version: "apex_inherit",
+    apex_available: [
+        "//apex_available:platform",
+        "//apex_available:anyapex",
+    ],
+    visibility: [
+        "//frameworks/base/libs/androidfw:__subpackages__",
+    ],
+}
+
+rust_test_host {
+    name: "libyasvara_arsc_hw_test",
+    crate_name: "yasvara_arsc_hw",
+    edition: "2021",
+    srcs: ["src/lib.rs"],
+    rustlibs: ["libyasvara_hw"],
+    test_suites: ["general-tests"],
+}

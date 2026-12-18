@@ -42,8 +42,8 @@ import java.util.concurrent.Future;
  */
 class ParallelPackageParser {
 
-    private static final int QUEUE_CAPACITY = 30;
-    private static final int MAX_THREADS = 4;
+    private static final int QUEUE_CAPACITY = 48;
+    private static final int MAX_THREADS = 6;
 
     private volatile String mInterruptedInThread;
 

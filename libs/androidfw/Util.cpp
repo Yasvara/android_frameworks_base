@@ -22,6 +22,9 @@
 #include "androidfw/ResourceTypes.h"
 #include "utils/ByteOrder.h"
 #include "utils/Unicode.h"
+#ifndef _WIN32
+#include "yasvara_androidfw_utf.h"
+#endif
 
 #ifdef _WIN32
 #ifdef ERROR
@@ -49,6 +52,21 @@ void ReadUtf16StringFromDevice(const uint16_t* src, size_t len, std::string* out
 }
 
 std::u16string Utf8ToUtf16(StringPiece utf8) {
+#ifndef _WIN32
+  const auto* data = reinterpret_cast<const uint8_t*>(utf8.data());
+  const ssize_t utf16_length = yasvara_utf8_to_utf16_len(data, utf8.length());
+  if (utf16_length <= 0) {
+    return {};
+  }
+
+  std::u16string utf16;
+  utf16.resize_and_overwrite(static_cast<size_t>(utf16_length),
+                             [data, len = utf8.length()](char16_t* out, size_t size) {
+                               return yasvara_utf8_to_utf16(
+                                   data, len, reinterpret_cast<uint16_t*>(out), size);
+                             });
+  return utf16;
+#else
   ssize_t utf16_length =
       utf8_to_utf16_length(reinterpret_cast<const uint8_t*>(utf8.data()), utf8.length());
   if (utf16_length <= 0) {
@@ -60,9 +78,25 @@ std::u16string Utf8ToUtf16(StringPiece utf8) {
   utf8_to_utf16(reinterpret_cast<const uint8_t*>(utf8.data()), utf8.length(), &*utf16.begin(),
                 utf16_length + 1);
   return utf16;
+#endif
 }
 
 std::string Utf16ToUtf8(StringPiece16 utf16) {
+#ifndef _WIN32
+  const auto* data = reinterpret_cast<const uint16_t*>(utf16.data());
+  const ssize_t utf8_length = yasvara_utf16_to_utf8_len(data, utf16.length());
+  if (utf8_length <= 0) {
+    return {};
+  }
+
+  std::string utf8;
+  utf8.resize_and_overwrite(static_cast<size_t>(utf8_length),
+                            [data, len = utf16.length()](char* out, size_t size) {
+                              return yasvara_utf16_to_utf8(
+                                  data, len, reinterpret_cast<uint8_t*>(out), size);
+                            });
+  return utf8;
+#else
   ssize_t utf8_length = utf16_to_utf8_length(utf16.data(), utf16.length());
   if (utf8_length <= 0) {
     return {};
@@ -74,9 +108,18 @@ std::string Utf16ToUtf8(StringPiece16 utf16) {
     return size;
   });
   return utf8;
+#endif
 }
 
 std::string Utf8ToModifiedUtf8(std::string_view utf8) {
+#ifndef _WIN32
+  // Fast NEON pre-scan: pure ASCII/BMP strings contain no 4-byte UTF-8 lead
+  // bytes ((b & 0xF0) == 0xF0) and need no Modified UTF-8 surrogate expansion.
+  if (!yasvara_utf8_needs_modified_utf8(reinterpret_cast<const uint8_t*>(utf8.data()),
+                                        utf8.size())) {
+    return std::string(utf8);
+  }
+#endif
   // Java uses Modified UTF-8 which only supports the 1, 2, and 3 byte formats of UTF-8. To encode
   // 4 byte UTF-8 codepoints, Modified UTF-8 allows the use of surrogate pairs in the same format
   // of CESU-8 surrogate pairs. Calculate the size of the utf8 string with all 4 byte UTF-8

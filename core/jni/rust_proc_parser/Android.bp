@@ -1,0 +1,30 @@
+// SPDX-FileCopyrightText: The Yasvara Project
+// SPDX-License-Identifier: Apache-2.0
+
+package {
+    default_applicable_licenses: ["frameworks_base_core_jni_license"],
+}
+
+rust_ffi_static {
+    name: "libyasvara_proc_parser",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "yasvara_proc_parser",
+    srcs: ["src/lib.rs"],
+    export_include_dirs: ["include"],
+    host_supported: true,
+    apex_available: [
+        "//apex_available:platform",
+        "//apex_available:anyapex",
+    ],
+    visibility: [
+        "//frameworks/base/core/jni:__subpackages__",
+    ],
+}
+
+rust_test_host {
+    name: "libyasvara_proc_parser_test",
+    crate_name: "yasvara_proc_parser",
+    srcs: ["src/lib.rs"],
+    edition: "2021",
+    test_suites: ["general-tests"],
+}

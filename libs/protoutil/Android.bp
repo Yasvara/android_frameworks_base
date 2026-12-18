@@ -46,6 +46,10 @@ cc_defaults {
         "libcutils",
         "liblog",
     ],
+
+    whole_static_libs: [
+        "libyasvara_protoutil_rs",
+    ],
 }
 
 cc_library {

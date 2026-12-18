@@ -66,6 +66,8 @@ class YasBlurRegionCollector(
     private var preDrawAttached = false
     private var suppressListenerAttached = false
     private var hadAnyVisibleEntry = false
+    private var dirty = true
+    private var generation = 0L
 
     private val preDrawListener =
         ViewTreeObserver.OnPreDrawListener {
@@ -75,8 +77,27 @@ class YasBlurRegionCollector(
 
     private val suppressGlassListener = Runnable {
         if (YasKacaState.suppressShadeGlass) {
+            markDirty()
             syncAllEntries()
         }
+    }
+
+    private val stateChangeListener = Runnable {
+        markDirty()
+        syncAllEntries()
+    }
+
+    internal fun markDirty() {
+        dirty = true
+        generation++
+    }
+
+    internal fun isHostVisible(): Boolean {
+        val suppressed = standaloneRadiusPx <= 0 && YasKacaState.suppressShadeGlass
+        return !YasKacaState.blurDisabled &&
+            !suppressed &&
+            YasKacaState.isGlassSurface &&
+            visibleProvider()
     }
 
     internal fun acquireEntry(
@@ -86,9 +107,16 @@ class YasBlurRegionCollector(
         itemAlpha: () -> Float,
     ): GlassEntry? {
         entries[key]?.let {
-            it.sceneVisible = sceneVisible
-            it.itemVisible = itemVisible
-            it.itemAlpha = itemAlpha
+            if (
+                it.sceneVisible !== sceneVisible ||
+                    it.itemVisible !== itemVisible ||
+                    it.itemAlpha !== itemAlpha
+            ) {
+                it.sceneVisible = sceneVisible
+                it.itemVisible = itemVisible
+                it.itemAlpha = itemAlpha
+                markDirty()
+            }
             return it
         }
         val viewRoot = hostView.viewRootImpl ?: return null
@@ -113,6 +141,7 @@ class YasBlurRegionCollector(
                 itemAlpha = itemAlpha,
             )
         entries[key] = entry
+        markDirty()
         return entry
     }
 
@@ -120,20 +149,19 @@ class YasBlurRegionCollector(
         val entry = entries[key] ?: return
         if (entry.onScreen != onScreen) {
             entry.onScreen = onScreen
+            markDirty()
             syncSingleEntry(entry)
         }
     }
 
     internal fun syncSingleEntry(entry: GlassEntry) {
-        val suppressed = standaloneRadiusPx <= 0 && YasKacaState.suppressShadeGlass
-        val hostOk =
-            !YasKacaState.blurDisabled &&
-                !suppressed &&
-                YasKacaState.isGlassSurface &&
-                visibleProvider()
-        val hostAlpha = if (hostOk) hostAlphaProvider().coerceIn(0f, 1f) else 0f
+        val hostOk = isHostVisible()
+        val rawHostAlpha = if (hostOk) hostAlphaProvider() else 0f
+        val hostAlpha = if (rawHostAlpha.isFinite()) rawHostAlpha.coerceIn(0f, 1f) else 0f
         val radius = if (hostOk) currentGlassRadius(hostAlpha) else 0
-        val effectiveAlpha = (hostAlpha * entry.itemAlpha().coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        val rawItemAlpha = entry.itemAlpha()
+        val itemAlpha = if (rawItemAlpha.isFinite()) rawItemAlpha.coerceIn(0f, 1f) else 0f
+        val effectiveAlpha = (hostAlpha * itemAlpha).coerceIn(0f, 1f)
         val alphaInt = (effectiveAlpha * 255f).roundToInt().coerceIn(0, 255)
         applyEntryState(
             entry = entry,
@@ -151,6 +179,7 @@ class YasBlurRegionCollector(
     fun release(key: Any) {
         val entry = entries.remove(key) ?: return
         applyEntryState(entry, show = false, radius = 0, alphaInt = 0)
+        markDirty()
         if (entries.isEmpty()) {
             detachPreDraw()
             detachSuppressListener()
@@ -163,6 +192,7 @@ class YasBlurRegionCollector(
         }
         entries.clear()
         hadAnyVisibleEntry = false
+        markDirty()
         detachPreDraw()
         detachSuppressListener()
     }
@@ -172,18 +202,17 @@ class YasBlurRegionCollector(
             detachPreDraw()
             return
         }
-        val suppressed = standaloneRadiusPx <= 0 && YasKacaState.suppressShadeGlass
-        val hostOk =
-            !YasKacaState.blurDisabled &&
-                !suppressed &&
-                YasKacaState.isGlassSurface &&
-                visibleProvider()
-        val hostAlpha = if (hostOk) hostAlphaProvider().coerceIn(0f, 1f) else 0f
+        val hostOk = isHostVisible()
+        val rawHostAlpha = if (hostOk) hostAlphaProvider() else 0f
+        val hostAlpha = if (rawHostAlpha.isFinite()) rawHostAlpha.coerceIn(0f, 1f) else 0f
         val radius = if (hostOk) currentGlassRadius(hostAlpha) else 0
+        dirty = false
 
         var anyVisible = false
         for (entry in entries.values) {
-            val effectiveAlpha = (hostAlpha * entry.itemAlpha().coerceIn(0f, 1f)).coerceIn(0f, 1f)
+            val rawItemAlpha = entry.itemAlpha()
+            val itemAlpha = if (rawItemAlpha.isFinite()) rawItemAlpha.coerceIn(0f, 1f) else 0f
+            val effectiveAlpha = (hostAlpha * itemAlpha).coerceIn(0f, 1f)
             val alphaInt = (effectiveAlpha * 255f).roundToInt().coerceIn(0, 255)
             val show =
                 radius > 0 &&
@@ -273,12 +302,14 @@ class YasBlurRegionCollector(
     private fun ensureSuppressListenerAttached() {
         if (suppressListenerAttached) return
         YasKacaState.addSuppressShadeGlassListener(suppressGlassListener)
+        YasKacaState.addStateChangeListener(stateChangeListener)
         suppressListenerAttached = true
     }
 
     private fun detachSuppressListener() {
         if (!suppressListenerAttached) return
         YasKacaState.removeSuppressShadeGlassListener(suppressGlassListener)
+        YasKacaState.removeStateChangeListener(stateChangeListener)
         suppressListenerAttached = false
     }
 
@@ -355,11 +386,19 @@ fun Modifier.yasGlassRegion(
     val collector = LocalYasBlurRegionCollector.current ?: return this
     val sceneVisible = LocalYasGlassSceneVisible.current
     val revealAlpha = LocalYasGlassRevealAlpha.current
-    val combinedAlpha = remember(alpha, revealAlpha) { { alpha() * revealAlpha() } }
+    val combinedAlpha =
+        remember(alpha, revealAlpha) {
+            {
+                val a = alpha()
+                val r = revealAlpha()
+                ((if (a.isFinite()) a else 0f) * (if (r.isFinite()) r else 0f)).coerceIn(0f, 1f)
+            }
+        }
     val instanceKey = remember { Any() }
     val cornerRadiusPx = with(LocalDensity.current) { cornerRadius.toPx() }
     DisposableEffect(collector, instanceKey) { onDispose { collector.release(instanceKey) } }
     return this.onGloballyPositioned { coords ->
+            if (!collector.isHostVisible()) return@onGloballyPositioned
             val entry = collector.acquireEntry(instanceKey, sceneVisible, visible, combinedAlpha)
             val wasOnScreen = entry?.onScreen == true
             val onScreen =

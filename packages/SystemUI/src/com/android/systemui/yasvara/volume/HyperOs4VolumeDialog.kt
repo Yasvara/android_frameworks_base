@@ -11,10 +11,9 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,6 +54,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -69,6 +69,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -80,6 +81,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -87,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.systemui.plugins.VolumeDialogController
 import com.android.systemui.yasvara.qs.LocalYasBlurRegionCollector
+import com.android.systemui.yasvara.qs.hyperos4.volumeIconFor
 import com.android.systemui.yasvara.qs.YasBlurRegionHost
 import com.android.systemui.yasvara.qs.yasGlassRegion
 import com.android.systemui.yasvara.skin.DEFAULT_HYPEROS4_TOKENS
@@ -167,7 +170,8 @@ private object HyperVolTokens {
     val ColumnWidth = 58.dp
     val ColumnHeight = 172.dp
     val ColumnHeightExpanded = 170.dp
-    val ColumnCorner = 20.dp
+    val ColumnCornerCollapsed = 18.dp
+    val ColumnCornerExpanded = 20.dp
     val PanelCorner = 32.dp
     val ExpandPillWidth = 58.dp
     val ExpandPillHeight = 41.dp
@@ -175,6 +179,10 @@ private object HyperVolTokens {
     val SidePillHeight = 36.dp
     val RowButtonSize = 56.dp
     val IconSize = 26.dp
+
+    const val TimeoutCollapsedMs = 2000L
+    const val TimeoutExpandedMs = 5000L
+    const val OverscrollFriction = 5.0f
 
     val AccentBlue = Color(0xFF2672FF)
     val AccentRing = Color(0xFF2672FF)
@@ -191,7 +199,9 @@ private object HyperVolTokens {
     val Border = Color(0x52FFFFFF)
     val ActiveBorder = Color(0x88FFFFFF)
 
-    // Exact HyperOS 4 Folme spring equivalents: (0.95, 0.25) -> k=631.7, (0.95, 0.15) -> k=1754.6
+    // Exact HyperOS 4 Folme spring equivalents:
+    // Fill: (0.9, 0.2) -> k=987, EnterX: (0.95, 0.25) -> k=631.7, EnterScale: (0.95, 0.15) -> k=1754.6
+    val FillSpring = spring<Float>(dampingRatio = 0.9f, stiffness = 987f)
     val EnterXSpring = spring<Float>(dampingRatio = 0.95f, stiffness = 631.7f)
     val ExitXSpring = spring<Float>(dampingRatio = 0.95f, stiffness = 438.6f)
     val EnterScaleSpring = spring<Float>(dampingRatio = 0.95f, stiffness = 1754.6f)
@@ -220,11 +230,21 @@ fun HyperOs4VolumeDialogScreen(
     var collapsedCapsuleBounds by remember { mutableStateOf<ComposeRect?>(null) }
     var silentTimerIdx by remember { mutableIntStateOf(0) }
     var dndTimerIdx by remember { mutableIntStateOf(0) }
+    var interactionNonce by remember { mutableIntStateOf(0) }
+
+    fun notifyInteraction() {
+        interactionNonce++
+        onUserInteraction()
+    }
 
     // True capsule -> centered sheet Folme morph (`VolumeExpandCollapsedAnimator`):
     // SIZE spring(0.82, 0.40) -> k=246.7; POS spring(0.90, 0.30) -> k=438.6
     val expandSizeProgress = remember { Animatable(0f) }
     val expandPosProgress = remember { Animatable(0f) }
+    val slideProgress = remember { Animatable(0f) }
+    val scaleProgress = remember { Animatable(0.84f) }
+    val silentBtnProgress = remember { Animatable(0f) }
+    val dndBtnProgress = remember { Animatable(0f) }
 
     val notificationManager = remember(context) {
         context.getSystemService(NotificationManager::class.java)
@@ -262,7 +282,13 @@ fun HyperOs4VolumeDialogScreen(
                     checkBeforeSwitch: Boolean?,
                 ) {}
                 override fun onShowCsdWarning(csdWarning: Int, durationMs: Int) {}
-                override fun onVolumeChangedFromKey() {}
+                override fun onVolumeChangedFromKey() {
+                    notifyInteraction()
+                    scope.launch {
+                        scaleProgress.snapTo(1.045f)
+                        scaleProgress.animateTo(1f, HyperVolTokens.EnterScaleSpring)
+                    }
+                }
             }
         controller.addCallback(callback, mainHandler)
         controller.getState()
@@ -270,10 +296,6 @@ fun HyperOs4VolumeDialogScreen(
     }
 
     // Zero-relayout Folme entrance/exit + staggered bottom pills (30ms / 50ms)
-    val slideProgress = remember { Animatable(0f) }
-    val scaleProgress = remember { Animatable(0.84f) }
-    val silentBtnProgress = remember { Animatable(0f) }
-    val dndBtnProgress = remember { Animatable(0f) }
 
     LaunchedEffect(visible) {
         if (visible) {
@@ -310,12 +332,20 @@ fun HyperOs4VolumeDialogScreen(
         }
     }
 
-    val scrimAlpha by
-        animateFloatAsState(
-            targetValue = if (expanded && visible) 0.28f else 0f,
-            animationSpec = tween(200),
-            label = "HyperVolScrim",
-        )
+    // Exact HyperOS 4 timeout alignment: 2000ms collapsed, 5000ms expanded.
+    LaunchedEffect(visible, expanded, interactionNonce) {
+        if (!visible) return@LaunchedEffect
+        val timeoutMs =
+            if (expanded) HyperVolTokens.TimeoutExpandedMs else HyperVolTokens.TimeoutCollapsedMs
+        if (expanded) {
+            delay(2500L)
+            onUserInteraction()
+            delay(timeoutMs - 2500L)
+        } else {
+            delay(timeoutMs)
+        }
+        onDismissRequest()
+    }
 
     val isGlass = YasKacaState.isGlassSurface
     val standaloneRadiusPx = with(density) { 44.dp.roundToPx() }
@@ -328,7 +358,7 @@ fun HyperOs4VolumeDialogScreen(
                 .coerceIn(stream.min, stream.max)
         controller.setActiveStream(stream.stream, false)
         controller.setStreamVolume(stream.stream, level, false)
-        onUserInteraction()
+        notifyInteraction()
     }
 
     fun toggleSilentMode() {
@@ -340,7 +370,7 @@ fun HyperOs4VolumeDialogScreen(
             }
         controller.setRingerMode(next, false)
         if (next == AudioManager.RINGER_MODE_NORMAL) silentTimerIdx = 0
-        onUserInteraction()
+        notifyInteraction()
     }
 
     fun toggleDndMode() {
@@ -355,7 +385,7 @@ fun HyperOs4VolumeDialogScreen(
         val newZen = if (isDnd) Settings.Global.ZEN_MODE_OFF else Settings.Global.ZEN_MODE_IMPORTANT_INTERRUPTIONS
         snapshot = snapshot.copy(zenMode = newZen)
         if (isDnd) dndTimerIdx = 0
-        onUserInteraction()
+        notifyInteraction()
     }
 
     YasBlurRegionHost(
@@ -370,7 +400,6 @@ fun HyperOs4VolumeDialogScreen(
             modifier =
                 modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = scrimAlpha))
                     .then(
                         if (expanded) {
                             Modifier.clickable(
@@ -398,6 +427,15 @@ fun HyperOs4VolumeDialogScreen(
                         }
                     )
         ) {
+            // Zero-recomposition expanded backdrop scrim driven purely in graphicsLayer.
+            Box(
+                modifier =
+                    Modifier.fillMaxSize()
+                        .graphicsLayer {
+                            alpha = (expandPosProgress.value * 0.28f).coerceIn(0f, 0.28f)
+                        }
+                        .background(Color.Black)
+            )
             if (!expanded) {
                 // Un-translated outer anchor computes steady-state touchable Rect ONCE (0 relayouts
                 // during 120 Hz Folme slide/scale animation!).
@@ -444,19 +482,20 @@ fun HyperOs4VolumeDialogScreen(
                             hasGlass = hasGlass,
                             onClick = {
                                 expanded = true
-                                onUserInteraction()
+                                notifyInteraction()
                             },
                         )
 
-                        // Active stream frosted vertical capsule (`58×172dp`, `r=20dp`)
+                        // Active stream frosted vertical capsule (`58×172dp`, `r=18dp` collapsed)
                         val primary = snapshot.primaryStream
                         HyperVolumeCapsuleSlider(
                             stream = primary,
                             width = HyperVolTokens.ColumnWidth,
                             height = HyperVolTokens.ColumnHeight,
+                            cornerRadius = HyperVolTokens.ColumnCornerCollapsed,
                             hasGlass = hasGlass,
                             onFractionChange = { f -> setStreamFraction(primary, f) },
-                            onInteraction = onUserInteraction,
+                            onInteraction = ::notifyInteraction,
                             modifier =
                                 Modifier.onGloballyPositioned { coords ->
                                     if (!expanded && coords.size.width > 0 && coords.size.height > 0) {
@@ -551,7 +590,7 @@ fun HyperOs4VolumeDialogScreen(
                             } else if (idx == 0 && snapshot.ringerMode == AudioManager.RINGER_MODE_SILENT) {
                                 controller.setRingerMode(AudioManager.RINGER_MODE_NORMAL, false)
                             }
-                            onUserInteraction()
+                            notifyInteraction()
                         },
                         onToggleDnd = { toggleDndMode() },
                         onDndTimerChange = { idx ->
@@ -566,9 +605,9 @@ fun HyperOs4VolumeDialogScreen(
                                         if (idx > 0) Settings.Global.ZEN_MODE_IMPORTANT_INTERRUPTIONS
                                         else Settings.Global.ZEN_MODE_OFF
                                 )
-                            onUserInteraction()
+                            notifyInteraction()
                         },
-                        onInteraction = onUserInteraction,
+                        onInteraction = ::notifyInteraction,
                     )
                 }
             }
@@ -577,7 +616,8 @@ fun HyperOs4VolumeDialogScreen(
 }
 
 /**
- * 1:1 HyperOS 4 Expanded Volume Sheet (`252dp` 3-stream / `306dp` 4-stream, `r=32dp`).
+ * 1:1 HyperOS 4 Expanded Volume Sheet (`258dp` 3-stream / `306dp` 4-stream, `r=32dp` in VolumeDialog,
+ * or `328x403dp`, `76/60x195dp`, `r=36dp` in Control Center Volume Secondary Sheet).
  * Shared between VolumeDialog expanded state AND Control Center Volume Secondary Panel!
  */
 @Composable
@@ -597,19 +637,27 @@ fun HyperOs4VolumeExpandedSheet(
     expandProgress: () -> Float = { 1f },
     posProgress: () -> Float = expandProgress,
     sourceSliderBounds: androidx.compose.ui.geometry.Rect? = null,
+    fromControlCenter: Boolean = false,
     modifier: Modifier = Modifier,
+    sheetWidth: Dp? = null,
+    sheetHeight: Dp? = null,
+    columnWidth: Dp? = null,
+    columnHeight: Dp = HyperVolTokens.ColumnHeightExpanded,
+    panelCorner: Dp = HyperVolTokens.PanelCorner,
+    panelFallbackBg: Color = HyperVolTokens.PanelSolid,
 ) {
-    val sheetWidth = if (streams.size >= 4) 306.dp else 258.dp
-    val colWidth = if (streams.size >= 4) 58.dp else 66.dp
-    val panelShape = RoundedCornerShape(HyperVolTokens.PanelCorner)
-    val panelBg = if (hasGlass) HyperVolTokens.PanelGlass else HyperVolTokens.PanelSolid
+    val resolvedSheetWidth = sheetWidth ?: if (streams.size >= 4) 306.dp else 258.dp
+    val resolvedColWidth = columnWidth ?: if (streams.size >= 4) 58.dp else 66.dp
+    val panelShape = RoundedCornerShape(panelCorner)
+    val panelBg = if (hasGlass) HyperVolTokens.PanelGlass else panelFallbackBg
     var sheetBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var col0Bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
 
     Box(
         modifier =
             modifier
-                .width(sheetWidth)
+                .width(resolvedSheetWidth)
+                .then(if (sheetHeight != null) Modifier.height(sheetHeight) else Modifier)
                 .onGloballyPositioned { coords ->
                     if (sheetBounds == null && coords.size.width > 0 && coords.size.height > 0) {
                         sheetBounds = coords.boundsInRoot()
@@ -622,10 +670,16 @@ fun HyperOs4VolumeExpandedSheet(
             modifier =
                 Modifier.matchParentSize()
                     .graphicsLayer {
-                        val sp = expandProgress().coerceIn(0f, 1.08f)
-                        val pp = posProgress().coerceIn(0f, 1f)
+                        val rawSp = expandProgress()
+                        val rawPp = posProgress()
+                        val sp = if (rawSp.isFinite()) rawSp.coerceIn(0f, 1.08f) else 0f
+                        val pp = if (rawPp.isFinite()) rawPp.coerceIn(0f, 1f) else 0f
                         val from = sourceSliderBounds
                         val to = sheetBounds
+                        if (from != null && to == null) {
+                            alpha = 0f
+                            return@graphicsLayer
+                        }
                         if (from != null && to != null && to.width > 1f && to.height > 1f) {
                             val sx = (from.width / to.width).coerceIn(0.22f, 1f)
                             val sy = (from.height / to.height).coerceIn(0.32f, 1f)
@@ -636,23 +690,30 @@ fun HyperOs4VolumeExpandedSheet(
                             alpha = ((sp - 0.12f) / 0.88f).coerceIn(0f, 1f)
                         }
                     }
-                    .yasGlassRegion(cornerRadius = HyperVolTokens.PanelCorner)
+                    .yasGlassRegion(cornerRadius = panelCorner)
                     .clip(panelShape)
                     .background(panelBg)
                     .border(1.dp, HyperVolTokens.Border, panelShape)
         )
 
         Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            modifier =
+                Modifier.fillMaxWidth()
+                    .then(if (sheetHeight != null) Modifier.height(sheetHeight) else Modifier)
+                    .padding(horizontal = 18.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement =
+                if (sheetHeight != null) Arrangement.SpaceBetween else Arrangement.spacedBy(12.dp),
         ) {
             // Multi-stream vertical frosted capsules (Media, Ring, Alarm, [Call]):
             // Exact HyperOS 4 `VolumePanelAnimator`:
             // - Col 0 physically morphs directly from `sourceSliderBounds` at alpha=1.0!
             // - Col 1/2/3 emerge horizontally out from behind Col 0 at node = 0.30, 0.50, 0.60!
             Row(
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement =
+                    if (streams.size >= 4) Arrangement.SpaceBetween
+                    else Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 streams.forEachIndexed { idx, st ->
@@ -665,9 +726,39 @@ fun HyperOs4VolumeExpandedSheet(
                         }
                     HyperVolumeCapsuleSlider(
                         stream = st,
-                        width = colWidth,
-                        height = HyperVolTokens.ColumnHeightExpanded,
+                        width = resolvedColWidth,
+                        height = columnHeight,
+                        cornerRadius = HyperVolTokens.ColumnCornerExpanded,
                         hasGlass = hasGlass,
+                        tintFlipThreshold = if (idx == 0) 0.12f else 0.22f,
+                        iconScaleProvider =
+                            if (idx == 0) {
+                                {
+                                    val rawSp = expandProgress()
+                                    val sp = if (rawSp.isFinite()) rawSp.coerceIn(0f, 1.08f) else 1f
+                                    val targetIconMult =
+                                        if (fromControlCenter) {
+                                            val p = sp.coerceIn(0f, 1f)
+                                            (34f / 26f) + (1f - 34f / 26f) * p
+                                        } else {
+                                            1f
+                                        }
+                                    val from = sourceSliderBounds
+                                    val to = col0Bounds
+                                    if (from != null && to != null && to.width > 1f && to.height > 1f) {
+                                        val sx = (from.width / to.width).coerceIn(0.40f, 1.40f)
+                                        val sy = (from.height / to.height).coerceIn(0.40f, 1.40f)
+                                        val curSx = (sx + (1f - sx) * sp).coerceAtLeast(0.25f)
+                                        val curSy = (sy + (1f - sy) * sp).coerceAtLeast(0.25f)
+                                        Pair(targetIconMult / curSx, targetIconMult / curSy)
+                                    } else {
+                                        val rebound = (0.94f + 0.06f * sp.coerceIn(0f, 1f)).coerceAtLeast(0.25f)
+                                        Pair(targetIconMult / rebound, targetIconMult / rebound)
+                                    }
+                                }
+                            } else {
+                                null
+                            },
                         onFractionChange = { f -> onStreamChange(st, f) },
                         onInteraction = onInteraction,
                         modifier =
@@ -686,22 +777,33 @@ fun HyperOs4VolumeExpandedSheet(
                                     }
                                 )
                                 .graphicsLayer {
-                                    val sp = expandProgress().coerceIn(0f, 1.08f)
-                                    val pp = posProgress().coerceIn(0f, 1f)
+                                    val rawSp = expandProgress()
+                                    val sp = if (rawSp.isFinite()) rawSp.coerceIn(0f, 1.08f) else 1f
+                                    val rawPp = posProgress()
+                                    val pp = if (rawPp.isFinite()) rawPp.coerceIn(0f, 1f) else 1f
                                     if (idx == 0) {
                                         val from = sourceSliderBounds
                                         val to = col0Bounds
-                                        val rebound = 0.94f + 0.06f * sp.coerceIn(0f, 1f)
+                                        if (from != null && to == null) {
+                                            alpha = 0f
+                                            return@graphicsLayer
+                                        }
                                         if (from != null && to != null && to.width > 1f && to.height > 1f) {
                                             val sx = (from.width / to.width).coerceIn(0.40f, 1.40f)
                                             val sy = (from.height / to.height).coerceIn(0.40f, 1.40f)
-                                            scaleX = (sx + (1f - sx) * sp) * rebound
-                                            scaleY = (sy + (1f - sy) * sp) * rebound
-                                            translationX = (from.center.x - to.center.x) * (1f - pp)
-                                            translationY = (from.center.y - to.center.y) * (1f - pp)
+                                            val curSx = sx + (1f - sx) * sp
+                                            val curSy = sy + (1f - sy) * sp
+                                            val tx = (from.center.x - to.center.x) * (1f - pp)
+                                            val ty = (from.center.y - to.center.y) * (1f - pp)
+                                            scaleX = if (curSx.isFinite()) curSx else 1f
+                                            scaleY = if (curSy.isFinite()) curSy else 1f
+                                            translationX = if (tx.isFinite()) tx else 0f
+                                            translationY = if (ty.isFinite()) ty else 0f
                                         } else {
-                                            scaleX = rebound
-                                            scaleY = rebound
+                                            val rebound = 0.94f + 0.06f * sp.coerceIn(0f, 1f)
+                                            val safeRebound = if (rebound.isFinite()) rebound else 1f
+                                            scaleX = safeRebound
+                                            scaleY = safeRebound
                                         }
                                     } else {
                                         val p = sp.coerceIn(0f, 1f)
@@ -711,7 +813,7 @@ fun HyperOs4VolumeExpandedSheet(
                                         scaleX = s
                                         scaleY = s
                                         translationX =
-                                            -idx * (colWidth + 14.dp).toPx() * (1f - a) * 0.55f
+                                            -idx * (resolvedColWidth + 14.dp).toPx() * (1f - a) * 0.55f
                                     }
                                 },
                     )
@@ -860,30 +962,42 @@ private fun HyperVolumeCapsuleSlider(
     stream: VolumeStreamSnapshot,
     width: Dp,
     height: Dp,
+    cornerRadius: Dp,
     hasGlass: Boolean,
     onFractionChange: (Float) -> Unit,
     onInteraction: () -> Unit,
+    tintFlipThreshold: Float = 0.22f,
+    iconScaleProvider: (() -> Pair<Float, Float>)? = null,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
-    val shape = RoundedCornerShape(HyperVolTokens.ColumnCorner)
+    val shape = RoundedCornerShape(cornerRadius)
     val trackColor = if (hasGlass) HyperVolTokens.TrackGlass else HyperVolTokens.TrackSolid
 
     var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember(stream.stream) { mutableFloatStateOf(stream.fraction) }
+    // Folme fill spring (0.9, 0.2 -> k=987f) read strictly in draw phase for 0 recompositions.
+    val animatedFill = remember(stream.stream) { Animatable(stream.fraction) }
     val overDragScaleY = remember { Animatable(1f) }
     val overDragOffsetY = remember { Animatable(0f) }
 
     LaunchedEffect(stream.fraction, isDragging) {
-        if (!isDragging) dragFraction = stream.fraction
+        if (!isDragging) {
+            animatedFill.animateTo(stream.fraction.coerceIn(0f, 1f), HyperVolTokens.FillSpring)
+        }
     }
 
-    val isMuted = stream.muted || dragFraction <= 0.01f
-    val icon = streamIconFor(stream, isMuted)
+    val isBelowIconThreshold by remember(tintFlipThreshold) {
+        derivedStateOf { animatedFill.value < tintFlipThreshold }
+    }
+    val isMutedByFill by remember(stream.muted) {
+        derivedStateOf { stream.muted || animatedFill.value <= 0.01f }
+    }
+    val icon = streamIconFor(stream, isMutedByFill)
     val accent =
         when {
-            isMuted -> HyperVolTokens.AccentMuted
+            isMutedByFill -> HyperVolTokens.AccentMuted
             stream.stream == AudioManager.STREAM_RING -> HyperVolTokens.AccentRing
             stream.stream == AudioManager.STREAM_ALARM -> HyperVolTokens.AccentAlarm
             else -> HyperVolTokens.AccentBlue
@@ -898,7 +1012,7 @@ private fun HyperVolumeCapsuleSlider(
                     scaleY = overDragScaleY.value
                     translationY = overDragOffsetY.value
                 }
-                .yasGlassRegion(cornerRadius = HyperVolTokens.ColumnCorner)
+                .yasGlassRegion(cornerRadius = cornerRadius)
                 .clip(shape)
                 .background(trackColor)
                 .border(1.dp, HyperVolTokens.Border, shape)
@@ -912,14 +1026,27 @@ private fun HyperVolumeCapsuleSlider(
                             change.consume()
                         }
                         if (drag == null) {
-                            dragFraction = startFrac
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch {
+                                animatedFill.animateTo(startFrac, HyperVolTokens.FillSpring)
+                            }
+                            if (startFrac <= 0f || startFrac >= 1f) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            } else {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
                             onFractionChange(startFrac)
                             return@awaitEachGesture
                         }
                         isDragging = true
                         var pointerId = drag.id
-                        var lastStep = (dragFraction * 20f).roundToInt()
+                        var rawFraction = animatedFill.value
+                        var lastStep = (rawFraction.coerceIn(0f, 1f) * 20f).roundToInt()
+                        var lastBoundary =
+                            when {
+                                rawFraction <= 0f -> -1
+                                rawFraction >= 1f -> 1
+                                else -> 0
+                            }
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == pointerId } ?: break
@@ -927,38 +1054,60 @@ private fun HyperVolumeCapsuleSlider(
                             val dy = change.positionChange().y
                             if (abs(dy) > 0.1f) {
                                 change.consume()
-                                val raw = dragFraction - dy / hPx
-                                val clamped = raw.coerceIn(0f, 1f)
-                                dragFraction = clamped
+                                rawFraction -= dy / hPx
+                                val clamped = rawFraction.coerceIn(0f, 1f)
+                                scope.launch { animatedFill.snapTo(clamped) }
+
+                                // Subtle min/max boundary tick when hitting 0% or 100%.
+                                if (clamped <= 0f && lastBoundary != -1) {
+                                    lastBoundary = -1
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                } else if (clamped >= 1f && lastBoundary != 1) {
+                                    lastBoundary = 1
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                } else if (clamped in 0.02f..0.98f) {
+                                    lastBoundary = 0
+                                }
+
                                 val step = (clamped * 20f).roundToInt()
                                 if (step != lastStep) {
                                     lastStep = step
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onFractionChange(clamped)
                                 }
-                                if (raw > 1f || raw < 0f) {
-                                    val excess = if (raw > 1f) raw - 1f else raw
+
+                                // Overscroll friction (5.0f factor) driven purely in graphicsLayer.
+                                if (rawFraction > 1f || rawFraction < 0f) {
+                                    val excess = if (rawFraction > 1f) rawFraction - 1f else rawFraction
+                                    val damped =
+                                        (excess / HyperVolTokens.OverscrollFriction)
+                                            .coerceIn(-0.14f, 0.14f)
                                     scope.launch {
-                                        overDragScaleY.snapTo(1f + abs(excess).coerceAtMost(0.18f) * 0.28f)
-                                        overDragOffsetY.snapTo((-excess).coerceIn(-0.18f, 0.18f) * 32f)
+                                        overDragScaleY.snapTo(1f + abs(damped) * 0.45f)
+                                        overDragOffsetY.snapTo(-damped * hPx * 0.55f)
+                                    }
+                                } else if (overDragOffsetY.value != 0f || overDragScaleY.value != 1f) {
+                                    scope.launch {
+                                        overDragScaleY.snapTo(1f)
+                                        overDragOffsetY.snapTo(0f)
                                     }
                                 }
                             }
                         }
                         isDragging = false
-                        onFractionChange(dragFraction)
+                        onFractionChange(animatedFill.value.coerceIn(0f, 1f))
                         scope.launch {
-                            overDragScaleY.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 420f))
+                            overDragScaleY.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 420f))
                         }
                         scope.launch {
-                            overDragOffsetY.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f))
+                            overDragOffsetY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
                         }
                     }
                 }
     ) {
-        // Pure Draw-phase white bottom-to-top fill (0 recompositions during scrubbing!)
+        // Pure Draw-phase white bottom-to-top fill (0 recompositions during scrubbing & spring!)
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val fillH = size.height * dragFraction.coerceIn(0f, 1f)
+            val fillH = size.height * animatedFill.value.coerceIn(0f, 1f)
             if (fillH > 0.5f) {
                 drawRect(
                     color = HyperVolTokens.FillWhite,
@@ -971,10 +1120,22 @@ private fun HyperVolumeCapsuleSlider(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (dragFraction < 0.22f) Color.White.copy(alpha = 0.9f) else accent,
+            tint = if (isBelowIconThreshold) Color.White.copy(alpha = 0.9f) else accent,
             modifier =
                 Modifier.align(Alignment.BottomCenter)
                     .padding(bottom = 14.dp)
+                    .then(
+                        if (iconScaleProvider != null) {
+                            Modifier.graphicsLayer {
+                                val (sx, sy) = iconScaleProvider()
+                                scaleX = if (sx.isFinite()) sx.coerceIn(0.2f, 4f) else 1f
+                                scaleY = if (sy.isFinite()) sy.coerceIn(0.2f, 4f) else 1f
+                                transformOrigin = TransformOrigin(0.5f, 1f)
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
                     .size(HyperVolTokens.IconSize),
         )
     }
@@ -1028,7 +1189,7 @@ private fun streamIconFor(stream: VolumeStreamSnapshot, muted: Boolean): ImageVe
         AudioManager.STREAM_VOICE_CALL -> Icons.Rounded.Call
         else ->
             if (stream.routedToBluetooth) Icons.Rounded.BluetoothAudio
-            else Icons.AutoMirrored.Rounded.VolumeUp
+            else volumeIconFor(stream.fraction, muted)
     }
 }
 

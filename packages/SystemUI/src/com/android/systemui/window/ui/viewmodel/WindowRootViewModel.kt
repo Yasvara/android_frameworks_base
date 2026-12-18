@@ -25,6 +25,7 @@ import com.android.systemui.keyguard.domain.interactor.KeyguardTransitionInterac
 import com.android.systemui.keyguard.shared.model.KeyguardState.AOD
 import com.android.systemui.keyguard.ui.transitions.GlanceableHubTransition
 import com.android.systemui.keyguard.ui.transitions.PrimaryBouncerTransition
+import com.android.systemui.power.domain.interactor.PowerInteractor
 import com.android.systemui.shade.domain.interactor.ShadeInteractor
 import com.android.systemui.wallpapers.domain.interactor.WallpaperInteractor
 import com.android.systemui.window.domain.interactor.WindowRootViewBlurInteractor
@@ -55,6 +56,7 @@ constructor(
     private val keyguardTransitionInteractor: KeyguardTransitionInteractor,
     private val wallpaperInteractor: WallpaperInteractor,
     private val shadeInteractor: ShadeInteractor,
+    private val powerInteractor: PowerInteractor,
 ) {
 
     private val bouncerBlurRadiusFlows =
@@ -128,9 +130,15 @@ constructor(
         }
 
     val isPersistentEarlyWakeupRequired =
-        blurInteractor.isBlurCurrentlySupported
-            .flatMapLatest { blurSupported ->
-                if (blurSupported) {
+        combine(
+                blurInteractor.isBlurCurrentlySupported,
+                powerInteractor.isAwake,
+            ) { blurSupported, isAwake ->
+                blurSupported && isAwake
+            }
+            .distinctUntilChanged()
+            .flatMapLatest { shouldEvaluate ->
+                if (shouldEvaluate) {
                     combine(
                         keyguardInteractor.isKeyguardShowing,
                         blurInteractor.isTrackingShadeMotion,

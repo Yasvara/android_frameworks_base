@@ -28,15 +28,19 @@ import android.app.NotificationManager;
 import android.app.NotificationRule;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.graphics.Point;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.service.notification.StatusBarNotification;
 import android.util.ArrayMap;
 import android.util.Log;
+import android.util.MathUtils;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -54,6 +58,7 @@ import com.android.systemui.statusbar.notification.NotificationActivityStarter;
 import com.android.systemui.statusbar.notification.people.PeopleNotificationIdentifier;
 import com.android.systemui.statusbar.notification.row.NotificationGuts.GutsContent;
 import com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout;
+import com.android.systemui.yasvara.theme.YasKacaState;
 
 import kotlin.Unit;
 import kotlin.jvm.functions.Function0;
@@ -211,8 +216,35 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
         return mIsUserTouching;
     }
 
+    private boolean isHyperOs4Style() {
+        return "hyperos4".equals(YasKacaState.qsConfig.getStyle());
+    }
+
+    private boolean isColorOsStyle() {
+        return "coloros".equals(YasKacaState.qsConfig.getStyle());
+    }
+
+    private boolean isCustomSkin() {
+        return YasKacaState.qsConfig.isCustomSkinActive();
+    }
+
+    private boolean isParentRtl() {
+        return mParent != null && mParent.isLayoutRtl();
+    }
+
+    private boolean isColorOsMenuSideOnLeft() {
+        return isParentRtl();
+    }
+
+    private boolean isColorOsMenuDirection(float translation) {
+        return isParentRtl() ? translation > 0f : translation < 0f;
+    }
+
     @Override
     public boolean shouldShowMenu() {
+        if (isHyperOs4Style()) {
+            return false;
+        }
         return mShouldShowMenu;
     }
 
@@ -259,7 +291,15 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
 
     private void createMenuViews(boolean resetState) {
         final Resources res = mContext.getResources();
-        mHorizSpaceForIcon = res.getDimensionPixelSize(R.dimen.notification_menu_icon_size);
+        final boolean isColorOs = isColorOsStyle();
+        final boolean isHyperOs4 = isHyperOs4Style();
+        mIconPadding = res.getDimensionPixelSize(R.dimen.notification_menu_icon_padding);
+        if (isColorOs) {
+            final float density = res.getDisplayMetrics().density;
+            mHorizSpaceForIcon = Math.round(54f * density);
+        } else {
+            mHorizSpaceForIcon = res.getDimensionPixelSize(R.dimen.notification_menu_icon_size);
+        }
         mVertSpaceForIcons = res.getDimensionPixelSize(R.dimen.notification_min_height);
         mLeftMenuItems.clear();
         mRightMenuItems.clear();
@@ -269,6 +309,9 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
         if (showSnooze) {
             // Only show snooze for non-foreground notifications, and if the setting is on
             mSnoozeItem = createSnoozeItem(mContext);
+            if (isColorOs && mSnoozeItem instanceof NotificationMenuItem snoozeMenuItem) {
+                ensureCustomSkinIconView(snoozeMenuItem, R.drawable.ic_snooze);
+            }
         }
         int personNotifType = mParent.getEntryAdapter().getPeopleNotificationType();
         StatusBarNotification sbn = mParent.getEntryAdapter().getSbn();
@@ -311,37 +354,59 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
         } else {
             mInfoItem = createInfoItem(mContext);
         }
-
-        if (showSnooze) {
-            mRightMenuItems.add(mSnoozeItem);
-        }
-        mLayangItem = null;
-        if (sbn != null && sbn.getNotification().contentIntent != null
-                && android.app.yasvara.Layang.service() != null) {
-            mLayangItem = new NotificationMenuItem(mContext,
-                    mContext.getString(R.string.layang_notification_open_floating),
-                    null /* content */, R.drawable.ic_yas_layang);
-            mRightMenuItems.add(mLayangItem);
-        }
-        mRightMenuItems.add(mInfoItem);
-        boolean isPromotedOngoing = mParent.getEntryAdapter().isPromotedOngoing();
-        if (Flags.permissionHelperInlineUiRichOngoing() && isPromotedOngoing) {
-            mRightMenuItems.add(createDemoteItem(mContext));
+        if (isColorOs && mInfoItem != null) {
+            ensureCustomSkinIconView(mInfoItem, R.drawable.ic_settings);
         }
 
-
-        mLeftMenuItems.addAll(mRightMenuItems);
+        if (!isHyperOs4) {
+            final ArrayList<MenuItem> targetList =
+                    (isColorOs && isColorOsMenuSideOnLeft()) ? mLeftMenuItems : mRightMenuItems;
+            if (showSnooze) {
+                targetList.add(mSnoozeItem);
+            }
+            mLayangItem = null;
+            if (sbn != null && sbn.getNotification().contentIntent != null
+                    && android.app.yasvara.Layang.service() != null) {
+                mLayangItem = new NotificationMenuItem(mContext,
+                        mContext.getString(R.string.layang_notification_open_floating),
+                        null /* content */, R.drawable.ic_yas_layang);
+                targetList.add(mLayangItem);
+            }
+            targetList.add(mInfoItem);
+            boolean isPromotedOngoing = mParent.getEntryAdapter().isPromotedOngoing();
+            if (Flags.permissionHelperInlineUiRichOngoing() && isPromotedOngoing) {
+                targetList.add(createDemoteItem(mContext));
+            }
+            if (!isColorOs) {
+                mLeftMenuItems.addAll(mRightMenuItems);
+            }
+        } else {
+            mLayangItem = null;
+        }
 
         populateMenuViews();
+        onParentHeightUpdate();
         if (resetState) {
             resetState(false /* notify */);
         } else {
             mIconsPlaced = false;
             setMenuLocation();
-            if (!mIsUserTouching) {
+            if (!mIsUserTouching && !isHyperOs4) {
                 onSnapOpen();
             }
         }
+    }
+
+    private void ensureCustomSkinIconView(NotificationMenuItem item, int iconResId) {
+        if (item == null || item.mMenuView != null) {
+            return;
+        }
+        AlphaOptimizedImageView iv = new AlphaOptimizedImageView(mContext);
+        Drawable icon = mContext.getResources().getDrawable(iconResId, mContext.getTheme());
+        iv.setImageDrawable(icon);
+        iv.setAlpha(1f);
+        iv.setContentDescription(item.getContentDescription());
+        item.mMenuView = iv;
     }
 
     private void populateMenuViews() {
@@ -352,10 +417,15 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
             mMenuContainer = new FrameLayout(mContext);
         }
 
-        // Populate menu items if we are using the new permission helper (U+) or if we are using
-        // the very old dismiss setting (SC-).
-        if (Flags.permissionHelperInlineUiRichOngoing()) {
-            List<MenuItem> menuItems = mOnLeft ? mLeftMenuItems : mRightMenuItems;
+        if (isHyperOs4Style()) {
+            mMenuContainer.setVisibility(View.INVISIBLE);
+            return;
+        }
+
+        // Populate menu items if we are using the new permission helper (U+) or ColorOS 16 skin.
+        if (Flags.permissionHelperInlineUiRichOngoing() || isColorOsStyle()) {
+            final boolean useLeft = isColorOsStyle() ? isColorOsMenuSideOnLeft() : mOnLeft;
+            List<MenuItem> menuItems = useLeft ? mLeftMenuItems : mRightMenuItems;
             for (int i = 0; i < menuItems.size(); i++) {
                 addMenuView(menuItems.get(i), mMenuContainer);
             }
@@ -379,6 +449,14 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
     @Override
     public void onTouchMove(float delta) {
         mSnapping = false;
+
+        if (isCustomSkin()) {
+            if (canBeDismissed()) {
+                final float dismissThreshold = getDismissThreshold();
+                mSnappingToDismiss = delta < -dismissThreshold || delta > dismissThreshold;
+            }
+            return;
+        }
 
         if (!isTowardsMenu(delta) && isMenuLocationChange()) {
             // Don't consider it "snapped" if location has changed.
@@ -428,9 +506,12 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
 
     @Override
     public void onSnapOpen() {
+        if (isHyperOs4Style()) {
+            return;
+        }
         mMenuSnapped = true;
         mMenuSnappedOnLeft = isMenuOnLeft();
-        if (mAlpha == 0f && mParent != null) {
+        if (!isCustomSkin() && mAlpha == 0f && mParent != null) {
             fadeInMenu(mParent.getWidth());
         }
         if (mMenuListener != null) {
@@ -503,6 +584,20 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
 
     @Override
     public void onParentHeightUpdate() {
+        if (isHyperOs4Style()) {
+            return;
+        }
+        if (isColorOsStyle()) {
+            if (mParent == null
+                    || (mLeftMenuItems.isEmpty() && mRightMenuItems.isEmpty())
+                    || mMenuContainer == null) {
+                return;
+            }
+            final int btnSizePx = Math.round(44f * mContext.getResources().getDisplayMetrics().density);
+            final float translationY = (mParent.getActualHeight() - btnSizePx) / 2f;
+            mMenuContainer.setTranslationY(translationY);
+            return;
+        }
         // If we are using only icon-based buttons, adjust layout for height changes.
         // For permission helper full-layout buttons, do not adjust.
         if (!Flags.permissionHelperInlineUiRichOngoing()) {
@@ -525,6 +620,62 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
     @Override
     public void onParentTranslationUpdate(float translation) {
         mTranslation = translation;
+        if (isHyperOs4Style()) {
+            if (mMenuContainer != null) {
+                mMenuContainer.setVisibility(View.INVISIBLE);
+            }
+            mAlpha = 0f;
+            mMenuFadedIn = false;
+            return;
+        }
+        if (isColorOsStyle()) {
+            if (mMenuContainer == null || mParent == null) {
+                return;
+            }
+            final float absTrans = Math.abs(translation);
+            if (!isColorOsMenuDirection(translation) || absTrans <= 0.5f || mSnapping || mDismissing) {
+                mAlpha = 0f;
+                mMenuFadedIn = false;
+                mMenuContainer.setVisibility(View.INVISIBLE);
+                return;
+            }
+            if (!mIconsPlaced || isMenuOnLeft() != isColorOsMenuSideOnLeft()) {
+                setMenuLocation();
+            }
+            final float space = Math.max(1f, getSpaceForMenu());
+            final float progress = MathUtils.constrain(absTrans / space, 0f, 1f);
+            final float dismissStart = Math.max(space * 1.15f, mParent.getWidth() * 0.45f);
+            float desiredAlpha;
+            if (progress <= 0.01f) {
+                desiredAlpha = 0f;
+            } else if (absTrans <= dismissStart) {
+                desiredAlpha = progress;
+            } else {
+                final float dismissFade = MathUtils.constrain(
+                        1f - ((absTrans - dismissStart)
+                                / Math.max(1f, mParent.getWidth() - dismissStart)),
+                        0f, 1f);
+                desiredAlpha = progress * dismissFade;
+            }
+            mAlpha = desiredAlpha;
+            if (progress > 0.01f && desiredAlpha > 0.001f) {
+                mMenuContainer.setVisibility(View.VISIBLE);
+                mMenuContainer.setAlpha(1f);
+                mMenuFadedIn = true;
+            } else {
+                mMenuContainer.setVisibility(View.INVISIBLE);
+                mMenuFadedIn = false;
+            }
+            final float scale = 0.72f + 0.28f * progress;
+            final int count = mMenuContainer.getChildCount();
+            for (int i = 0; i < count; i++) {
+                final View child = mMenuContainer.getChildAt(i);
+                child.setAlpha(desiredAlpha);
+                child.setScaleX(scale);
+                child.setScaleY(scale);
+            }
+            return;
+        }
         if (mAnimating || !mMenuFadedIn) {
             // Don't adjust when animating, or if the menu hasn't been shown yet.
             return;
@@ -601,23 +752,42 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
     }
 
     private void setMenuLocation() {
-        boolean showOnLeft = mTranslation > 0;
-        if ((mIconsPlaced && showOnLeft == isMenuOnLeft()) || isSnapping() || mMenuContainer == null
+        if (mParent == null || mParent.getWidth() <= 0 || mMenuContainer == null
                 || !mMenuContainer.isAttachedToWindow()) {
+            return;
+        }
+        if (isHyperOs4Style()) {
+            mMenuContainer.setVisibility(View.INVISIBLE);
+            return;
+        }
+        final boolean isColorOs = isColorOsStyle();
+        boolean showOnLeft = isColorOs ? isColorOsMenuSideOnLeft() : mTranslation > 0;
+        if ((mIconsPlaced && showOnLeft == isMenuOnLeft()) || isSnapping()) {
             // Do nothing
             return;
         }
         boolean wasOnLeft = mOnLeft;
         mOnLeft = showOnLeft;
-        if (wasOnLeft != showOnLeft) {
+        if (wasOnLeft != showOnLeft || (isColorOs && mMenuContainer.getChildCount() == 0)) {
             populateMenuViews();
         }
+        final float density = isColorOs ? mContext.getResources().getDisplayMetrics().density : 0f;
+        final float edgeInsetPx = isColorOs ? Math.round(10f * density) : 0f;
+        final float btnSizePx = isColorOs ? Math.round(44f * density) : 0f;
+        final float gapPx = isColorOs ? Math.round(10f * density) : 0f;
         final int count = mMenuContainer.getChildCount();
         for (int i = 0; i < count; i++) {
             final View v = mMenuContainer.getChildAt(i);
-            final float left = i * mHorizSpaceForIcon;
-            final float right = mParent.getWidth() - (mHorizSpaceForIcon * (i + 1));
-            v.setX(showOnLeft ? left : right);
+            if (isColorOs) {
+                final float left = edgeInsetPx + (i * (btnSizePx + gapPx));
+                final float right = mParent.getWidth() - edgeInsetPx
+                        - ((i + 1) * btnSizePx) - (i * gapPx);
+                v.setTranslationX(showOnLeft ? left : right);
+            } else {
+                final float left = i * mHorizSpaceForIcon;
+                final float right = mParent.getWidth() - (mHorizSpaceForIcon * (i + 1));
+                v.setX(showOnLeft ? left : right);
+            }
         }
         mIconsPlaced = true;
     }
@@ -645,7 +815,19 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
      */
     @VisibleForTesting
     protected int getSpaceForMenu() {
-        return mHorizSpaceForIcon * mMenuContainer.getChildCount();
+        if (isHyperOs4Style() || mMenuContainer == null) {
+            return 0;
+        }
+        final int count = mMenuContainer.getChildCount();
+        if (count == 0) {
+            return 0;
+        }
+        if (isColorOsStyle()) {
+            final int edgeInsetPx =
+                    Math.round(10f * mContext.getResources().getDisplayMetrics().density);
+            return edgeInsetPx + (mHorizSpaceForIcon * count);
+        }
+        return mHorizSpaceForIcon * count;
     }
 
     private final class CheckForDrag implements Runnable {
@@ -909,7 +1091,53 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
             menuView.setAlpha(mAlpha);
             parent.addView(menuView);
             menuView.setOnClickListener(this);
-            if (item instanceof ImageView) {
+            final boolean isCustomSkin = YasKacaState.qsConfig.isCustomSkinActive();
+            if (isCustomSkin && menuView instanceof ImageView iv) {
+                final float density = mContext.getResources().getDisplayMetrics().density;
+                final int btnSizePx = Math.round(44f * density);
+                final int iconPadPx = Math.round(10f * density);
+                FrameLayout.LayoutParams lp = (LayoutParams) menuView.getLayoutParams();
+                lp.width = btnSizePx;
+                lp.height = btnSizePx;
+                menuView.setLayoutParams(lp);
+                iv.setPadding(iconPadPx, iconPadPx, iconPadPx, iconPadPx);
+                iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+                iv.clearColorFilter();
+                iv.setImageTintList(ColorStateList.valueOf(0xFFFFFFFF));
+
+                final boolean isColorOs = "coloros".equals(YasKacaState.qsConfig.getStyle());
+                final int fillColor;
+                final int strokeColor;
+                final int strokeWidthPx;
+                if (isColorOs) {
+                    if (item == mLayangItem) {
+                        fillColor = 0xE61875F5;
+                    } else if (item == mSnoozeItem) {
+                        fillColor = 0xE6F2A900;
+                    } else {
+                        fillColor = YasKacaState.isGlassSurface ? 0x3B121622 : 0xCC242834;
+                    }
+                    strokeColor = 0x52FFFFFF;
+                    strokeWidthPx = Math.max(1, Math.round(0.9f * density));
+                } else {
+                    fillColor = YasKacaState.isGlassSurface ? 0x42000000 : 0xCC1E1E1E;
+                    strokeColor = 0x2EFFFFFF;
+                    strokeWidthPx = Math.max(1, Math.round(0.8f * density));
+                }
+
+                GradientDrawable bg = new GradientDrawable();
+                bg.setShape(GradientDrawable.OVAL);
+                bg.setColor(fillColor);
+                bg.setStroke(strokeWidthPx, strokeColor);
+
+                GradientDrawable mask = new GradientDrawable();
+                mask.setShape(GradientDrawable.OVAL);
+                mask.setColor(0xFFFFFFFF);
+
+                RippleDrawable ripple = new RippleDrawable(
+                        ColorStateList.valueOf(0x33FFFFFF), bg, mask);
+                iv.setBackground(ripple);
+            } else if (item instanceof ImageView) {
                 FrameLayout.LayoutParams lp = (LayoutParams) menuView.getLayoutParams();
                 lp.width = mHorizSpaceForIcon;
                 lp.height = mHorizSpaceForIcon;
@@ -938,11 +1166,14 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
 
     @Override
     public boolean isWithinSnapMenuThreshold() {
-        if (getSpaceForMenu() == 0) {
+        if (isHyperOs4Style() || getSpaceForMenu() == 0) {
             // don't snap open if there are no items
             return false;
         }
         float translation = getTranslation();
+        if (isColorOsStyle() && !isColorOsMenuDirection(translation)) {
+            return false;
+        }
         float snapBackThreshold = getSnapBackThreshold();
         float targetRight = getDismissThreshold();
         return isMenuOnLeft()
@@ -952,8 +1183,14 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
 
     @Override
     public boolean isSwipedEnoughToShowMenu() {
-        final float minimumSwipeDistance = getMinimumSwipeDistance();
+        if (isHyperOs4Style()) {
+            return false;
+        }
         final float translation = getTranslation();
+        if (isColorOsStyle() && !isColorOsMenuDirection(translation)) {
+            return false;
+        }
+        final float minimumSwipeDistance = getMinimumSwipeDistance();
         return isMenuVisible() && (isMenuOnLeft() ?
                 translation > minimumSwipeDistance
                 : translation < -minimumSwipeDistance);
@@ -961,6 +1198,12 @@ public class NotificationMenuRow implements NotificationMenuRowPlugin, View.OnCl
 
     @Override
     public int getMenuSnapTarget() {
+        if (isHyperOs4Style()) {
+            return 0;
+        }
+        if (isColorOsStyle() && !isColorOsMenuDirection(getTranslation())) {
+            return 0;
+        }
         return isMenuOnLeft() ? getSpaceForMenu() : -getSpaceForMenu();
     }
 

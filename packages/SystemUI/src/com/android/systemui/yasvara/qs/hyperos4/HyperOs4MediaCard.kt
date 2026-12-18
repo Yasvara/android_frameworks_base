@@ -7,11 +7,14 @@ package com.android.systemui.yasvara.qs.hyperos4
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,13 +59,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.systemui.yasvara.qs.LocalYasBlurRegionCollector
 import com.android.systemui.yasvara.qs.yasGlassRegion
+import com.android.systemui.yasvara.skin.LocalYasSkinTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * 2×2 (`157dp`, `r=24dp`) HyperOS 4 Media Card.
- * Displays album cover art (when playing), output-switcher chip, marquee title/artist, and
- * prev / play-pause / next transport controls.
+ * 2x2 (`157.dp`, `r=24.dp`) HyperOS 4 Media Card.
+ * Displays `42.dp` (`10.dp` radius) album cover art, output-switcher chip, marquee title/artist,
+ * and `40.dp` prev / play-pause / next transport buttons.
  */
 @Composable
 fun HyperOs4MediaCard(
@@ -76,8 +80,8 @@ fun HyperOs4MediaCard(
 ) {
     val context = LocalContext.current
     val hasGlass = LocalYasBlurRegionCollector.current != null
-    val tokens = com.android.systemui.yasvara.skin.LocalYasSkinTokens.current
-    val shape = RoundedCornerShape(tokens.mediaCornerRadius)
+    val tokens = LocalYasSkinTokens.current
+    val shape = RoundedCornerShape(HyperOs4Tokens.CardCornerRadius)
     val baseBg =
         if (hasGlass) tokens.inactiveGlassSurface else tokens.inactiveSurface
 
@@ -107,13 +111,12 @@ fun HyperOs4MediaCard(
         modifier =
             modifier
                 .height(HyperOs4Tokens.TallModuleHeight)
-                .yasGlassRegion(cornerRadius = HyperOs4Tokens.UniversalCornerRadius)
+                .yasGlassRegion(cornerRadius = HyperOs4Tokens.CardCornerRadius)
                 .clip(shape)
                 .background(baseBg)
                 .border(0.75.dp, HyperOs4Tokens.LuminousBorder, shape)
-                .clickable(onClick = onOpenApp)
+                .clickable(onClick = onOpenApp),
     ) {
-        // Soft blurred/tinted artwork backdrop when media has cover art.
         artworkBitmap?.let { art ->
             Image(
                 bitmap = art,
@@ -134,10 +137,10 @@ fun HyperOs4MediaCard(
         }
 
         Column(
-            modifier = Modifier.fillMaxSize().padding(14.dp),
+            modifier = Modifier.fillMaxSize().padding(12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Top Row: Artwork thumbnail (or music emblem) + Output Switcher pill.
+            // Top Row: 42.dp cover (10.dp radius) + Output Switcher chip.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -145,8 +148,8 @@ fun HyperOs4MediaCard(
             ) {
                 Box(
                     modifier =
-                        Modifier.size(40.dp)
-                            .clip(RoundedCornerShape(11.dp))
+                        Modifier.size(HyperOs4Tokens.MediaCoverSize)
+                            .clip(RoundedCornerShape(HyperOs4Tokens.MediaCoverCornerRadius))
                             .background(Color(0x28FFFFFF)),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -219,7 +222,7 @@ fun HyperOs4MediaCard(
                 )
             }
 
-            // Bottom: Prev / Play-Pause / Next controls.
+            // Bottom: 40.dp Prev / Play-Pause / Next transport buttons.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -231,17 +234,22 @@ fun HyperOs4MediaCard(
                     enabled = mediaState.hasMedia,
                     onClick = onPrev,
                 )
-                val playInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                val playInteraction = remember { MutableInteractionSource() }
                 val playPressed by playInteraction.collectIsPressedAsState()
                 val playScale by
-                    androidx.compose.animation.core.animateFloatAsState(
-                        targetValue = if (playPressed) 0.84f else 1f,
-                        animationSpec = tokens.pressSpring,
-                        label = "YasPlayScale",
+                    animateFloatAsState(
+                        targetValue = if (playPressed) 0.86f else 1f,
+                        animationSpec =
+                            if (playPressed) {
+                                HyperOs4Tokens.ToggleSpring
+                            } else {
+                                HyperOs4Tokens.ReleaseSpring
+                            },
+                        label = "HyperPlayScale",
                     )
                 Box(
                     modifier =
-                        Modifier.size(34.dp)
+                        Modifier.size(HyperOs4Tokens.MediaTransportButtonSize)
                             .graphicsLayer {
                                 scaleX = playScale
                                 scaleY = playScale
@@ -258,9 +266,9 @@ fun HyperOs4MediaCard(
                             ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    androidx.compose.animation.AnimatedContent(
+                    AnimatedContent(
                         targetState = mediaState.isPlaying,
-                        label = "YasPlayMorph",
+                        label = "HyperPlayMorph",
                     ) { playing ->
                         Icon(
                             imageVector =
@@ -289,17 +297,35 @@ private fun MediaTransportIcon(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by
+        animateFloatAsState(
+            targetValue = if (pressed) 0.86f else 1f,
+            animationSpec =
+                if (pressed) HyperOs4Tokens.ToggleSpring else HyperOs4Tokens.ReleaseSpring,
+            label = "HyperTransportScale",
+        )
     Box(
         modifier =
-            Modifier.size(32.dp)
+            Modifier.size(HyperOs4Tokens.MediaTransportButtonSize)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
                 .clip(CircleShape)
-                .clickable(enabled = enabled, onClick = onClick),
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    onClick = onClick,
+                ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = Color.White.copy(alpha = if (enabled) 0.92f else 0.4f),
+            tint = Color.White.copy(alpha = if (enabled) 0.94f else 0.36f),
             modifier = Modifier.size(22.dp),
         )
     }

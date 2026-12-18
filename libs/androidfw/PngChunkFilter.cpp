@@ -20,10 +20,15 @@
 #include "androidfw/Streams.h"
 #include "androidfw/StringPiece.h"
 
+#if !defined(_WIN32)
+#include "yasvara_arsc_hw.h"
+#endif
+
 using ::android::base::StringPrintf;
 
 namespace android {
 
+#if defined(_WIN32)
 static constexpr const char* kPngSignature = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a";
 
 // Useful helper function that encodes individual bytes into a uint32
@@ -66,14 +71,24 @@ static bool IsPngChunkAllowed(uint32_t type) {
       return false;
   }
 }
+#endif
 
 PngChunkFilter::PngChunkFilter(StringPiece data) : data_(data) {
+#if !defined(_WIN32)
+  if (yasvara_png_has_signature(reinterpret_cast<const uint8_t*>(data_.data()), data_.size())) {
+    window_start_ = 0;
+    window_end_ = kPngSignatureSize;
+  } else {
+    error_msg_ = "file does not start with PNG signature";
+  }
+#else
   if (android::base::StartsWith(data_, kPngSignature)) {
     window_start_ = 0;
     window_end_ = kPngSignatureSize;
   } else {
     error_msg_ = "file does not start with PNG signature";
   }
+#endif
 }
 
 bool PngChunkFilter::ConsumeWindow(const void** buffer, size_t* len) {
@@ -98,6 +113,36 @@ bool PngChunkFilter::Next(const void** buffer, size_t* len) {
     return true;
   }
 
+#if !defined(_WIN32)
+  YasvaraPngWindowResult win{};
+  const int32_t status = yasvara_png_next_window(
+      reinterpret_cast<const uint8_t*>(data_.data()), data_.size(), window_end_,
+      /*verify_crc=*/false, &win);
+  if (status != YASVARA_PNG_OK) {
+    if (status == YASVARA_PNG_ERR_TRUNCATED_HEADER) {
+      error_msg_ = StringPrintf("Not enough space for a PNG chunk @ byte %zu/%zu", win.err_offset,
+                                data_.size());
+    } else if (status == YASVARA_PNG_ERR_CHUNK_TOO_LARGE) {
+      error_msg_ = StringPrintf(
+          "PNG chunk type %08x is too large: chunk length is %zu but chunk "
+          "starts at byte %zu/%zu",
+          win.err_chunk_type, static_cast<size_t>(win.err_chunk_len), win.err_offset,
+          data_.size());
+    } else {
+      error_msg_ = StringPrintf("PNG chunk validation failed (status=%d) @ byte %zu/%zu", status,
+                                win.err_offset, data_.size());
+    }
+    return false;
+  }
+
+  window_start_ = win.window_start;
+  window_end_ = win.window_end;
+  if (win.hit_iend) {
+    // Truncate the data to the end of this chunk. There may be garbage trailing after
+    // (b/38169876)
+    data_ = data_.substr(0, win.effective_data_len);
+  }
+#else
   // Advance the window as far as possible (until we meet a chunk that
   // we want to strip).
   while (window_end_ < data_.size()) {
@@ -151,6 +196,7 @@ bool PngChunkFilter::Next(const void** buffer, size_t* len) {
       window_start_ = window_end_;
     }
   }
+#endif
 
   if (ConsumeWindow(buffer, len)) {
     return true;
@@ -162,7 +208,7 @@ void PngChunkFilter::BackUp(size_t count) {
   if (HadError()) {
     return;
   }
-  window_start_ -= count;
+  window_start_ = (count > window_start_) ? 0 : (window_start_ - count);
 }
 
 bool PngChunkFilter::Rewind() {

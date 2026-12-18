@@ -62,6 +62,7 @@
 #include "android_os_Debug.h"
 #include "android_util_Binder.h"
 #include "core_jni_helpers.h"
+#include "yasvara_proc_parser.h"
 
 using namespace android;
 
@@ -763,14 +764,9 @@ void android_os_Process_readProcLines(JNIEnv* env, jobject clazz, jstring fileSt
     int fd = open(file.c_str(), O_RDONLY | O_CLOEXEC);
 
     if (fd >= 0) {
-        //ALOGI("Clearing %" PRId32 " sizes", count);
-        for (i=0; i<count; i++) {
-            sizesArray[i] = 0;
-        }
-
-        const size_t BUFFER_SIZE = 4096;
-        char* buffer = (char*)malloc(BUFFER_SIZE);
-        int len = read(fd, buffer, BUFFER_SIZE-1);
+        constexpr size_t BUFFER_SIZE = 4096;
+        char buffer[BUFFER_SIZE];
+        ssize_t len = read(fd, buffer, BUFFER_SIZE - 1);
         close(fd);
 
         if (len < 0) {
@@ -779,42 +775,30 @@ void android_os_Process_readProcLines(JNIEnv* env, jobject clazz, jstring fileSt
         }
         buffer[len] = 0;
 
-        int foundCount = 0;
+        constexpr size_t kStackKeys = 32;
+        const uint8_t* stackKeyPtrs[kStackKeys];
+        size_t stackKeyLens[kStackKeys];
+        std::vector<const uint8_t*> heapKeyPtrs;
+        std::vector<size_t> heapKeyLens;
+        const uint8_t** keyPtrs = stackKeyPtrs;
+        size_t* keyLens = stackKeyLens;
 
-        char* p = buffer;
-        while (*p && foundCount < count) {
-            bool skipToEol = true;
-            //ALOGI("Parsing at: %s", p);
-            for (i=0; i<count; i++) {
-                const String8& field = fields[i];
-                if (strncmp(p, field.c_str(), field.length()) == 0) {
-                    p += field.length();
-                    while (*p == ' ' || *p == '\t') p++;
-                    char* num = p;
-                    while (*p >= '0' && *p <= '9') p++;
-                    skipToEol = *p != '\n';
-                    if (*p != 0) {
-                        *p = 0;
-                        p++;
-                    }
-                    char* end;
-                    sizesArray[i] = strtoll(num, &end, 10);
-                    // ALOGI("Field %s = %" PRId64, field.c_str(), sizesArray[i]);
-                    foundCount++;
-                    break;
-                }
-            }
-            if (skipToEol) {
-                while (*p && *p != '\n') {
-                    p++;
-                }
-                if (*p == '\n') {
-                    p++;
-                }
-            }
+        const size_t keyCount = count > 0 ? static_cast<size_t>(count) : 0;
+        if (keyCount > kStackKeys) {
+            heapKeyPtrs.resize(keyCount);
+            heapKeyLens.resize(keyCount);
+            keyPtrs = heapKeyPtrs.data();
+            keyLens = heapKeyLens.data();
+        }
+        for (size_t k = 0; k < keyCount; ++k) {
+            const String8& field = fields[k];
+            keyPtrs[k] = reinterpret_cast<const uint8_t*>(field.c_str());
+            keyLens[k] = field.length();
         }
 
-        free(buffer);
+        yasvara_find_proc_line_kv(reinterpret_cast<const uint8_t*>(buffer),
+                                  static_cast<size_t>(len), keyPtrs, keyLens, keyCount,
+                                  reinterpret_cast<int64_t*>(sizesArray));
     } else {
         ALOGW("Unable to open %s", file.c_str());
     }
@@ -906,23 +890,13 @@ jintArray android_os_Process_getPids(JNIEnv* env, jobject clazz,
     return lastArray;
 }
 
-enum {
-    PROC_TERM_MASK = 0xff,
-    PROC_ZERO_TERM = 0,
-    PROC_SPACE_TERM = ' ',
-    PROC_COMBINE = 0x100,
-    PROC_PARENS = 0x200,
-    PROC_QUOTES = 0x400,
-    PROC_CHAR = 0x800,
-    PROC_OUT_STRING = 0x1000,
-    PROC_OUT_LONG = 0x2000,
-    PROC_OUT_FLOAT = 0x4000,
-};
-
 jboolean android_os_Process_parseProcLineArray(JNIEnv* env, jobject clazz,
         char* buffer, jint startIndex, jint endIndex, jintArray format,
         jobjectArray outStrings, jlongArray outLongs, jfloatArray outFloats)
 {
+    if (startIndex < 0 || endIndex < 0) {
+        return JNI_FALSE;
+    }
 
     const jsize NF = env->GetArrayLength(format);
     const jsize NS = outStrings ? env->GetArrayLength(outStrings) : 0;
@@ -937,7 +911,7 @@ jboolean android_os_Process_parseProcLineArray(JNIEnv* env, jobject clazz,
     if (formatData == NULL || (NL > 0 && longsData == NULL)
             || (NR > 0 && floatsData == NULL)) {
         if (formatData != NULL) {
-            env->ReleaseIntArrayElements(format, formatData, 0);
+            env->ReleaseIntArrayElements(format, formatData, JNI_ABORT);
         }
         if (longsData != NULL) {
             env->ReleaseLongArrayElements(outLongs, longsData, 0);
@@ -949,92 +923,73 @@ jboolean android_os_Process_parseProcLineArray(JNIEnv* env, jobject clazz,
         return JNI_FALSE;
     }
 
-    jsize i = startIndex;
-    jsize di = 0;
-
-    jboolean res = JNI_TRUE;
-
-    for (jsize fi=0; fi<NF; fi++) {
-        jint mode = formatData[fi];
-        if ((mode&PROC_PARENS) != 0) {
-            i++;
-        } else if ((mode&PROC_QUOTES) != 0) {
-            if (buffer[i] == '"') {
-                i++;
-            } else {
-                mode &= ~PROC_QUOTES;
-            }
-        }
-        const char term = (char)(mode&PROC_TERM_MASK);
-        const jsize start = i;
-        if (i >= endIndex) {
-            if (kDebugProc) {
-                ALOGW("Ran off end of data @%d", i);
-            }
-            res = JNI_FALSE;
-            break;
-        }
-
-        jsize end = -1;
-        if ((mode&PROC_PARENS) != 0) {
-            while (i < endIndex && buffer[i] != ')') {
-                i++;
-            }
-            end = i;
-            i++;
-        } else if ((mode&PROC_QUOTES) != 0) {
-            while (i < endIndex && buffer[i] != '"') {
-                i++;
-            }
-            end = i;
-            i++;
-        }
-        while (i < endIndex && buffer[i] != term) {
-            i++;
-        }
-        if (end < 0) {
-            end = i;
-        }
-
-        if (i < endIndex) {
-            i++;
-            if ((mode&PROC_COMBINE) != 0) {
-                while (i < endIndex && buffer[i] == term) {
-                    i++;
-                }
-            }
-        }
-
-        //ALOGI("Field %" PRId32 ": %" PRId32 "-%" PRId32 " dest=%" PRId32 " mode=0x%" PRIx32 "\n", i, start, end, di, mode);
-
-        if ((mode&(PROC_OUT_FLOAT|PROC_OUT_LONG|PROC_OUT_STRING)) != 0) {
-            char c = buffer[end];
-            buffer[end] = 0;
-            if ((mode&PROC_OUT_FLOAT) != 0 && di < NR) {
-                char* end;
-                floatsData[di] = strtof(buffer+start, &end);
-            }
-            if ((mode&PROC_OUT_LONG) != 0 && di < NL) {
-                if ((mode&PROC_CHAR) != 0) {
-                    // Caller wants single first character returned as one long.
-                    longsData[di] = buffer[start];
-                } else {
-                    char* end;
-                    longsData[di] = strtoll(buffer+start, &end, 10);
-                }
-            }
-            if ((mode&PROC_OUT_STRING) != 0 && di < NS) {
-                std::replace_if(buffer+start, buffer+end,
-                                [](unsigned char c){ return !std::isprint(c); }, '?');
-                jstring str = env->NewStringUTF(buffer+start);
-                env->SetObjectArrayElement(outStrings, di, str);
-            }
-            buffer[end] = c;
-            di++;
+    const size_t nStr = NS > 0 ? static_cast<size_t>(NS) : 0;
+    constexpr size_t kStackStrSlots = 64;
+    size_t stackStrOffsets[kStackStrSlots];
+    size_t stackStrLens[kStackStrSlots];
+    std::vector<size_t> heapStrOffsets;
+    std::vector<size_t> heapStrLens;
+    size_t* strOffsets = NULL;
+    size_t* strLens = NULL;
+    if (nStr > 0) {
+        if (nStr <= kStackStrSlots) {
+            strOffsets = stackStrOffsets;
+            strLens = stackStrLens;
+        } else {
+            heapStrOffsets.resize(nStr);
+            heapStrLens.resize(nStr);
+            strOffsets = heapStrOffsets.data();
+            strLens = heapStrLens.data();
         }
     }
 
-    env->ReleaseIntArrayElements(format, formatData, 0);
+    const YasvaraProcLineResult parsed = yasvara_parse_proc_line(
+            reinterpret_cast<const uint8_t*>(buffer),
+            static_cast<size_t>(startIndex),
+            static_cast<size_t>(endIndex),
+            reinterpret_cast<const int32_t*>(formatData),
+            NF > 0 ? static_cast<size_t>(NF) : 0,
+            strOffsets,
+            strLens,
+            nStr,
+            reinterpret_cast<int64_t*>(longsData),
+            NL > 0 ? static_cast<size_t>(NL) : 0,
+            floatsData,
+            NR > 0 ? static_cast<size_t>(NR) : 0);
+
+    if (kDebugProc && !parsed.ok) {
+        ALOGW("Ran off end of data");
+    }
+
+    if (outStrings != NULL && nStr > 0 && parsed.out_count > 0) {
+        const size_t strCount = std::min(parsed.out_count, nStr);
+        char stackStr[256];
+        std::string heapStr;
+        for (size_t di = 0; di < strCount; ++di) {
+            const size_t off = strOffsets[di];
+            if (off == YASVARA_PROC_NO_STRING) {
+                continue;
+            }
+            const size_t len = strLens[di];
+            char* dst = stackStr;
+            if (len >= sizeof(stackStr)) {
+                heapStr.resize(len);
+                dst = heapStr.data();
+            }
+            for (size_t k = 0; k < len; ++k) {
+                const unsigned char ch = static_cast<unsigned char>(buffer[off + k]);
+                dst[k] = std::isprint(ch) ? static_cast<char>(ch) : '?';
+            }
+            if (len < sizeof(stackStr)) {
+                dst[len] = '\0';
+            }
+            jstring str = env->NewStringUTF(dst);
+            env->SetObjectArrayElement(outStrings, static_cast<jsize>(di), str);
+            env->DeleteLocalRef(str);
+        }
+    }
+
+    env->ReleaseIntArrayElements(format, formatData, JNI_ABORT);
     if (longsData != NULL) {
         env->ReleaseLongArrayElements(outLongs, longsData, 0);
     }
@@ -1042,7 +997,7 @@ jboolean android_os_Process_parseProcLineArray(JNIEnv* env, jobject clazz,
         env->ReleaseFloatArrayElements(outFloats, floatsData, 0);
     }
 
-    return res;
+    return parsed.ok ? JNI_TRUE : JNI_FALSE;
 }
 
 jboolean android_os_Process_parseProcLine(JNIEnv* env, jobject clazz,
@@ -1055,7 +1010,7 @@ jboolean android_os_Process_parseProcLine(JNIEnv* env, jobject clazz,
                 (char*) bufferArray, startIndex, endIndex, format, outStrings,
                 outLongs, outFloats);
 
-        env->ReleaseByteArrayElements(buffer, bufferArray, 0);
+        env->ReleaseByteArrayElements(buffer, bufferArray, JNI_ABORT);
 
         return result;
 }
@@ -1131,7 +1086,7 @@ jboolean android_os_Process_readProcFile(JNIEnv* env, jobject clazz,
         }
     } while (numBytesRead != 0);
 
-    // parseProcLineArray below modifies the buffer while parsing!
+    // yasvara_parse_proc_line parses without mutating the buffer.
     return android_os_Process_parseProcLineArray(
         env, clazz, buf, 0, offset, format, outStrings, outLongs, outFloats);
 }

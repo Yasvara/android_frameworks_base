@@ -46,72 +46,6 @@ const CRC_OFFSET: usize = 12;
 const MAX_DATA_LEN: usize = 16 * 1024 * 1024;
 const MAX_FILE_LEN: u64 = 32 * 1024 * 1024;
 
-#[cfg(not(all(target_arch = "aarch64", target_feature = "crc")))]
-const CRC32C_POLY: u32 = 0x82F6_3B78;
-
-#[cfg(not(all(target_arch = "aarch64", target_feature = "crc")))]
-const fn make_crc32c_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut i = 0usize;
-    while i < 256 {
-        let mut crc = i as u32;
-        let mut j = 0;
-        while j < 8 {
-            if (crc & 1) != 0 {
-                crc = (crc >> 1) ^ CRC32C_POLY;
-            } else {
-                crc >>= 1;
-            }
-            j += 1;
-        }
-        table[i] = crc;
-        i += 1;
-    }
-    table
-}
-
-#[cfg(not(all(target_arch = "aarch64", target_feature = "crc")))]
-const CRC32C_TABLE: [u32; 256] = make_crc32c_table();
-
-#[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
-fn crc32c(bytes: &[u8]) -> u32 {
-    use std::arch::aarch64::{__crc32cb, __crc32cd, __crc32ch, __crc32cw};
-    let mut crc = 0xFFFF_FFFFu32;
-    let mut chunks = bytes.chunks_exact(8);
-    // SAFETY: Compiled only when aarch64 +crc (ARMv8.1+/ARMv9.2-A) is enabled.
-    unsafe {
-        for chunk in &mut chunks {
-            let val = u64::from_le_bytes(chunk.try_into().unwrap());
-            crc = __crc32cd(crc, val);
-        }
-        let mut rem = chunks.remainder();
-        if rem.len() >= 4 {
-            let val = u32::from_le_bytes(rem[..4].try_into().unwrap());
-            crc = __crc32cw(crc, val);
-            rem = &rem[4..];
-        }
-        if rem.len() >= 2 {
-            let val = u16::from_le_bytes(rem[..2].try_into().unwrap());
-            crc = __crc32ch(crc, val);
-            rem = &rem[2..];
-        }
-        if let Some(&b) = rem.first() {
-            crc = __crc32cb(crc, b);
-        }
-    }
-    !crc
-}
-
-#[cfg(not(all(target_arch = "aarch64", target_feature = "crc")))]
-fn crc32c(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in bytes {
-        let idx = ((crc ^ (b as u32)) & 0xFF) as usize;
-        crc = (crc >> 8) ^ CRC32C_TABLE[idx];
-    }
-    !crc
-}
-
 /// Loaded pipeline cache payload returned to C++ callers.
 #[repr(C)]
 pub struct HwuiPipelineCacheLoaded {
@@ -257,7 +191,7 @@ fn validate_and_parse(buf: &[u8]) -> Option<(usize, usize)> {
         return None;
     }
 
-    let computed_crc = crc32c(&buf[CRC_OFFSET..]);
+    let computed_crc = yasvara_hw::simd::crc32c_hw(0, &buf[CRC_OFFSET..]);
     if computed_crc != stored_crc {
         return None;
     }
@@ -296,7 +230,7 @@ fn serialize_record(key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     buf.extend_from_slice(key);
     buf.extend_from_slice(data);
 
-    let checksum = crc32c(&buf[CRC_OFFSET..]);
+    let checksum = yasvara_hw::simd::crc32c_hw(0, &buf[CRC_OFFSET..]);
     buf[8..12].copy_from_slice(&checksum.to_le_bytes());
     Some(buf)
 }
@@ -692,8 +626,8 @@ mod tests {
 
     #[test]
     fn crc32c_matches_rfc3720_test_vector() {
-        assert_eq!(crc32c(b"123456789"), 0xE306_9283);
-        assert_eq!(crc32c(b""), 0x0000_0000);
+        assert_eq!(yasvara_hw::simd::crc32c_hw(0, b"123456789"), 0xE306_9283);
+        assert_eq!(yasvara_hw::simd::crc32c_hw(0, b""), 0x0000_0000);
     }
 
     #[test]

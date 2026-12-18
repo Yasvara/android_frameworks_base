@@ -2255,6 +2255,11 @@ public class SystemConfig {
     }
 
     private void addFeature(String name, int version) {
+        if (PackageManager.FEATURE_STRONGBOX_KEYSTORE.equals(name)
+                && !"1".equals(SystemProperties.get("persist.sys.yasvara.strongbox", "0"))) {
+            Slog.i(TAG, "Skipping StrongBox feature while persist.sys.yasvara.strongbox!=1");
+            return;
+        }
         if (mInjector.isReadOnlySystemDisabledFeature(name, version)) {
             Slog.w(TAG, "Skipping feature addition for compile-time disabled feature: " + name);
             return;

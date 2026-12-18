@@ -156,6 +156,8 @@ import com.android.systemui.statusbar.CommandQueue;
 import com.android.systemui.statusbar.GestureRecorder;
 import com.android.systemui.statusbar.KeyguardIndicationController;
 import com.android.systemui.statusbar.LockscreenShadeTransitionController;
+import com.android.systemui.yasvara.qs.YasGestureArbiter;
+import com.android.systemui.yasvara.qs.engine.YasQsKeyguardGuard;
 import com.android.systemui.yasvara.theme.YasKacaState;
 import com.android.systemui.yasvara.theme.YasQsConfig;
 import com.android.systemui.statusbar.NotificationShadeDepthController;
@@ -1606,7 +1608,34 @@ public final class NotificationPanelViewController implements
         }
     }
 
+    private boolean isCustomControlCenterOpenUnlocked() {
+        return YasKacaState.qsConfig.isCustomSkinActive()
+                && mQsController.getExpanded()
+                && !isKeyguardShowing();
+    }
+
+    private boolean isCustomNotificationShadeOpenUnlocked() {
+        return YasKacaState.qsConfig.isCustomSkinActive()
+                && !mQsController.getExpanded()
+                && !isKeyguardShowing()
+                && !isFullyCollapsed()
+                && mBarState == StatusBarState.SHADE;
+    }
+
+    private boolean isCustomShadeOpenUnlocked() {
+        return isCustomControlCenterOpenUnlocked() || isCustomNotificationShadeOpenUnlocked();
+    }
+
     private boolean shouldExpandWhenNotFlinging() {
+        if (isCustomShadeOpenUnlocked()) {
+            final float dy = mExpandedHeight - mInitialOffsetOnTouch;
+            final float density = mResources.getDisplayMetrics().density;
+            final float panelHeightPx = Math.max(getMaxPanelHeight(), mView.getHeight());
+            if (YasGestureArbiter.INSTANCE.shouldCommitVerticalDismiss(
+                    dy, 0f, panelHeightPx, density)) {
+                return false;
+            }
+        }
         if (getExpandedFraction() > 0.5f) {
             return true;
         }
@@ -1680,6 +1709,23 @@ public final class NotificationPanelViewController implements
     }
 
     private boolean flingExpands(float vel, float vectorVel, float x, float y) {
+        if (isCustomShadeOpenUnlocked()) {
+            final float dy = Math.min(
+                    y - mInitialExpandY, mExpandedHeight - mInitialOffsetOnTouch);
+            final float density = mResources.getDisplayMetrics().density;
+            final float panelHeightPx = Math.max(getMaxPanelHeight(), mView.getHeight());
+            if (YasGestureArbiter.INSTANCE.shouldCommitVerticalDismiss(
+                    dy, vel, panelHeightPx, density)) {
+                return false;
+            }
+            if (mQsController.isExpansionAnimating()) {
+                return true;
+            }
+            if (Math.abs(vectorVel) < this.mFlingAnimationUtils.getMinVelocityPxPerSecond()) {
+                return shouldExpandWhenNotFlinging();
+            }
+            return vel > 0;
+        }
         boolean expands = true;
         if (!this.mFalsingManager.isUnlockingDisabled()) {
             @Classifier.InteractionType int interactionType = y - mInitialExpandY > 0
@@ -1710,6 +1756,9 @@ public final class NotificationPanelViewController implements
         if (mExpectingSynthesizedDown) {
             mExpectingSynthesizedDown = false;
             return false;
+        }
+        if (isCustomControlCenterOpenUnlocked()) {
+            return true;
         }
         return isFullyCollapsed() || mBarState != StatusBarState.SHADE;
     }
@@ -1845,6 +1894,9 @@ public final class NotificationPanelViewController implements
 
     @VisibleForTesting
     boolean canCollapsePanelOnTouch() {
+        if (isCustomControlCenterOpenUnlocked()) {
+            return true;
+        }
         if (!mQsController.getExpanded() && mBarState == KEYGUARD) {
             return true;
         }
@@ -2151,6 +2203,10 @@ public final class NotificationPanelViewController implements
 
     private void onTrackingStopped(boolean expand) {
         mShadeRepository.setLegacyShadeTracking(false);
+        if (isCustomControlCenterOpenUnlocked() && expand) {
+            mQsController.setExpandImmediate(false);
+        }
+        YasGestureArbiter.INSTANCE.reset();
 
         updateExpansionAndVisibility();
         if (expand) {
@@ -2237,6 +2293,15 @@ public final class NotificationPanelViewController implements
                         mKeyguardIndicationController.showActionToUnlock();
                         mKeyguardClockInteractor.handleFidgetTap(x, y);
                     }
+                }
+                break;
+            case StatusBarState.SHADE:
+                if (YasKacaState.qsConfig.isCustomSkinActive()
+                        && !mQsController.getExpanded()
+                        && !mQsController.isCustomizing()
+                        && isFullyExpanded()
+                        && !isInContentBounds(x, y)) {
+                    collapse(false /* delayed */, 1.0f /* speedUpFactor */);
                 }
                 break;
             case StatusBarState.SHADE_LOCKED:
@@ -3004,7 +3069,9 @@ public final class NotificationPanelViewController implements
             if (mBarState == KEYGUARD && mExpandedFraction >= 1.0) {
                 mShadeLog.d("NPVC endMotionEvent - skipping fling on keyguard");
             } else {
-                fling(vel, expand, isFalseTouch(x, y, interactionType));
+                final boolean falseTouch = !isCustomShadeOpenUnlocked()
+                        && isFalseTouch(x, y, interactionType);
+                fling(vel, expand, falseTouch);
             }
             onTrackingStopped(expand);
             mUpdateFlingOnLayout = expand && mPanelClosedOnDown && !mHasLayoutedSinceDown;
@@ -3015,8 +3082,12 @@ public final class NotificationPanelViewController implements
                 && !mAlternateBouncerInteractor.isVisibleState()
                 && !mKeyguardStateController.isKeyguardGoingAway()) {
             onEmptySpaceClick(x, y);
-            onTrackingStopped(true);
+            onTrackingStopped(!isClosing());
         }
+        if (isCustomControlCenterOpenUnlocked() && !isTracking()) {
+            mQsController.setExpandImmediate(false);
+        }
+        YasGestureArbiter.INSTANCE.reset();
         mVelocityTracker.clear();
     }
 
@@ -3808,6 +3879,7 @@ public final class NotificationPanelViewController implements
             YasKacaState.isHorizontalSwitchDragging = false;
             YasKacaState.setPullingControlCenter(false);
             YasKacaState.setHorizontalSwitching(false);
+            YasGestureArbiter.INSTANCE.reset();
             // Close the status bar in the next frame so we can show the end of the animation.
             mView.post(mMaybeHideExpandedRunnable);
         }
@@ -3983,9 +4055,38 @@ public final class NotificationPanelViewController implements
                             || openShadeWithoutHun) {
                         float hAbs = Math.abs(h);
                         float touchSlop = getTouchSlop(event);
-                        if ((h < -touchSlop
+                        if (isCustomControlCenterOpenUnlocked()
+                                && hAbs > touchSlop
+                                && hAbs > Math.abs(x - mInitialExpandX)
+                                && ((h < 0f && !YasGestureArbiter.INSTANCE.canYieldUpwardSwipe())
+                                        || (h > 0f
+                                                && !YasGestureArbiter.INSTANCE
+                                                        .canYieldDownwardSwipe()))) {
+                            YasGestureArbiter.INSTANCE.setState(
+                                    YasGestureArbiter.State.VERTICAL_SCROLL);
+                        }
+                        boolean customCcBlocked = isCustomControlCenterOpenUnlocked()
+                                && (YasGestureArbiter.INSTANCE.getState()
+                                        == YasGestureArbiter.State.HORIZONTAL_SWITCH
+                                || YasGestureArbiter.INSTANCE.getState()
+                                        == YasGestureArbiter.State.SLIDER_OWNED
+                                || (YasGestureArbiter.INSTANCE.getState()
+                                                == YasGestureArbiter.State.VERTICAL_SCROLL
+                                        && (h >= 0f
+                                                || !YasGestureArbiter.INSTANCE
+                                                        .canYieldUpwardSwipe()))
+                                || (h < 0f && !YasGestureArbiter.INSTANCE.canYieldUpwardSwipe())
+                                || (h > 0f && !YasGestureArbiter.INSTANCE.canYieldDownwardSwipe())
+                                || !YasGestureArbiter.INSTANCE.isVerticalDismissCone(
+                                        x - mInitialExpandX, h));
+                        if (!customCcBlocked
+                                && (h < -touchSlop
                                 || ((openShadeWithoutHun || mAnimatingOnDown) && hAbs > touchSlop))
                                 && hAbs > Math.abs(x - mInitialExpandX)) {
+                            if (isCustomShadeOpenUnlocked() && h < 0f) {
+                                YasGestureArbiter.INSTANCE.setState(
+                                        YasGestureArbiter.State.VERTICAL_DISMISS);
+                            }
                             cancelHeightAnimator();
                             startExpandMotion(x, y, true /* startTracking */, mExpandedHeight);
                             mShadeLog.v("NotificationPanelViewController MotionEvent"
@@ -3996,6 +4097,7 @@ public final class NotificationPanelViewController implements
                     break;
                 case MotionEvent.ACTION_CANCEL:
                 case MotionEvent.ACTION_UP:
+                    YasGestureArbiter.INSTANCE.reset();
                     mVelocityTracker.clear();
                     break;
             }
@@ -4104,14 +4206,14 @@ public final class NotificationPanelViewController implements
                 mShadeLog.d("Touch has same down time as Status Bar long press. Ignoring.");
                 return false;
             }
+            if (handleYasSplitHorizontalSwitch(event) || mYasSplitSwitchTriggered) {
+                return true;
+            }
             if (!mHeadsUpTouchHelper.isTrackingHeadsUp() && mQsController.handleTouch(
                     event, isFullyCollapsed(), isShadeOrQsHeightAnimationRunning())) {
                 if (event.getActionMasked() != MotionEvent.ACTION_MOVE) {
                     mShadeLog.logMotionEvent(event, "onTouch: handleQsTouch handled event");
                 }
-                return true;
-            }
-            if (handleYasSplitHorizontalSwitch(event)) {
                 return true;
             }
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN && isFullyCollapsed()) {
@@ -4151,48 +4253,47 @@ public final class NotificationPanelViewController implements
                 mYasSplitSwitchTriggered = false;
                 mYasSplitSwitchMode = 0;
                 YasKacaState.isHorizontalSwitchDragging = false;
-                YasKacaState.setHorizontalSwitching(false);
+                if (!mQsController.isExpansionAnimating()) {
+                    YasKacaState.setHorizontalSwitching(false);
+                }
+                YasGestureArbiter.INSTANCE.reset();
                 mYasSplitSwitchStartX = event.getX();
                 mYasSplitSwitchStartY = event.getY();
                 if (mYasSplitVelocityTracker != null) {
                     mYasSplitVelocityTracker.recycle();
                     mYasSplitVelocityTracker = null;
                 }
-                if (isFullyExpanded() && mBarState == StatusBarState.SHADE
+                final boolean secondarySheetOpen = Boolean.TRUE.equals(
+                        YasQsKeyguardGuard.INSTANCE.isSecondarySheetOpen().getValue());
+                if (getExpandedFraction() >= 0.85f && mBarState == StatusBarState.SHADE
+                        && !secondarySheetOpen
                         && !mNotificationStackScrollLayoutController.isLongPressInProgress()
                         && !mQsController.isCustomizing()) {
                     if (!mQsController.getExpanded()) {
                         final ExpandableView child =
                                 mNotificationStackScrollLayoutController.getChildAtRawPosition(
                                         event.getRawX(), event.getRawY());
-                        final boolean onDismissibleNotif =
+                        final boolean onNotificationRow =
                                 child instanceof ExpandableNotificationRow;
-                        final float w = mView.getWidth();
-                        final boolean inEdgeZone = w > 0f
-                                && (mView.isLayoutRtl()
-                                        ? event.getX() < w * 0.16f
-                                        : event.getX() > w * 0.84f);
-                        if (!onDismissibleNotif || inEdgeZone) {
+                        if (!onNotificationRow) {
                             mYasSplitSwitchMode = 1;
                             mYasSplitSwitchProgress = 0f;
                             mYasSplitVelocityTracker = VelocityTracker.obtain();
                             mYasSplitVelocityTracker.addMovement(event);
+                            YasGestureArbiter.INSTANCE.setState(YasGestureArbiter.State.PENDING);
                         }
                     } else {
-                        // In ColorOS 16 paged QS grid: when on Page 1+ and touching the lower tile
-                        // pager area, yield right-swipe so HorizontalPager pages back (Page 1 -> 0).
-                        // On Page 0 (or anywhere in top fixed half), right-swipe switches CC -> Notif!
-                        final boolean onSecondaryTilePage = YasKacaState.ccTilePage > 0
-                                && mView.getHeight() > 0
-                                && event.getY() > mView.getHeight() * 0.45f;
-                        if (!onSecondaryTilePage) {
-                            mYasSplitSwitchMode = 2;
-                            mYasSplitSwitchProgress = 1f;
-                            mYasSplitVelocityTracker = VelocityTracker.obtain();
-                            mYasSplitVelocityTracker.addMovement(event);
-                        }
+                        mYasSplitSwitchMode = 2;
+                        mYasSplitSwitchProgress = 1f;
+                        mYasSplitVelocityTracker = VelocityTracker.obtain();
+                        mYasSplitVelocityTracker.addMovement(event);
+                        YasGestureArbiter.INSTANCE.setState(YasGestureArbiter.State.PENDING);
                     }
                 }
+                return false;
+            }
+            if (YasGestureArbiter.isNotifSwipeOwned) {
+                mYasSplitSwitchMode = 0;
                 return false;
             }
             if (mYasSplitSwitchMode == 0) {
@@ -4204,7 +4305,8 @@ public final class NotificationPanelViewController implements
             final boolean isRtl = mView.isLayoutRtl();
             final boolean notifToCcNegativeX = qsCfg.getSwapSplitSides() == isRtl;
             final float w = Math.max(mView.getWidth(), 1f);
-            final float switchDist = w * 0.48f;
+            final boolean isColorOs = "coloros".equals(qsCfg.getStyle());
+            final float switchDist = isColorOs ? w : w * 0.48f;
 
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 final boolean consumed = mYasSplitSwitchTriggered;
@@ -4214,10 +4316,10 @@ public final class NotificationPanelViewController implements
                         mYasSplitVelocityTracker.computeCurrentVelocity(1000);
                         vx = mYasSplitVelocityTracker.getXVelocity();
                     }
-                    // Exact HyperOS 4 ShadeSwitchControllerImpl commit: |vx| > 1000 px/s or p >= 0.5
+                    final float density = mResources.getDisplayMetrics().density;
                     final float directedVx = notifToCcNegativeX ? -vx : vx;
                     final boolean openCc;
-                    if (Math.abs(directedVx) > 1000f) {
+                    if (Math.abs(directedVx) > 1000f * density) {
                         openCc = directedVx > 0f;
                     } else {
                         openCc = mYasSplitSwitchProgress >= 0.50f;
@@ -4229,6 +4331,9 @@ public final class NotificationPanelViewController implements
                     if (!mQsController.isExpansionAnimating()) {
                         YasKacaState.setHorizontalSwitching(false);
                     }
+                    if (isTracking()) {
+                        onTrackingStopped(true);
+                    }
                 } else {
                     YasKacaState.isHorizontalSwitchDragging = false;
                 }
@@ -4238,24 +4343,53 @@ public final class NotificationPanelViewController implements
                 }
                 mYasSplitSwitchMode = 0;
                 mYasSplitSwitchTriggered = false;
+                YasGestureArbiter.INSTANCE.reset();
                 return consumed;
             }
             if (action == MotionEvent.ACTION_MOVE) {
-                if (YasKacaState.isSliderDragging) {
+                if (YasGestureArbiter.INSTANCE.getState() == YasGestureArbiter.State.SLIDER_OWNED
+                        || YasGestureArbiter.INSTANCE.getState()
+                                == YasGestureArbiter.State.VERTICAL_SCROLL
+                        || YasGestureArbiter.isPagerOwned
+                        || YasGestureArbiter.isNotifSwipeOwned
+                        || YasKacaState.isSliderDragging) {
                     return false;
                 }
                 final float dx = event.getX() - mYasSplitSwitchStartX;
                 final float dy = event.getY() - mYasSplitSwitchStartY;
                 if (!mYasSplitSwitchTriggered) {
+                    if (mYasSplitSwitchMode == 2
+                            && YasGestureArbiter.shouldYieldToPager(
+                                    event.getRawX(), event.getRawY(), dx)) {
+                        mYasSplitSwitchMode = 0;
+                        return false;
+                    }
+                    if (YasGestureArbiter.INSTANCE.getState()
+                                    == YasGestureArbiter.State.VERTICAL_DISMISS
+                            || (isTracking() && mExpandedFraction < 0.96f)
+                            || (Math.abs(dy) > mTouchSlop && Math.abs(dy) > Math.abs(dx))) {
+                        mYasSplitSwitchMode = 0;
+                        return false;
+                    }
                     final float directedDx =
                             (mYasSplitSwitchMode == 1)
                                     ? (notifToCcNegativeX ? -dx : dx)
                                     : (notifToCcNegativeX ? dx : -dx);
-                    final float slopMult = (mYasSplitSwitchMode == 2) ? 1.5f : 1.5f;
-                    final float angleRatio = (mYasSplitSwitchMode == 2) ? 1.35f : 1.15f;
-                    if (directedDx > mTouchSlop * slopMult
-                            && Math.abs(dx) > Math.abs(dy) * angleRatio) {
+                    if (directedDx > 0f
+                            && YasGestureArbiter.INSTANCE.isHorizontalSwitchCone(
+                                    dx, dy, mTouchSlop)) {
+                        // Cleanly cancel any pending vertical tracking so mExpandedHeight
+                        // stays locked at max during the horizontal switch.
+                        if (isTracking()) {
+                            onTrackingStopped(true);
+                        }
+                        mQsController.setTracking(false);
+                        mQsController.setExpandImmediate(false);
+                        cancelHeightAnimator();
+                        setExpandedHeightInternal(getMaxPanelHeight());
                         mYasSplitSwitchTriggered = true;
+                        YasGestureArbiter.INSTANCE.setState(
+                                YasGestureArbiter.State.HORIZONTAL_SWITCH);
                         YasKacaState.isHorizontalSwitchDragging = true;
                         YasKacaState.setHorizontalSwitching(true);
                         YasKacaState.setPullingControlCenter(false);
@@ -4330,7 +4464,7 @@ public final class NotificationPanelViewController implements
             if (isDown
                     || event.getActionMasked() == MotionEvent.ACTION_MOVE) {
                 mGestureWaitForTouchSlop = shouldGestureWaitForTouchSlop();
-                mIgnoreXTouchSlop = true;
+                mIgnoreXTouchSlop = !isCustomControlCenterOpenUnlocked();
             }
 
             final boolean isTrackpadThreeFingerSwipe = isTrackpadThreeFingerSwipe(event);
@@ -4365,7 +4499,8 @@ public final class NotificationPanelViewController implements
                             isFullyCollapsed() && mHeadsUpManager.hasPinnedHeadsUp();
                     addMovement(event);
                     boolean regularHeightAnimationRunning = isShadeOrQsHeightAnimationRunning();
-                    if (!mGestureWaitForTouchSlop || regularHeightAnimationRunning) {
+                    if ((!mGestureWaitForTouchSlop || regularHeightAnimationRunning)
+                            && (!isCustomControlCenterOpenUnlocked() || isClosing())) {
                         mTouchSlopExceeded = regularHeightAnimationRunning
                                 || mTouchSlopExceededBeforeDown;
                         cancelHeightAnimator();
@@ -4421,13 +4556,34 @@ public final class NotificationPanelViewController implements
                         maybeVibrateOnOpening(true /* openingWithTouch */);
                     }
                     float h = y - mInitialExpandY;
+                    float dx = x - mInitialExpandX;
 
                     // If the panel was collapsed when touching, we only need to check for the
                     // y-component of the gesture, as we have no conflicting horizontal gesture.
-                    if (Math.abs(h) > getTouchSlop(event)
-                            && (Math.abs(h) > Math.abs(x - mInitialExpandX)
+                    final boolean verticalAllowed = !isCustomControlCenterOpenUnlocked()
+                            || (YasGestureArbiter.INSTANCE.getState()
+                                    != YasGestureArbiter.State.HORIZONTAL_SWITCH
+                            && YasGestureArbiter.INSTANCE.getState()
+                                    != YasGestureArbiter.State.SLIDER_OWNED
+                            && (YasGestureArbiter.INSTANCE.getState()
+                                            != YasGestureArbiter.State.VERTICAL_SCROLL
+                                    || (h < 0f
+                                            && YasGestureArbiter.INSTANCE
+                                                    .canYieldUpwardSwipe()))
+                            && (h < 0f
+                                    ? YasGestureArbiter.INSTANCE.canYieldUpwardSwipe()
+                                    : (h <= 0f
+                                            || YasGestureArbiter.INSTANCE
+                                                    .canYieldDownwardSwipe()))
+                            && YasGestureArbiter.INSTANCE.isVerticalDismissCone(dx, h));
+                    if (verticalAllowed && Math.abs(h) > getTouchSlop(event)
+                            && (Math.abs(h) > Math.abs(dx)
                             || mIgnoreXTouchSlop)) {
                         mTouchSlopExceeded = true;
+                        if (isCustomShadeOpenUnlocked() && h < 0f) {
+                            YasGestureArbiter.INSTANCE.setState(
+                                    YasGestureArbiter.State.VERTICAL_DISMISS);
+                        }
                         if (mGestureWaitForTouchSlop
                                 && !isTracking()
                                 && !mCollapsedAndHeadsUpOnDown

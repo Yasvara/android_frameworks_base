@@ -161,6 +161,7 @@ import com.android.systemui.statusbar.systemstatusicons.ui.viewmodel.SystemStatu
 import com.android.systemui.statusbar.ui.viewmodel.StatusBarRegionSamplingViewModel
 import com.android.systemui.util.boundsOnScreen
 import com.android.systemui.yasvara.preview.StatusBarPreviews
+import com.android.systemui.yasvara.statusbar.YasStatusBarBrightnessController
 import com.android.wm.shell.shared.bubbles.ContextUtils.isRtl
 import javax.inject.Inject
 import kotlin.math.roundToInt
@@ -322,6 +323,10 @@ fun StatusBarRoot(
     var statusBarPositionInRoot by remember { mutableStateOf(Offset.Zero) }
 
     val touchSlop = LocalViewConfiguration.current.touchSlop
+    val yasBrightnessSlide =
+        remember(parent.context) { YasStatusBarBrightnessController(parent.context) }
+    val isHomeStatusBarAllowed by
+        statusBarViewModel.isHomeStatusBarAllowed.collectAsStateWithLifecycle()
 
     // Let the DesktopStatusBar compose all the UI if [useDesktopStatusBar] is true.
     if (StatusBarForDesktop.isEnabled && statusBarViewModel.useDesktopStatusBar) {
@@ -337,6 +342,9 @@ fun StatusBarRoot(
                 modifier.forwardVerticalDragAndSwipeToShadeRootView(
                     shadeWindowRootView,
                     touchSlop,
+                    brightnessController = yasBrightnessSlide,
+                    brightnessHostView = parent,
+                    isShadeCollapsed = { isHomeStatusBarAllowed },
                 ) { position, size ->
                     // This call is needed to make sure the shade is preemptively moved to the
                     // display that the user is currently interacting with.
@@ -362,6 +370,9 @@ fun StatusBarRoot(
                     Modifier.forwardVerticalDragAndSwipeToShadeRootView(
                         shadeWindowRootView,
                         touchSlop,
+                        brightnessController = yasBrightnessSlide,
+                        brightnessHostView = parent,
+                        isShadeCollapsed = { isHomeStatusBarAllowed },
                     ) { position, size ->
                         // This call is needed to make sure the shade is preemptively moved to the
                         // display that the user is currently interacting with.
@@ -1038,6 +1049,9 @@ private fun rememberViewWidthAsState(view: View): MutableIntState {
 fun Modifier.forwardVerticalDragAndSwipeToShadeRootView(
     view: View,
     touchSlop: Float,
+    brightnessController: YasStatusBarBrightnessController? = null,
+    brightnessHostView: View? = null,
+    isShadeCollapsed: () -> Boolean = { true },
     onDragStarted: (downPosition: Offset, size: IntSize) -> Unit,
 ): Modifier =
     pointerInput(view) {
@@ -1046,9 +1060,13 @@ fun Modifier.forwardVerticalDragAndSwipeToShadeRootView(
 
             val cachedEvents = mutableListOf<MotionEvent>()
             var isIntercepting = false
+            var isBrightnessTracking = false
 
             // Always cache the down event.
             currentEvent.motionEvent?.let {
+                if (brightnessController != null && brightnessHostView != null) {
+                    brightnessController.onTouchEvent(brightnessHostView, it, isShadeCollapsed())
+                }
                 val copy = MotionEvent.obtain(it)
                 cachedEvents.add(copy)
                 TouchLogger.logCachedTouch("StatusBarRoot", copy)
@@ -1058,17 +1076,62 @@ fun Modifier.forwardVerticalDragAndSwipeToShadeRootView(
                 // Loop to process events for the current gesture.
                 do {
                     val pass =
-                        if (isIntercepting) PointerEventPass.Initial else PointerEventPass.Final
+                        if (isIntercepting || isBrightnessTracking) {
+                            PointerEventPass.Initial
+                        } else {
+                            PointerEventPass.Final
+                        }
                     val event = awaitPointerEvent(pass = pass)
                     val mainChange = event.changes.first()
 
-                    if (isIntercepting) {
+                    if (isBrightnessTracking) {
+                        val motionEvent = event.motionEvent
+                        if (
+                            motionEvent != null &&
+                                brightnessController != null &&
+                                brightnessHostView != null
+                        ) {
+                            brightnessController.onTouchEvent(
+                                brightnessHostView,
+                                motionEvent,
+                                isShadeCollapsed(),
+                            )
+                        }
+                        event.changes.forEach { it.consume() }
+                    } else if (isIntercepting) {
                         // If we are already intercepting, dispatch and consume.
                         dispatchAndConsume(event, view)
                     } else if (!mainChange.isConsumed) {
-                        // If not intercepting and the event was not consumed by a child, check if
-                        // we should start.
-                        if (mainChange.exceedsTouchSlop(down.position, touchSlop)) {
+                        val motionEvent = event.motionEvent
+                        val shadeCollapsed = isShadeCollapsed()
+                        if (
+                            motionEvent != null &&
+                                brightnessController != null &&
+                                brightnessHostView != null &&
+                                brightnessController.onTouchEvent(
+                                    brightnessHostView,
+                                    motionEvent,
+                                    shadeCollapsed,
+                                )
+                        ) {
+                            isBrightnessTracking = true
+                            event.changes.forEach { it.consume() }
+                        } else if (
+                            motionEvent != null &&
+                                brightnessController != null &&
+                                brightnessController.shouldDeferShadeIntercept(
+                                    motionEvent,
+                                    shadeCollapsed,
+                                )
+                        ) {
+                            // Horizontal slide is still between 1.0x and 1.5x touchSlop; cache
+                            // the event without hijacking it to the shade yet.
+                            val copy = MotionEvent.obtain(motionEvent)
+                            cachedEvents.add(copy)
+                            TouchLogger.logCachedTouch("StatusBarRoot", copy)
+                        } else if (mainChange.exceedsTouchSlop(down.position, touchSlop)) {
+                            // If not intercepting and the event was not consumed by a child,
+                            // start forwarding to the shade window root view.
                             isIntercepting = true
 
                             // The initial down was consumed, but we are now intercepting a drag.
@@ -1084,7 +1147,7 @@ fun Modifier.forwardVerticalDragAndSwipeToShadeRootView(
                             dispatchAndConsume(event, view)
                         } else {
                             // Slop not exceeded, just cache the event.
-                            event.motionEvent?.let {
+                            motionEvent?.let {
                                 val copy = MotionEvent.obtain(it)
                                 cachedEvents.add(copy)
                                 TouchLogger.logCachedTouch("StatusBarRoot", copy)
@@ -1097,6 +1160,9 @@ fun Modifier.forwardVerticalDragAndSwipeToShadeRootView(
                     // multi-touch gestures.
                 } while (event.changes.any { it.pressed })
             } finally {
+                if (isBrightnessTracking) {
+                    brightnessController?.finishIfTracking()
+                }
                 // Ensure all cached events are recycled at the end of the gesture.
                 cachedEvents.forEach { it.recycle() }
             }

@@ -34,10 +34,13 @@ import com.android.systemui.qs.panels.ui.viewmodel.QsShadeComponentsViewModel
 import com.android.systemui.qs.panels.ui.viewmodel.TileGridViewModel
 import com.android.systemui.shade.ShadeDisplayAware
 import com.android.systemui.shade.ui.viewmodel.ShadeHeaderViewModel
+import com.android.systemui.yasvara.theme.YasKacaState
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -98,9 +101,20 @@ constructor(
     override suspend fun onActivated() {
         coroutineScope {
             launch { brightnessSliderViewModel.activate() }
-            launch { shadeHeaderViewModel.activate() }
             launch { tileGridViewModel.activate() }
-            launch { qsMediaInRowViewModel.activate() }
+            launch {
+                YasKacaState.qsConfigFlow
+                    .map { it.isCustomSkinActive }
+                    .distinctUntilChanged()
+                    .collectLatest { customSkinActive ->
+                        if (!customSkinActive) {
+                            coroutineScope {
+                                launch { shadeHeaderViewModel.activate() }
+                                launch { qsMediaInRowViewModel.activate() }
+                            }
+                        }
+                    }
+            }
         }
     }
 

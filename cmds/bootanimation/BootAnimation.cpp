@@ -307,23 +307,36 @@ std::shared_ptr<BootAnimation::Animation::DecodedImage>
 BootAnimation::TextureLoadThread::getDecodedImage(const FileMap* fileMap) {
     std::unique_lock<std::mutex> lock(mLock);
     while (true) {
-        mDecodedCondition.wait(lock, [this, fileMap] {
-            if (exitPending()) return true;
-            for (const auto& img : mDecodedQueue) {
-                if (img->fileMap == fileMap) return true;
-            }
-            return false;
-        });
         if (exitPending()) return nullptr;
 
         for (auto it = mDecodedQueue.begin(); it != mDecodedQueue.end(); ++it) {
             if ((*it)->fileMap == fileMap) {
                 auto image = *it;
-                mDecodedQueue.erase(it);
-                mDecodedCondition.notify_one();
+                // Discard any earlier skipped frames before this match so the
+                // bounded decoded queue cannot stall the worker thread.
+                mDecodedQueue.erase(mDecodedQueue.begin(), std::next(it));
+                mDecodedCondition.notify_all();
                 return image;
             }
         }
+
+        // Frames are enqueued in strict playback order. If a preceding part
+        // exited early (e.g. service.bootanim.exit=1 mid-part1 before part2),
+        // mDecodedQueue holds skipped frames and blocks threadLoop() at size >= 2.
+        // Drain stale non-matching frames so the worker can decode fileMap.
+        if (!mDecodedQueue.empty()) {
+            mDecodedQueue.clear();
+            mDecodedCondition.notify_all();
+        }
+
+        if (mLoadQueue.empty() && !mDecoding) {
+            return nullptr;
+        }
+
+        mDecodedCondition.wait(lock, [this] {
+            return exitPending() || !mDecodedQueue.empty() ||
+                   (mLoadQueue.empty() && !mDecoding);
+        });
     }
     return nullptr;
 }
@@ -336,6 +349,7 @@ bool BootAnimation::TextureLoadThread::threadLoop() {
         if (exitPending()) return false;
         request = mLoadQueue.front();
         mLoadQueue.pop();
+        mDecoding = true;
     }
 
     auto image = std::make_shared<Animation::DecodedImage>();
@@ -357,9 +371,13 @@ bool BootAnimation::TextureLoadThread::threadLoop() {
         // Wait until the decoded queue is not too full (e.g. max 2 frames per thread)
         // to avoid high memory usage
         mDecodedCondition.wait(lock, [this] { return exitPending() || mDecodedQueue.size() < 2; });
-        if (exitPending()) return false;
+        mDecoding = false;
+        if (exitPending()) {
+            mDecodedCondition.notify_all();
+            return false;
+        }
         mDecodedQueue.push_back(image);
-        mDecodedCondition.notify_one();
+        mDecodedCondition.notify_all();
     }
     return true;
 }
@@ -1120,6 +1138,7 @@ void BootAnimation::liveBoot(const Display& display, const std::string& propSpec
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_BLEND);
 
+    bool dirty = true;
     do {
         // 1. Drain kernel ring buffer (`/dev/kmsg`) smoothly with formatted `[sec.ms]` timestamps.
         if (kmsgFd >= 0) {
@@ -1156,12 +1175,14 @@ void BootAnimation::liveBoot(const Display& display, const std::string& propSpec
                                 reinterpret_cast<const uint8_t*>(fmtBuf),
                                 static_cast<size_t>(std::min<int>(outLen, sizeof(fmtBuf) - 1)),
                                 true);
+                        dirty = true;
                     }
                 } else {
                     yas_liveboot_push_line(
                             stateBuf.data(), stateBuf.size(),
                             reinterpret_cast<const uint8_t*>(lineBuf),
                             static_cast<size_t>(n), true);
+                    dirty = true;
                 }
             }
         }
@@ -1174,6 +1195,7 @@ void BootAnimation::liveBoot(const Display& display, const std::string& propSpec
             if (!logcatAnnounced) {
                 logcatAnnounced = true;
                 pushStatus("<6>[yasvara] logd connected — streaming MAIN/SYSTEM/CRASH", true);
+                dirty = true;
             }
             for (int burst = 0; burst < 64; ++burst) {
                 int ret = android_logger_list_read(logList, &logMsg);
@@ -1213,28 +1235,37 @@ void BootAnimation::liveBoot(const Display& display, const std::string& propSpec
                             reinterpret_cast<const uint8_t*>(fmtBuf),
                             static_cast<size_t>(std::min<int>(outLen, sizeof(fmtBuf) - 1)),
                             false);
+                    dirty = true;
                 }
             }
         }
         tickCount++;
 
-        yas_liveboot_render_rgba(stateBuf.data(), stateBuf.size(), rgba.data(), texW, texH, glyphScale);
-
-        glUseProgram(mImageShader);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, texName);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texW, texH, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-        glUniform1i(mImageTextureLocation, 0);
-        glUniform1f(mImageFadeLocation, 0.0f);
-
-        glClearColor(0.02f, 0.03f, 0.04f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        drawTexturedQuad(0, 0, display.width, display.height, display);
-
-        if (eglSwapBuffers(mEgl, display.eglSurface) == EGL_FALSE) {
+        checkExit();
+        if (exitPending()) {
             break;
         }
-        usleep(16000); // Smooth ~60 Hz live console streaming
+
+        if (dirty) {
+            yas_liveboot_render_rgba(stateBuf.data(), stateBuf.size(), rgba.data(), texW, texH, glyphScale);
+
+            glUseProgram(mImageShader);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, texName);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, texW, texH, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+            glUniform1i(mImageTextureLocation, 0);
+            glUniform1f(mImageFadeLocation, 0.0f);
+
+            glClearColor(0.02f, 0.03f, 0.04f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            drawTexturedQuad(0, 0, display.width, display.height, display);
+
+            if (eglSwapBuffers(mEgl, display.eglSurface) == EGL_FALSE) {
+                break;
+            }
+            dirty = false;
+        }
+        usleep(33000); // ~30 Hz live console streaming (cuts boot CPU/GPU contention)
         checkExit();
     } while (!exitPending());
 

@@ -21,6 +21,8 @@ import android.os.Handler;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.SparseLongArray;
+import android.view.InputDevice;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 
 import com.android.internal.annotations.GuardedBy;
@@ -52,6 +54,9 @@ final class KeyCombinationManager {
 
     // Keys in a key combination must be pressed within this interval of each other.
     private static final long COMBINE_KEY_DELAY_MILLIS = 150;
+    // Maximum allowed delivery lag between eventTime and uptimeMillis before treating
+    // a chord press as stale (tolerates scheduling/encoding jitter while rejecting stuck keys).
+    private static final long MAX_EVENT_STALENESS_MILLIS = 2000;
 
     /**
      *  Rule definition for two keys combination.
@@ -83,14 +88,17 @@ final class KeyCombinationManager {
         }
 
         boolean shouldInterceptKeys(SparseLongArray downTimes) {
-            final long now = SystemClock.uptimeMillis();
-            if (downTimes.get(mKeyCode1) > 0
-                    && downTimes.get(mKeyCode2) > 0
-                    && now <= downTimes.get(mKeyCode1) + getKeyInterceptDelayMs()
-                    && now <= downTimes.get(mKeyCode2) + getKeyInterceptDelayMs()) {
-                return true;
+            final long time1 = downTimes.get(mKeyCode1);
+            final long time2 = downTimes.get(mKeyCode2);
+            if (time1 <= 0 || time2 <= 0) {
+                return false;
             }
-            return false;
+            if (Math.abs(time1 - time2) > getKeyInterceptDelayMs()) {
+                return false;
+            }
+            final long now = SystemClock.uptimeMillis();
+            final long latestDownTime = Math.max(time1, time2);
+            return now <= latestDownTime + getKeyInterceptDelayMs() + MAX_EVENT_STALENESS_MILLIS;
         }
 
         // The excessive delay before it dispatching to client.
@@ -154,7 +162,21 @@ final class KeyCombinationManager {
         }
     }
 
+    /**
+     * Returns true for synthetic/injected key events from virtual sources (such as scrcpy or
+     * {@code input keyevent}) that should not participate in or disrupt physical hardware chords.
+     * Preserves unit tests that construct synthetic {@link KeyEvent}s with {@code SOURCE_UNKNOWN}.
+     */
+    private static boolean isInjectedVirtualKey(KeyEvent event) {
+        return event.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD
+                && (event.getFlags() & KeyEvent.FLAG_FROM_SYSTEM) == 0
+                && event.getSource() != InputDevice.SOURCE_UNKNOWN;
+    }
+
     private boolean interceptKeyLocked(KeyEvent event, boolean isDefaultDisplayInteractive) {
+        if (isInjectedVirtualKey(event)) {
+            return false;
+        }
         final boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
         final int keyCode = event.getKeyCode();
         final int count = mActiveRules.size();
@@ -248,7 +270,8 @@ final class KeyCombinationManager {
      */
     public boolean isKeyConsumed(KeyEvent event) {
         synchronized (mLock) {
-            if ((event.getFlags() & KeyEvent.FLAG_FALLBACK) != 0) {
+            if ((event.getFlags() & KeyEvent.FLAG_FALLBACK) != 0
+                    || isInjectedVirtualKey(event)) {
                 return false;
             }
             return mTriggeredRule != null && mTriggeredRule.shouldInterceptKey(event.getKeyCode());

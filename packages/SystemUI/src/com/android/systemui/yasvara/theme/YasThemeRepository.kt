@@ -19,6 +19,8 @@ import com.android.systemui.yasvara.effects.YasNavbarConfig
 import com.android.systemui.yasvara.effects.YasSoundSuiteConfig
 import com.android.systemui.yasvara.effects.YasTransitionsConfig
 import com.android.systemui.yasvara.effects.YasUdfpsConfig
+import com.android.systemui.yasvara.qs.engine.YasQsKeyguardGuard
+import com.android.systemui.yasvara.qs.engine.YasQsLayoutStore
 import com.android.systemui.yasvara.statusbar.StatusIconSets
 import com.android.systemui.yasvara.statusbar.YasStatusBarPolicy
 import javax.inject.Inject
@@ -51,24 +53,68 @@ constructor(
     private val secureSettings: SecureSettings,
     selectedUser: SelectedUserInteractor,
     safeMode: ThemeSafeMode,
+    private val themeState: YasThemeState,
     @Application scope: CoroutineScope,
     @Background background: CoroutineDispatcher,
 ) {
+    @Volatile private var lastQsStyle: String = YasQsStyles.AOSP
+
     private val theme: StateFlow<YasTheme> =
         combine(
                 selectedUser.selectedUser.flatMapLatest { userId ->
                     secureSettings
                         .observerFlow(userId, YasThemeKeys.THEME)
                         .onStart { emit(Unit) }
-                        .map { YasTheme.parse(secureSettings.getStringForUser(YasThemeKeys.THEME, userId)) }
+                        .map {
+                            val raw = secureSettings.getStringForUser(YasThemeKeys.THEME, userId)
+                            YasTheme.parse(raw) to parseQsJsonObject(raw)
+                        }
                 },
                 safeMode.active,
-            ) { theme, safe ->
-                if (safe) YasTheme.DEFAULT else theme
+            ) { (parsedTheme, qsObj), safe ->
+                val effective = if (safe) YasTheme.DEFAULT else parsedTheme
+                val effectiveQsObj = if (safe) null else qsObj
+                syncQsAndStyleState(effective, effectiveQsObj)
+                effective
             }
             .distinctUntilChanged()
             .flowOn(background)
             .stateIn(scope, SharingStarted.Eagerly, YasTheme.DEFAULT)
+
+    private fun parseQsJsonObject(raw: String?): JSONObject? {
+        if (raw.isNullOrBlank()) return null
+        return try {
+            JSONObject(raw).optJSONObject("qs")
+        } catch (_: JSONException) {
+            null
+        }
+    }
+
+    private fun syncQsAndStyleState(effective: YasTheme, qsObj: JSONObject?) {
+        YasQsLayoutStore.syncFromThemeJson(qsObj)
+        val nextStyle = effective.qs.style
+        if (lastQsStyle != nextStyle) {
+            lastQsStyle = nextStyle
+            YasKacaState.ccTilePage = 0
+            YasKacaState.ccTilePageCount = 1
+            YasKacaState.isSliderDragging = false
+            YasKacaState.isHorizontalSwitchDragging = false
+            YasKacaState.setHorizontalSwitching(false)
+            YasKacaState.setPullingControlCenter(false)
+            YasQsKeyguardGuard.teardownOnKeyguardOrCollapse {}
+        }
+        YasKacaState.updateThemeSurfaces(
+            qs = effective.qs,
+            powerMenu = effective.powerMenu,
+            volumeDialog = effective.volumeDialog,
+        )
+        themeState.updateThemeSurfaces(
+            qs = effective.qs,
+            powerMenu = effective.powerMenu,
+            volumeDialog = effective.volumeDialog,
+            layoutStyles = YasQsLayoutStore.layouts.value.keys,
+        )
+    }
 
     /** The status bar icon set id ([StatusIconSets]). */
     val statusIcons: StateFlow<String> =
@@ -217,12 +263,13 @@ data class YasQsConfig(
     val brightnessPosition: String = "top",
     val mediaPlayer: String = "stock",
     val showLabels: Boolean = true,
-    val wordlessTiles: Boolean = true,
+    val wordlessTiles: Boolean = false,
     val colorMode: String = YasHyperColorModes.HYPEROS4_SEMANTIC,
     val cards: List<String> = DEFAULT_CARDS,
     val showDeviceRow: Boolean = false,
     val lockscreenExpand: Boolean = true,
     val columnsPortrait: Int = 4,
+    val layoutsJson: String? = null,
 ) {
     /** True when split notification-vs-control-center swipe should be active (any custom OEM skin). */
     val isSplitSwipeEffective: Boolean
@@ -234,6 +281,16 @@ data class YasQsConfig(
     /** True when a custom OEM skin (`hyperos4`, `coloros`) owns the QS / Notification surface. */
     val isCustomSkinActive: Boolean
         get() = style != YasQsStyles.AOSP
+
+    /** Returns a parsed copy of the preserved `qs.layouts` JSON object, if present. */
+    fun layoutsJsonObject(): JSONObject? =
+        layoutsJson?.let {
+            try {
+                JSONObject(it)
+            } catch (_: JSONException) {
+                null
+            }
+        }
 
     companion object {
         val DEFAULT_CARDS = listOf("wifi", "cell")
@@ -295,6 +352,7 @@ data class YasQsConfig(
             val lockscreenExpand = obj.optBoolean("lockscreenExpand", DEFAULT.lockscreenExpand)
             val columnsPortrait =
                 obj.optInt("columnsPortrait", DEFAULT.columnsPortrait).coerceIn(3, 5)
+            val layoutsJson = obj.optJSONObject("layouts")?.toString()
             return YasQsConfig(
                 style = style,
                 splitMode = splitMode,
@@ -311,6 +369,7 @@ data class YasQsConfig(
                 showDeviceRow = showDeviceRow,
                 lockscreenExpand = lockscreenExpand,
                 columnsPortrait = columnsPortrait,
+                layoutsJson = layoutsJson,
             )
         }
     }

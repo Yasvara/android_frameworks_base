@@ -58,6 +58,8 @@ import com.android.internal.widget.floatingtoolbar.FloatingToolbar;
 import com.android.systemui.scene.ui.view.WindowRootView;
 import com.android.systemui.statusbar.phone.ConfigurationForwarder;
 import com.android.systemui.yasvara.effects.YasAodEdgeLightingView;
+import com.android.systemui.yasvara.qs.YasGestureArbiter;
+import com.android.systemui.yasvara.theme.YasKacaState;
 
 /**
  * Combined keyguard and notification panel view. Also holding backdrop and scrims. This view can
@@ -129,6 +131,17 @@ public class NotificationShadeWindowView extends WindowRootView {
         mInteractionEventHandler.dispatchTouchEventComplete();
 
         return result;
+    }
+
+    @Override
+    public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {
+        if (disallowIntercept && YasKacaState.qsConfig.isCustomSkinActive()) {
+            if (YasGestureArbiter.shouldAllowDisallowIntercept()) {
+                super.requestDisallowInterceptTouchEvent(true);
+            }
+            return;
+        }
+        super.requestDisallowInterceptTouchEvent(disallowIntercept);
     }
 
     @Override

@@ -60,6 +60,7 @@ public:
         cache.mDeferredSaveDelayMs = newCache.mDeferredSaveDelayMs;
         cache.mTryToStorePipelineCache = newCache.mTryToStorePipelineCache;
         cache.mInStoreVkPipelineInProgress = newCache.mInStoreVkPipelineInProgress;
+        cache.mLastPipelineCacheStoreTime = newCache.mLastPipelineCacheStoreTime;
         cache.mNewPipelineCacheSize = newCache.mNewPipelineCacheSize;
         cache.mOldPipelineCacheSize = newCache.mOldPipelineCacheSize;
         cache.mCacheDirty = newCache.mCacheDirty;

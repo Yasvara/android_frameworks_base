@@ -113,9 +113,13 @@ import com.android.systemui.yasvara.qs.LocalYasGlassFooterAlpha
 import com.android.systemui.yasvara.qs.LocalYasGlassRevealAlpha
 import com.android.systemui.yasvara.qs.LocalYasGlassSceneVisible
 import com.android.systemui.yasvara.qs.LocalYasGlassSharedTileVisible
+import com.android.systemui.yasvara.qs.hyperos4.HyperOs4Tokens
 import com.android.systemui.yasvara.qs.hyperos4.YasNotificationShadeHeader
+import com.android.systemui.yasvara.skin.RenderWithEditGuard
 import com.android.systemui.yasvara.skin.YasQsRenderer
+import com.android.systemui.yasvara.skins.coloros.COLOROS_TOKENS
 import com.android.systemui.yasvara.theme.YasKacaState
+import com.android.systemui.yasvara.theme.YasQsStyles
 import javax.inject.Inject
 import javax.inject.Provider
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -449,17 +453,37 @@ private fun RealQsShadePreviewContent(
     }
 
     PlatformTheme(isDarkTheme = isDark) {
+        // SurfaceControlViewHost has no Activity, so BackHandler / PredictiveBackHandler
+        // (used by ColorOS 16, HyperOS 4, and AOSP STL) would crash without a dispatcher owner.
+        // Provide it at the outer preview scope so all custom and stock skins are covered.
+        val view = LocalView.current
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val backOwner =
+            remember(view, lifecycle) {
+                object : OnBackPressedDispatcherOwner {
+                    override val lifecycle: Lifecycle = lifecycle
+                    override val onBackPressedDispatcher =
+                        OnBackPressedDispatcher().apply {
+                            view.viewRootImpl?.let {
+                                setOnBackInvokedDispatcher(it.onBackInvokedDispatcher)
+                            }
+                        }
+                }
+            }
+
         // Keep LocalYasBlurRegionCollector = null so preview glass cards render with translucent
         // alpha cleanly over Laras's live Kaca-blurred wallpaper without colliding with the real
         // shade window's SurfaceControl BlurRegion host.
         CompositionLocalProvider(
+            LocalOnBackPressedDispatcherOwner provides backOwner,
             LocalYasBlurRegionCollector provides null,
             LocalYasGlassSceneVisible provides { true },
             LocalYasGlassSharedTileVisible provides { true },
             LocalYasGlassRevealAlpha provides { 1f },
             LocalYasGlassFooterAlpha provides { 1f },
         ) {
-            val customRendererProvider = yasQsRenderers[qsConfig.style]
+            val customRendererProvider =
+                if (qsConfig.isCustomSkinActive) yasQsRenderers[qsConfig.style] else null
             val density = androidx.compose.ui.platform.LocalDensity.current
             val topClearanceDp = with(density) { topStatusBarPx.toDp() } + 62.dp
 
@@ -469,15 +493,18 @@ private fun RealQsShadePreviewContent(
                 if (customRendererProvider != null) {
                     val renderer = remember(qsConfig.style) { customRendererProvider.get() }
                     // Render the ACTUAL SystemUI HyperOS 4 or ColorOS 16 Control Center / Notification Header!
-                    renderer.Render(
+                    // Preview surface is non-focusable, so edit triggers are no-ops here.
+                    renderer.RenderWithEditGuard(
                         viewModel = viewModel,
                         qsConfig = qsConfig,
                         scrollState = scrollState,
                         bottomContentPaddingPx = 0,
                         modifier = Modifier.fillMaxSize(),
+                        activityStarter = null,
+                        onRequestEditMode = {},
                     )
                     if (isNotifPane) {
-                        val isCos = qsConfig.style == "coloros"
+                        val isCos = qsConfig.style == YasQsStyles.COLOROS
                         if (!qsConfig.isSplitSwipeEffective) {
                             YasNotificationShadeHeader(
                                 isColorOs = isCos,
@@ -488,6 +515,7 @@ private fun RealQsShadePreviewContent(
                         RealNotificationStream(
                             notifCollection = notifCollection,
                             isDark = isDark,
+                            qsStyle = qsConfig.style,
                             scrollState = notifScrollState,
                             modifier = Modifier.fillMaxSize().padding(top = headerOffsetDp),
                         )
@@ -507,23 +535,6 @@ private fun RealQsShadePreviewContent(
                             sceneState.snapTo(target)
                         }
                     }
-                    // SurfaceControlViewHost has no Activity, so STL's PredictiveBackHandler
-                    // would crash without one of these locals. The preview window is not focusable.
-                    val view = LocalView.current
-                    val lifecycle = LocalLifecycleOwner.current.lifecycle
-                    val backOwner =
-                        remember(view, lifecycle) {
-                            object : OnBackPressedDispatcherOwner {
-                                override val lifecycle: Lifecycle = lifecycle
-                                override val onBackPressedDispatcher =
-                                    OnBackPressedDispatcher().apply {
-                                        view.viewRootImpl?.let {
-                                            setOnBackInvokedDispatcher(it.onBackInvokedDispatcher)
-                                        }
-                                    }
-                            }
-                        }
-                    CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides backOwner) {
                     SceneTransitionLayout(
                         state = sceneState,
                         modifier = Modifier.fillMaxSize(),
@@ -576,7 +587,6 @@ private fun RealQsShadePreviewContent(
                             }
                         }
                     }
-                    }
                 }
             }
         }
@@ -587,14 +597,34 @@ private fun RealQsShadePreviewContent(
 private fun RealNotificationStream(
     notifCollection: CommonNotifCollection,
     isDark: Boolean,
+    qsStyle: String,
     scrollState: ScrollState,
     modifier: Modifier = Modifier,
 ) {
+    val horizontalMargin =
+        when (qsStyle) {
+            YasQsStyles.COLOROS -> COLOROS_TOKENS.horizontalMargin
+            YasQsStyles.HYPEROS4 -> HyperOs4Tokens.HorizontalMargin
+            else -> 16.dp
+        }
+    val cardCornerRadius =
+        when (qsStyle) {
+            YasQsStyles.COLOROS -> COLOROS_TOKENS.mediaCornerRadius
+            YasQsStyles.HYPEROS4 -> HyperOs4Tokens.UniversalCornerRadius
+            else -> 22.dp
+        }
     Column(
-        modifier = modifier.verticalScroll(scrollState).padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier =
+            modifier
+                .verticalScroll(scrollState)
+                .padding(horizontal = horizontalMargin, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        RealNotificationStreamCards(notifCollection = notifCollection, isDark = isDark)
+        RealNotificationStreamCards(
+            notifCollection = notifCollection,
+            isDark = isDark,
+            cardCornerRadius = cardCornerRadius,
+        )
     }
 }
 
@@ -602,6 +632,7 @@ private fun RealNotificationStream(
 private fun RealNotificationStreamCards(
     notifCollection: CommonNotifCollection,
     isDark: Boolean,
+    cardCornerRadius: androidx.compose.ui.unit.Dp = 22.dp,
 ) {
     val context = LocalContext.current
     val pm = remember(context) { context.packageManager }
@@ -705,9 +736,9 @@ private fun RealNotificationStreamCards(
         Row(
             modifier =
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(cardCornerRadius))
                     .background(cardBg)
-                    .border(0.8.dp, cardBorder, RoundedCornerShape(22.dp))
+                    .border(0.8.dp, cardBorder, RoundedCornerShape(cardCornerRadius))
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),

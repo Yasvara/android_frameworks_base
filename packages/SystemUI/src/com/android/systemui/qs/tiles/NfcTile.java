@@ -25,6 +25,7 @@ import android.content.pm.PackageManager;
 import android.nfc.NfcAdapter;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ServiceManager;
 import android.provider.Settings;
 import android.service.quicksettings.Tile;
 import android.widget.Switch;
@@ -33,6 +34,7 @@ import androidx.annotation.Nullable;
 
 import com.android.internal.logging.MetricsLogger;
 import com.android.internal.logging.nano.MetricsProto.MetricsEvent;
+import com.android.server.yasvara.lelap.IYasvaraLelap;
 import com.android.systemui.animation.Expandable;
 import com.android.systemui.broadcast.BroadcastDispatcher;
 import com.android.systemui.dagger.qualifiers.Background;
@@ -59,7 +61,7 @@ public class NfcTile extends QSTileImpl<BooleanState> {
     private Icon mIcon = null;
 
     @Nullable
-    private NfcAdapter mAdapter;
+    private volatile NfcAdapter mAdapter;
     private BroadcastDispatcher mBroadcastDispatcher;
 
     private boolean mListening;
@@ -122,13 +124,27 @@ public class NfcTile extends QSTileImpl<BooleanState> {
 
     @Override
     protected void handleClick(@Nullable Expandable expandable) {
-        if (getAdapter() == null) {
+        NfcAdapter adapter = getAdapter();
+        if (adapter == null) {
+            if (!isNfcSleepEnabled()) {
+                return;
+            }
+            try {
+                IYasvaraLelap lelap = IYasvaraLelap.Stub.asInterface(
+                        ServiceManager.getService("yasvara_lelap"));
+                if (lelap != null && lelap.wakeNfc()) {
+                    mAdapter = null;
+                    refreshState();
+                }
+            } catch (Exception ignored) {
+                // Best-effort wake; tile stays inactive if NFC cannot start.
+            }
             return;
         }
-        if (!getAdapter().isEnabled()) {
-            getAdapter().enable();
+        if (!adapter.isEnabled()) {
+            adapter.enable();
         } else {
-            getAdapter().disable();
+            adapter.disable();
         }
     }
 
@@ -143,8 +159,11 @@ public class NfcTile extends QSTileImpl<BooleanState> {
             mIcon = maybeLoadResourceIcon(R.drawable.ic_qs_nfc);
         }
 
-        state.value = getAdapter() != null && getAdapter().isEnabled();
-        state.state = getAdapter() == null
+        NfcAdapter adapter = getAdapter();
+        boolean sleeping = adapter == null && isNfcSleepEnabled()
+                && mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_NFC);
+        state.value = adapter != null && adapter.isEnabled();
+        state.state = (adapter == null && !sleeping)
                 ? Tile.STATE_UNAVAILABLE
                 : state.value ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE;
         state.icon = mIcon;
@@ -158,16 +177,26 @@ public class NfcTile extends QSTileImpl<BooleanState> {
         return MetricsEvent.QS_NFC;
     }
 
+    private boolean isNfcSleepEnabled() {
+        return Settings.Global.getInt(mContext.getContentResolver(), "yasvara_nfc_sleep", 1) != 0;
+    }
+
     private NfcAdapter getAdapter() {
-        if (mAdapter == null) {
-            mAdapter = NfcAdapter.getDefaultAdapter(mContext.getApplicationContext());
+        NfcAdapter adapter = mAdapter;
+        if (adapter == null) {
+            adapter = NfcAdapter.getDefaultAdapter(mContext.getApplicationContext());
+            mAdapter = adapter;
         }
-        return mAdapter;
+        return adapter;
     }
 
     private BroadcastReceiver mNfcReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            if (intent != null && intent.getIntExtra(NfcAdapter.EXTRA_ADAPTER_STATE,
+                    NfcAdapter.STATE_OFF) == NfcAdapter.STATE_OFF && isNfcSleepEnabled()) {
+                mAdapter = null;
+            }
             refreshState();
         }
     };

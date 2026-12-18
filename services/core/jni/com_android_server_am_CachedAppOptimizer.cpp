@@ -32,7 +32,6 @@
 #include <linux/errno.h>
 #include <linux/time.h>
 #include <log/log.h>
-#include <meminfo/procmeminfo.h>
 #include <meminfo/sysmeminfo.h>
 #include <nativehelper/JNIHelp.h>
 #include <processgroup/processgroup.h>
@@ -47,15 +46,15 @@
 #include <unistd.h>
 #include <utils/Timers.h>
 #include <utils/Trace.h>
+#include <yasvara_compactor.h>
 
 #include <algorithm>
 #include <fstream>
 #include <optional>
 #include <string>
+#include <vector>
 
 using android::base::StringPrintf;
-using android::meminfo::ProcMemInfo;
-using android::meminfo::Vma;
 
 static const size_t kPageSize = getpagesize();
 static const size_t kPageMask = ~(kPageSize - 1);
@@ -63,7 +62,18 @@ static const size_t kPageMask = ~(kPageSize - 1);
 #define COMPACT_ACTION_FILE_FLAG 1
 #define COMPACT_ACTION_ANON_FLAG 2
 
-using VmaToAdviseFunc = std::function<int(const Vma&)>;
+static_assert(YASVARA_COMPACT_ACTION_FILE_FLAG == COMPACT_ACTION_FILE_FLAG,
+              "COMPACT_ACTION_FILE_FLAG mismatch");
+static_assert(YASVARA_COMPACT_ACTION_ANON_FLAG == COMPACT_ACTION_ANON_FLAG,
+              "COMPACT_ACTION_ANON_FLAG mismatch");
+static_assert(YASVARA_VMA_ADVICE_COLD == MADV_COLD, "MADV_COLD mismatch");
+static_assert(YASVARA_VMA_ADVICE_PAGEOUT == MADV_PAGEOUT, "MADV_PAGEOUT mismatch");
+static_assert(YASVARA_PROT_READ == PROT_READ, "PROT_READ mismatch");
+static_assert(YASVARA_PROT_WRITE == PROT_WRITE, "PROT_WRITE mismatch");
+static_assert(YASVARA_PROT_EXEC == PROT_EXEC, "PROT_EXEC mismatch");
+static_assert(sizeof(struct iovec) == sizeof(void*) + sizeof(size_t),
+              "iovec ABI layout mismatch");
+
 using android::base::unique_fd;
 
 #define MAX_RW_COUNT (INT_MAX & kPageMask)
@@ -96,162 +106,22 @@ static bindernetlink::BinderNetlink binderNetlink;
 // before starting next VMA batch
 static std::atomic<bool> cancelRunningCompaction;
 
-// A VmaBatch represents a set of VMAs that can be processed
-// as VMAs are processed by client code it is expected that the
-// VMAs get consumed which means they are discarded as they are
-// processed so that the first element always is the next element
-// to be sent
-struct VmaBatch {
-    struct iovec* vmas;
-    // total amount of VMAs to reach the end of iovec
-    size_t totalVmas;
-    // total amount of bytes that are remaining within iovec
-    uint64_t totalBytes;
-};
-
-// Advances the iterator by the specified amount of bytes.
-// This is used to remove already processed or no longer
-// needed parts of the batch.
-// Returns total bytes consumed
-uint64_t consumeBytes(VmaBatch& batch, uint64_t bytesToConsume) {
-    if (CC_UNLIKELY(bytesToConsume) < 0) {
-        LOG(ERROR) << "Cannot consume negative bytes for VMA batch !";
-        return 0;
-    }
-
-    if (CC_UNLIKELY(bytesToConsume > batch.totalBytes)) {
-        // Avoid consuming more bytes than available
-        bytesToConsume = batch.totalBytes;
-    }
-
-    uint64_t bytesConsumed = 0;
-    while (bytesConsumed < bytesToConsume) {
-        if (CC_UNLIKELY(batch.totalVmas == 0)) {
-            // No more vmas to consume
-            break;
-        }
-        if (CC_UNLIKELY(bytesConsumed + batch.vmas[0].iov_len > bytesToConsume)) {
-            // This vma can't be fully consumed, do it partially.
-            uint64_t bytesLeftToConsume = bytesToConsume - bytesConsumed;
-            bytesConsumed += bytesLeftToConsume;
-            batch.vmas[0].iov_base = (void*)((uint64_t)batch.vmas[0].iov_base + bytesLeftToConsume);
-            batch.vmas[0].iov_len -= bytesLeftToConsume;
-            batch.totalBytes -= bytesLeftToConsume;
-            return bytesConsumed;
-        }
-        // This vma can be fully consumed
-        bytesConsumed += batch.vmas[0].iov_len;
-        batch.totalBytes -= batch.vmas[0].iov_len;
-        --batch.totalVmas;
-        ++batch.vmas;
-    }
-
-    return bytesConsumed;
-}
-
-// given a source of vmas this class will act as a factory
-// of VmaBatch objects and it will allow generating batches
-// until there are no more left in the source vector.
-// Note: the class does not actually modify the given
-// vmas vector, instead it iterates on it until the end.
-class VmaBatchCreator {
-    const std::vector<Vma>* sourceVmas;
-    const int totalVmasInSource;
-    // This is the destination array where batched VMAs will be stored
-    // it gets encapsulated into a VmaBatch which is the object
-    // meant to be used by client code.
-    struct iovec* destVmas;
-
-    // Parameters to keep track of the iterator on the source vmas
-    int currentIndex_;
-    uint64_t currentOffset_;
-
-public:
-    VmaBatchCreator(const std::vector<Vma>* vmasToBatch, struct iovec* destVmasVec,
-                    int vmasInSource)
-          : sourceVmas(vmasToBatch),
-            totalVmasInSource(vmasInSource),
-            destVmas(destVmasVec),
-            currentIndex_(0),
-            currentOffset_(0) {}
-
-    int currentIndex() { return currentIndex_; }
-    uint64_t currentOffset() { return currentOffset_; }
-
-    // Generates a batch and moves the iterator on the source vmas
-    // past the last VMA in the batch.
-    // Returns true on success, false on failure
-    bool createNextBatch(VmaBatch& batch) {
-        if (currentIndex_ >= MAX_VMAS_PER_BATCH && currentIndex_ >= sourceVmas->size()) {
-            return false;
-        }
-
-        const std::vector<Vma>& vmas = *sourceVmas;
-        batch.vmas = destVmas;
-        uint64_t totalBytesInBatch = 0;
-        int indexInBatch = 0;
-
-        // Add VMAs to the batch up until we consumed all the VMAs or
-        // reached any imposed limit of VMAs per batch.
-        while (indexInBatch < MAX_VMAS_PER_BATCH && currentIndex_ < totalVmasInSource) {
-            uint64_t vmaStart = vmas[currentIndex_].start + currentOffset_;
-            uint64_t vmaSize = vmas[currentIndex_].end - vmaStart;
-            uint64_t bytesAvailableInBatch = MAX_BYTES_PER_BATCH - totalBytesInBatch;
-
-            batch.vmas[indexInBatch].iov_base = (void*)vmaStart;
-
-            if (vmaSize > bytesAvailableInBatch) {
-                // VMA would exceed the max available bytes in batch
-                // clamp with available bytes and finish batch.
-                vmaSize = bytesAvailableInBatch;
-                currentOffset_ += bytesAvailableInBatch;
-            }
-
-            batch.vmas[indexInBatch].iov_len = vmaSize;
-            totalBytesInBatch += vmaSize;
-
-            ++indexInBatch;
-            if (totalBytesInBatch >= MAX_BYTES_PER_BATCH) {
-                // Reached max bytes quota so this marks
-                // the end of the batch
-                if (CC_UNLIKELY(vmaSize == (vmas[currentIndex_].end - vmaStart))) {
-                    // we reached max bytes exactly at the end of the vma
-                    // so advance to next one
-                    currentOffset_ = 0;
-                    ++currentIndex_;
-                }
-                break;
-            }
-            // Fully finished current VMA, move to next one
-            currentOffset_ = 0;
-            ++currentIndex_;
-        }
-        batch.totalVmas = indexInBatch;
-        batch.totalBytes = totalBytesInBatch;
-        if (batch.totalVmas == 0 || batch.totalBytes == 0) {
-            // This is an empty batch, mark as failed creating.
-            return false;
-        }
-        return true;
-    }
-};
-
-// Madvise a set of VMAs given in a batch for a specific process
+// Madvise a set of VMAs given in a batch for a specific process.
 // The total number of bytes successfully madvised will be set on
 // outBytesProcessed.
 // Returns 0 on success and standard linux -errno code returned by
-// process_madvise on failure
-int madviseVmasFromBatch(unique_fd& pidfd, VmaBatch& batch, int madviseType,
-                         uint64_t* outBytesProcessed) {
-    if (batch.totalVmas == 0 || batch.totalBytes == 0) {
+// process_madvise on failure.
+int madviseVmasFromBatch(unique_fd& pidfd, struct iovec* destVmas, size_t destCap,
+                         YasvaraVmaBatch& batch, int madviseType, uint64_t* outBytesProcessed) {
+    if (batch.count == 0 || batch.total_bytes == 0) {
         // No VMAs in Batch, skip.
         *outBytesProcessed = 0;
         return 0;
     }
 
-    ATRACE_BEGIN(StringPrintf("Madvise %d: %zu VMAs.", madviseType, batch.totalVmas).c_str());
+    ATRACE_BEGIN(StringPrintf("Madvise %d: %zu VMAs.", madviseType, batch.count).c_str());
     int64_t bytesProcessedInSend =
-            process_madvise(pidfd, batch.vmas, batch.totalVmas, madviseType, 0);
+            process_madvise(pidfd, &destVmas[batch.offset], batch.count, madviseType, 0);
     ATRACE_END();
     if (CC_UNLIKELY(bytesProcessedInSend == -1)) {
         bytesProcessedInSend = 0;
@@ -261,28 +131,27 @@ int madviseVmasFromBatch(unique_fd& pidfd, VmaBatch& batch, int madviseType,
             return -errno;
         }
     }
-    if (bytesProcessedInSend == 0) {
+    uint64_t bytesToConsume = static_cast<uint64_t>(bytesProcessedInSend);
+    if (bytesToConsume == 0) {
         // When we find a VMA with error, fully consume it as it
         // is extremely expensive to iterate on its pages one by one
-        bytesProcessedInSend = batch.vmas[0].iov_len;
-    } else if (bytesProcessedInSend < batch.totalBytes) {
+        bytesToConsume = destVmas[batch.offset].iov_len;
+    } else if (bytesToConsume < batch.total_bytes) {
         // Partially processed the bytes requested
         // skip last page which is where it failed.
-        bytesProcessedInSend += kPageSize;
+        bytesToConsume += kPageSize;
     }
-    bytesProcessedInSend = consumeBytes(batch, bytesProcessedInSend);
-
-    *outBytesProcessed = bytesProcessedInSend;
+    *outBytesProcessed = yasvara_vma_consume_batch(destVmas, destCap, &batch, bytesToConsume);
     return 0;
 }
 
 // Compacts a set of VMAs for pid using an madviseType accepted by process_madvise syscall
-// Returns the total bytes that where madvised.
+// Returns the total bytes that were madvised.
 //
 // If any VMA fails compaction due to -EINVAL it will be skipped and continue.
 // However, if it fails for any other reason, it will bail out and forward the error
-static int64_t compactMemory(const std::vector<Vma>& vmas, int pid, int madviseType,
-                             int totalVmas) {
+static int64_t compactMemory(const std::vector<YasvaraVmaRange>& vmas, int pid, int madviseType,
+                             size_t totalVmas) {
     if (totalVmas == 0) {
         return 0;
     }
@@ -295,12 +164,13 @@ static int64_t compactMemory(const std::vector<Vma>& vmas, int pid, int madviseT
 
     struct iovec destVmas[MAX_VMAS_PER_BATCH];
 
-    VmaBatch batch;
-    VmaBatchCreator batcher(&vmas, destVmas, totalVmas);
+    YasvaraVmaBatchCursor cursor = {0, 0};
+    YasvaraVmaBatch batch = {0, 0, 0};
 
     int64_t totalBytesProcessed = 0;
-    while (batcher.createNextBatch(batch)) {
-        uint64_t bytesProcessedInSend;
+    while (yasvara_vma_next_batch(vmas.data(), totalVmas, &cursor, destVmas, MAX_VMAS_PER_BATCH,
+                                  MAX_VMAS_PER_BATCH, MAX_BYTES_PER_BATCH, &batch)) {
+        uint64_t bytesProcessedInSend = 0;
         ScopedTrace batchTrace(ATRACE_TAG, "VMA Batch");
         do {
             if (CC_UNLIKELY(cancelRunningCompaction.load())) {
@@ -312,7 +182,8 @@ static int64_t compactMemory(const std::vector<Vma>& vmas, int pid, int madviseT
                                          StringPrintf("Cancelled compaction for %d", pid).c_str());
                 return ERROR_COMPACTION_CANCELLED;
             }
-            int error = madviseVmasFromBatch(pidfd, batch, madviseType, &bytesProcessedInSend);
+            int error = madviseVmasFromBatch(pidfd, destVmas, MAX_VMAS_PER_BATCH, batch,
+                                             madviseType, &bytesProcessedInSend);
             if (error < 0) {
                 // Returns standard linux errno code
                 return error;
@@ -323,36 +194,14 @@ static int64_t compactMemory(const std::vector<Vma>& vmas, int pid, int madviseT
                 break;
             }
             totalBytesProcessed += bytesProcessedInSend;
-        } while (batch.totalBytes > 0 && batch.totalVmas > 0);
+        } while (batch.total_bytes > 0 && batch.count > 0);
     }
 
     return totalBytesProcessed;
 }
 
-static int getFilePageAdvice(const Vma& vma) {
-    if (vma.inode > 0 && !vma.is_shared) {
-        return MADV_COLD;
-    }
-    return -1;
-}
-static int getAnonPageAdvice(const Vma& vma) {
-    bool hasReadFlag = (vma.flags & PROT_READ) > 0;
-    bool hasWriteFlag = (vma.flags & PROT_WRITE) > 0;
-    bool hasExecuteFlag = (vma.flags & PROT_EXEC) > 0;
-    if ((hasReadFlag || hasWriteFlag) && !hasExecuteFlag && !vma.is_shared) {
-        return MADV_PAGEOUT;
-    }
-    return -1;
-}
-static int getAnyPageAdvice(const Vma& vma) {
-    if (vma.inode == 0 && !vma.is_shared) {
-        return MADV_PAGEOUT;
-    }
-    return MADV_COLD;
-}
-
 // Perform a full process compaction using process_madvise syscall
-// using the madvise behavior defined by vmaToAdviseFunc per VMA.
+// using the madvise behavior defined by compactionFlags per VMA.
 //
 // Currently supported behaviors are MADV_COLD and MADV_PAGEOUT.
 //
@@ -362,54 +211,51 @@ static int getAnyPageAdvice(const Vma& vma) {
 //
 // Not thread safe. We reuse vectors so we assume this is called only
 // on one thread at most.
-static int64_t compactProcess(int pid, VmaToAdviseFunc vmaToAdviseFunc) {
+static int64_t compactProcessRanges(int pid, int compactionFlags) {
     cancelRunningCompaction.store(false);
     static std::string mapsBuffer;
+    static std::vector<YasvaraVmaRange> pageoutVmas(2000), coldVmas(2000);
+
     ATRACE_BEGIN("CollectVmas");
-    ProcMemInfo meminfo(pid);
-    static std::vector<Vma> pageoutVmas(2000), coldVmas(2000);
-    int coldVmaIndex = 0;
-    int pageoutVmaIndex = 0;
-    auto vmaCollectorCb = [&vmaToAdviseFunc, &pageoutVmaIndex, &coldVmaIndex](const Vma& vma) {
-        int advice = vmaToAdviseFunc(vma);
-        switch (advice) {
-            case MADV_COLD:
-                if (coldVmaIndex < coldVmas.size()) {
-                    coldVmas[coldVmaIndex] = vma;
-                } else {
-                    coldVmas.push_back(vma);
-                }
-                ++coldVmaIndex;
-                break;
-            case MADV_PAGEOUT:
-#ifdef DEBUG_COMPACTION
-                ALOGE("Adding to compact vma=%s", vma.name.c_str());
-#endif
-                if (pageoutVmaIndex < pageoutVmas.size()) {
-                    pageoutVmas[pageoutVmaIndex] = vma;
-                } else {
-                    pageoutVmas.push_back(vma);
-                }
-                ++pageoutVmaIndex;
-                break;
+    char mapsPath[32];
+    snprintf(mapsPath, sizeof(mapsPath), "/proc/%d/maps", pid);
+    YasvaraMapsClassifyResult classified = {0, 0, false};
+    if (android::base::ReadFileToString(mapsPath, &mapsBuffer)) {
+        classified = yasvara_parse_maps_and_classify(
+                reinterpret_cast<const uint8_t*>(mapsBuffer.data()), mapsBuffer.size(),
+                compactionFlags, pageoutVmas.data(), pageoutVmas.size(), coldVmas.data(),
+                coldVmas.size());
+        if (classified.ok &&
+            (classified.pageout_count > pageoutVmas.size() ||
+             classified.cold_count > coldVmas.size())) {
+            if (classified.pageout_count > pageoutVmas.size()) {
+                pageoutVmas.resize(classified.pageout_count);
+            }
+            if (classified.cold_count > coldVmas.size()) {
+                coldVmas.resize(classified.cold_count);
+            }
+            classified = yasvara_parse_maps_and_classify(
+                    reinterpret_cast<const uint8_t*>(mapsBuffer.data()), mapsBuffer.size(),
+                    compactionFlags, pageoutVmas.data(), pageoutVmas.size(), coldVmas.data(),
+                    coldVmas.size());
         }
-        return true;
-    };
-    meminfo.ForEachVmaFromMaps(vmaCollectorCb, mapsBuffer);
+    }
     ATRACE_END();
+
+    size_t pageoutCount = classified.ok ? classified.pageout_count : 0;
+    size_t coldCount = classified.ok ? classified.cold_count : 0;
 #ifdef DEBUG_COMPACTION
-    ALOGE("Total VMAs sent for compaction anon=%d file=%d", pageoutVmaIndex,
-            coldVmaIndex);
+    ALOGE("Total VMAs sent for compaction anon=%zu file=%zu", pageoutCount, coldCount);
 #endif
 
-    int64_t pageoutBytes = compactMemory(pageoutVmas, pid, MADV_PAGEOUT, pageoutVmaIndex);
+    int64_t pageoutBytes = compactMemory(pageoutVmas, pid, MADV_PAGEOUT, pageoutCount);
     if (pageoutBytes < 0) {
         // Error, just forward it.
         cancelRunningCompaction.store(false);
         return pageoutBytes;
     }
 
-    int64_t coldBytes = compactMemory(coldVmas, pid, MADV_COLD, coldVmaIndex);
+    int64_t coldBytes = compactMemory(coldVmas, pid, MADV_COLD, coldCount);
     if (coldBytes < 0) {
         // Error, just forward it.
         cancelRunningCompaction.store(false);
@@ -423,22 +269,7 @@ static int64_t compactProcess(int pid, VmaToAdviseFunc vmaToAdviseFunc) {
 static void compactProcess(int pid, int compactionFlags) {
     if ((compactionFlags & (COMPACT_ACTION_ANON_FLAG | COMPACT_ACTION_FILE_FLAG)) == 0) return;
 
-    bool compactAnon = compactionFlags & COMPACT_ACTION_ANON_FLAG;
-    bool compactFile = compactionFlags & COMPACT_ACTION_FILE_FLAG;
-
-    VmaToAdviseFunc vmaToAdviseFunc;
-
-    if (compactAnon) {
-        if (compactFile) {
-            vmaToAdviseFunc = getAnyPageAdvice;
-        } else {
-            vmaToAdviseFunc = getAnonPageAdvice;
-        }
-    } else {
-        vmaToAdviseFunc = getFilePageAdvice;
-    }
-
-    compactProcess(pid, vmaToAdviseFunc);
+    compactProcessRanges(pid, compactionFlags);
 }
 
 static std::string profileFromCompactionFlags(int compactionFlags) {

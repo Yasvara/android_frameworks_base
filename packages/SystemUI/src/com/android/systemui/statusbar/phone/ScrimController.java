@@ -448,6 +448,11 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
         mKeyguardTransitionInteractor = keyguardTransitionInteractor;
         mKeyguardInteractor = keyguardInteractor;
         mMainDispatcher = mainDispatcher;
+        com.android.systemui.yasvara.theme.YasKacaState.addStateChangeListener(() -> {
+            if (mViewsAttached) {
+                scheduleUpdate();
+            }
+        });
     }
 
     /**

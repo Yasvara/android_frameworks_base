@@ -1,0 +1,30 @@
+// SPDX-FileCopyrightText: The Yasvara Project
+// SPDX-License-Identifier: Apache-2.0
+
+package {
+    default_applicable_licenses: ["frameworks_base_core_jni_license"],
+}
+
+rust_ffi_static {
+    name: "libyasvara_palette",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "yasvara_palette",
+    srcs: ["src/lib.rs"],
+    export_include_dirs: ["include"],
+    rustlibs: ["libyasvara_hw"],
+    host_supported: true,
+    apex_available: [
+        "//apex_available:platform",
+        "//apex_available:anyapex",
+    ],
+    visibility: ["//frameworks/base/core/jni:__subpackages__"],
+}
+
+rust_test_host {
+    name: "libyasvara_palette_test",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "yasvara_palette",
+    srcs: ["src/lib.rs"],
+    rustlibs: ["libyasvara_hw"],
+    test_suites: ["general-tests"],
+}

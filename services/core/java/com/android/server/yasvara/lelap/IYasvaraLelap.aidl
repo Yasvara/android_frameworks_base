@@ -38,4 +38,7 @@ interface IYasvaraLelap {
 
     /** Sleeping packages kept out of the stopped state because a widget of theirs is placed. */
     String[] getWidgetKept();
+
+    /** Wakes sleeping NFC/SE services and HALs, waits for NfcAdapter, and enables NFC. */
+    boolean wakeNfc();
 }

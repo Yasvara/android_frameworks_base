@@ -27,6 +27,7 @@
 #include <cutils/trace.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <jni.h>
 #include <nativehelper/JNIHelp.h>
@@ -41,6 +42,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utils/Log.h>
+#include <yasvara_memlimiter.h>
 
 #include <filesystem>
 #include <map>
@@ -218,13 +220,26 @@ struct MemoryEvents {
         if (data) scan(*data);
     }
 
+    // Populate the object from a byte buffer that is the contents of the data.  Return true on
+    // success.
+    bool scan(char const* data, size_t len) {
+        YasvaraMemoryEvents parsed{};
+        if (!yasvara_parse_memory_events(reinterpret_cast<const uint8_t*>(data), len, &parsed)) {
+            return false;
+        }
+        low = parsed.low;
+        high = parsed.high;
+        max = parsed.max;
+        oom = parsed.oom;
+        oom_kill = parsed.oom_kill;
+        oom_group_kill = parsed.oom_group_kill;
+        return true;
+    }
+
     // Populate the object from a string that is the contents of the data.  Return true on
     // success.
     bool scan(std::string const& data) {
-        return sscanf(data.c_str(),
-                      "low %" SCNd64 " high %" SCNd64 " max %" SCNd64 " oom %" SCNd64
-                      " oom_kill %" SCNd64 " oom_group_kill %" SCNd64,
-                      &low, &high, &max, &oom, &oom_kill, &oom_group_kill) == 6;
+        return scan(data.data(), data.size());
     }
 };
 
@@ -246,14 +261,22 @@ struct MemoryStat {
         if (data) scan(*data);
     }
 
+    // Populate the object from a byte buffer that is the contents of the file.  Return true on
+    // success.
+    bool scan(char const* data, size_t len) {
+        YasvaraMemoryStat parsed{};
+        if (!yasvara_parse_memory_stat(reinterpret_cast<const uint8_t*>(data), len, &parsed)) {
+            return false;
+        }
+        anon = parsed.anon;
+        shmem = parsed.shmem;
+        return true;
+    }
+
     // Populate the object from a string that is the contents of the file.  Return true on
     // success.
     bool scan(std::string const& data) {
-        if (sscanf(data.c_str(), " anon %" SCNd64, &anon) != 1) return false;
-        char const* s = strstr(data.c_str(), "\nshmem ");
-        if (s == nullptr) return false;
-        if (sscanf(s, " shmem %" SCNd64, &shmem) != 1) return false;
-        return true;
+        return scan(data.data(), data.size());
     }
 
     // A convenience function to extract the metric for total anonymous memory from a single
@@ -698,21 +721,69 @@ private:
         return content;
     }
 
+    // Read a cgroup file into a stack buffer without heap allocation.  Returns bytes read (>= 0)
+    // on complete read, -1 on I/O error, or -2 if the file exceeds `cap` bytes.
+    ssize_t readCgroupToStack(CgroupFile file, char* buf, size_t cap) const {
+        std::string path = cgroupPath(file);
+        base::unique_fd fd(TEMP_FAILURE_RETRY(open(path.c_str(), O_RDONLY | O_CLOEXEC)));
+        if (fd < 0) return -1;
+        size_t total = 0;
+        while (total < cap) {
+            ssize_t n = TEMP_FAILURE_RETRY(read(fd.get(), buf + total, cap - total));
+            if (n < 0) return -1;
+            if (n == 0) return static_cast<ssize_t>(total);
+            total += static_cast<size_t>(n);
+        }
+        return -2;
+    }
+
     // Read a single int64_t from the path.  Return 0 on error.
     int64_t readMetric(CgroupFile file) const {
-        auto data = cgroupData(file);
-        if (!data) return 0;
-        errno = 0;
-        int64_t value = strtoll(data->c_str(), nullptr, 10);
-        return (errno == 0) ? value : 0;
+        char buf[64];
+        int64_t value = 0;
+        bool is_max = false;
+        ssize_t n = readCgroupToStack(file, buf, sizeof(buf));
+        if (n >= 0) {
+            bool ok = yasvara_parse_cgroup_limit(reinterpret_cast<const uint8_t*>(buf),
+                                                 static_cast<size_t>(n), &value, &is_max);
+            return (ok && !is_max) ? value : 0;
+        }
+        if (n == -2) {
+            auto data = cgroupData(file);
+            if (!data) return 0;
+            bool ok = yasvara_parse_cgroup_limit(reinterpret_cast<const uint8_t*>(data->data()),
+                                                 data->size(), &value, &is_max);
+            return (ok && !is_max) ? value : 0;
+        }
+        return 0;
     }
 
     MemoryStat readMemoryStat() const {
-        return MemoryStat(cgroupData(CgroupFile::kMemoryStat));
+        char buf[4096];
+        ssize_t n = readCgroupToStack(CgroupFile::kMemoryStat, buf, sizeof(buf));
+        if (n >= 0) {
+            MemoryStat stat;
+            stat.scan(buf, static_cast<size_t>(n));
+            return stat;
+        }
+        if (n == -2) {
+            return MemoryStat(cgroupData(CgroupFile::kMemoryStat));
+        }
+        return MemoryStat();
     }
 
     MemoryEvents readMemoryEvents() const {
-        return MemoryEvents(cgroupData(CgroupFile::kMemoryEvent));
+        char buf[512];
+        ssize_t n = readCgroupToStack(CgroupFile::kMemoryEvent, buf, sizeof(buf));
+        if (n >= 0) {
+            MemoryEvents events;
+            events.scan(buf, static_cast<size_t>(n));
+            return events;
+        }
+        if (n == -2) {
+            return MemoryEvents(cgroupData(CgroupFile::kMemoryEvent));
+        }
+        return MemoryEvents();
     }
 
     // Return a limit string, suitable for writing to a cgroup limit file.  The key new behavior
@@ -1377,8 +1448,9 @@ jintArray getUidPids(JNIEnv* env, jclass, jint uid) {
                 if (current->d_type != DT_DIR) {
                     continue;
                 }
-                int pid = 0;
-                if (sscanf(current->d_name, "pid_%d", &pid) == 1) {
+                int32_t pid = 0;
+                if (yasvara_parse_pid_dirname(reinterpret_cast<const uint8_t*>(current->d_name),
+                                              strlen(current->d_name), &pid)) {
                     pids.push_back(pid);
                 }
             }
@@ -1406,14 +1478,14 @@ jlongArray testParseCgroup(JNIEnv* env, jclass, jstring jfile, jstring jdata) {
 
     if (strcmp(file.c_str(), "memory.stat") == 0) {
         MemoryStat stat;
-        if (!stat.scan(data.c_str())) {
+        if (!stat.scan(data.c_str(), data.size())) {
             return nullptr;
         }
         fields.push_back(stat.anon);
         fields.push_back(stat.shmem);
     } else if (strcmp(file.c_str(), "memory.events.local") == 0) {
         MemoryEvents events;
-        if (!events.scan(data.c_str())) {
+        if (!events.scan(data.c_str(), data.size())) {
             return nullptr;
         }
         fields.push_back(events.low);

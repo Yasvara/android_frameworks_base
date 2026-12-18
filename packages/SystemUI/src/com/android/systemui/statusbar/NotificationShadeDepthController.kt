@@ -66,6 +66,9 @@ import javax.inject.Inject
 import kotlin.math.max
 import kotlin.math.sign
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -273,17 +276,18 @@ constructor(
         var combinedBlur =
             if (YasKacaState.isKacaActive) {
                 if (YasKacaState.qsConfig.isCustomSkinActive) {
-                    // HyperOS 4 (`expandThresh=200px`) / ColorOS 16 immediate silky backdrop blur:
-                    // ramps 0 -> 1 over the first 40% of pull-down with non-zero initial slope
-                    // (quadratic ease-out) so even a tiny pull feels lush and liquid!
-                    val rawPull =
-                        MathUtils.constrain(
-                            if (shouldApplyShadeBlur()) shadeExpansion / 0.40f else 0f,
-                            0f,
-                            1f,
-                        )
-                    val inv = 1f - rawPull
-                    blurUtils.blurRadiusOfRatio(1f - inv * inv)
+                    // HyperOS 4 / ColorOS 16 unified backdrop blur: spans 0 -> 0.88f with a
+                    // Hermite / fast-lift blend so the final 15% of open/close stays silky
+                    // without a 0.15 -> 0 blur cut-off pop.
+                    val safeExpansion =
+                        if (shouldApplyShadeBlur() && shadeExpansion.isFinite()) shadeExpansion
+                        else 0f
+                    val t = (safeExpansion / 0.88f).coerceIn(0f, 1f)
+                    val smoothPull = t * t * (3f - 2f * t)
+                    val fastLift = 1f - (1f - t) * (1f - t)
+                    val blurProgress =
+                        (smoothPull + (fastLift - smoothPull) * 0.35f).coerceIn(0f, 1f)
+                    blurUtils.blurRadiusOfRatio(blurProgress)
                 } else {
                     // Stock AOSP + Kaca blur: preserve original C1 Hermite ramp.
                     val pullFraction =
@@ -555,6 +559,17 @@ constructor(
                     updateWakeBlurRadius(prevDozeAmount)
                 }
             }
+        }
+        applicationScope.launch(Dispatchers.Main.immediate) {
+            combine(
+                    YasKacaState.qsConfigFlow,
+                    YasKacaState.blurDisabledFlow,
+                    YasKacaState.isGlassSurfaceFlow,
+                ) { q, b, g ->
+                    Triple(q.style, b, g)
+                }
+                .distinctUntilChanged()
+                .collect { scheduleUpdate() }
         }
         initBlurListeners()
     }

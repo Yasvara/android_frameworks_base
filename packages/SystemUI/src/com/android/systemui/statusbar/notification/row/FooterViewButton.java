@@ -17,6 +17,7 @@
 package com.android.systemui.statusbar.notification.row;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Rect;
@@ -33,10 +34,12 @@ import com.android.internal.graphics.drawable.BackgroundBlurDrawable;
 import com.android.systemui.res.R;
 import com.android.systemui.statusbar.AlphaOptimizedButton;
 import com.android.systemui.yasvara.theme.YasKacaState;
+import com.android.systemui.yasvara.ui.ColorOsAgslViewRenderer;
 
 public class FooterViewButton extends AlphaOptimizedButton {
 
     private BackgroundBlurDrawable mBlurDrawable;
+    private ColorOsAgslViewRenderer mColorOsAgslRenderer;
     private final Rect mVisibleRect = new Rect();
     private final int mDefaultBlurRadius;
     private final int mVerticalInsetPx;
@@ -53,6 +56,13 @@ public class FooterViewButton extends AlphaOptimizedButton {
         if (mBlurDrawable != null && YasKacaState.suppressShadeGlass) {
             applyBlurState(false, 0, 0);
         }
+    };
+    private final Runnable mKacaStateListener = () -> {
+        if (!"coloros".equals(YasKacaState.qsConfig.getStyle())) {
+            mColorOsAgslRenderer = null;
+        }
+        syncBlurState();
+        invalidate();
     };
 
     public FooterViewButton(Context context) {
@@ -134,7 +144,8 @@ public class FooterViewButton extends AlphaOptimizedButton {
             return;
         }
         final int w = getWidth();
-        final int h = getHeight() - 2 * mVerticalInsetPx;
+        final boolean isCustomSkin = YasKacaState.qsConfig.isCustomSkinActive();
+        final int h = isCustomSkin ? getHeight() : (getHeight() - 2 * mVerticalInsetPx);
         final float effAlpha = (w > 4 && h > 4) ? computeEffectiveAlpha() : 0f;
         final int alphaInt = Math.round(effAlpha * 255f);
         final boolean onScreen = alphaInt > 2 && getGlobalVisibleRect(mVisibleRect)
@@ -202,6 +213,7 @@ public class FooterViewButton extends AlphaOptimizedButton {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        YasKacaState.addStateChangeListener(mKacaStateListener);
         if (YasKacaState.isGlassSurface && !YasKacaState.blurDisabled) {
             ensureBlurDrawable();
         }
@@ -209,6 +221,7 @@ public class FooterViewButton extends AlphaOptimizedButton {
 
     @Override
     protected void onDetachedFromWindow() {
+        YasKacaState.removeStateChangeListener(mKacaStateListener);
         teardownBlurDrawable();
         super.onDetachedFromWindow();
     }
@@ -232,14 +245,41 @@ public class FooterViewButton extends AlphaOptimizedButton {
     @Override
     protected void onDraw(Canvas canvas) {
         syncBlurState();
-        if (mBlurDrawable != null && mAppliedBlurVisible && canvas.isHardwareAccelerated()) {
-            final int w = getWidth();
-            final int top = mVerticalInsetPx;
-            final int bottom = getHeight() - mVerticalInsetPx;
-            if (w > 4 && bottom - top > 4) {
+        final boolean isCustomSkin = YasKacaState.qsConfig.isCustomSkinActive();
+        final boolean isColorOs = "coloros".equals(YasKacaState.qsConfig.getStyle());
+        final int w = getWidth();
+        final int top = isCustomSkin ? 0 : mVerticalInsetPx;
+        final int bottom = isCustomSkin ? getHeight() : (getHeight() - mVerticalInsetPx);
+        final int h = bottom - top;
+        if (canvas.isHardwareAccelerated() && w > 4 && h > 4) {
+            final float pillR = h * 0.5f;
+            final boolean hasBlur = mBlurDrawable != null && mAppliedBlurVisible;
+            if (hasBlur) {
                 mBlurDrawable.setBounds(0, top, w, bottom);
-                mBlurDrawable.setCornerRadius((bottom - top) * 0.5f);
+                mBlurDrawable.setCornerRadius(pillR);
                 mBlurDrawable.draw(canvas);
+            }
+            if (isColorOs) {
+                if (mColorOsAgslRenderer == null) {
+                    mColorOsAgslRenderer = new ColorOsAgslViewRenderer();
+                }
+                final boolean isDark =
+                        (getResources().getConfiguration().uiMode
+                                & Configuration.UI_MODE_NIGHT_MASK)
+                                == Configuration.UI_MODE_NIGHT_YES;
+                final float density = getResources().getDisplayMetrics().density;
+                mColorOsAgslRenderer.draw(
+                        canvas,
+                        0f,
+                        top,
+                        w,
+                        bottom,
+                        pillR,
+                        pillR,
+                        1f,
+                        isDark,
+                        hasBlur,
+                        Float.isFinite(density) ? density : 1f);
             }
         }
         super.onDraw(canvas);

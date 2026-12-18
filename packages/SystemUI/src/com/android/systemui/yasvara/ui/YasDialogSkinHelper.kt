@@ -56,15 +56,28 @@ object YasDialogSkinHelper {
         val cornerPx = 36f * density
         val strokePx = (1.0f * density).toInt().coerceAtLeast(1)
 
-        // Centered floating 336dp × WRAP_CONTENT (max 470dp) glass sheet (`detail_panel = 36dp`)
-        val targetWidthPx = (336f * density).toInt()
-        val maxHeightPx = (470f * density).toInt()
+        val decorView = window.decorView
+        val animatedHost: View? =
+            decorView.findViewByPredicate {
+                it.getTag(com.android.systemui.animation.R.id.tag_dialog_background) != null
+            }
         val attrs = window.attributes
+        val isWindowFullscreen =
+            attrs.width == WindowManager.LayoutParams.MATCH_PARENT &&
+                attrs.height == WindowManager.LayoutParams.MATCH_PARENT
+        val isFullscreenHosted = animatedHost != null || isWindowFullscreen
+
+        // Centered floating 336dp × WRAP_CONTENT (max 470dp) glass sheet (`detail_panel = 36dp`).
+        // Preserve fullscreen host sizing and launch windowAnimations once DialogTransitionAnimator
+        // or maybeForceFullscreen() has wrapped the dialog window.
+        val targetWidthPx = (336f * density).toInt()
         val displayW = ctx.resources.displayMetrics.widthPixels
-        attrs.width = minOf(targetWidthPx, (displayW - 32f * density).toInt())
-        attrs.height = WindowManager.LayoutParams.WRAP_CONTENT
-        attrs.gravity = Gravity.CENTER
-        window.setWindowAnimations(-1)
+        if (!isFullscreenHosted) {
+            attrs.width = minOf(targetWidthPx, (displayW - 32f * density).toInt())
+            attrs.height = WindowManager.LayoutParams.WRAP_CONTENT
+            attrs.gravity = Gravity.CENTER
+            window.setWindowAnimations(-1)
+        }
         if (!YasKacaState.blurDisabled) {
             attrs.flags = attrs.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
             attrs.blurBehindRadius = (56f * density).toInt()
@@ -87,32 +100,50 @@ object YasDialogSkinHelper {
                 )
                 setStroke(strokePx, 0x59FFFFFF)
             }
-        // Keep outer window transparent (prevents double outer border on DialogTransitionAnimator
-        // host) and apply the 36dp glass card cleanly to the dialog's actual content container!
-        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
 
-        val content = window.findViewById<View>(android.R.id.content) ?: window.decorView
+        val content = window.findViewById<View>(android.R.id.content) ?: decorView
         val cardTarget = (content as? ViewGroup)?.getChildAt(0) ?: content
-        cardTarget.background = cardBg
-        cardTarget.outlineProvider =
+        val roundOutlineProvider =
             object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: android.graphics.Outline) {
                     outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
                 }
             }
-        cardTarget.clipToOutline = true
+
+        // Place the rounded GradientDrawable on the window DecorView before maybeForceFullscreen()
+        // runs so DialogTransitionAnimator copies it to dialogContentWithBackground and extracts
+        // its glass fill color + 36dp corner radius instead of falling back to opaque Color.BLACK
+        // with 0dp corners during the chip-to-dialog morph.
+        if (animatedHost != null) {
+            if (animatedHost.background !is GradientDrawable) {
+                animatedHost.background = cardBg
+            }
+            animatedHost.outlineProvider = roundOutlineProvider
+            animatedHost.clipToOutline = true
+        } else if (!isWindowFullscreen) {
+            window.setBackgroundDrawable(cardBg)
+            cardTarget.outlineProvider = roundOutlineProvider
+            cardTarget.clipToOutline = true
+        } else {
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            cardTarget.background = cardBg
+            cardTarget.outlineProvider = roundOutlineProvider
+            cardTarget.clipToOutline = true
+        }
 
         // Suppress background CC tile blur regions while dialog is open (zero ghost glass circles!).
         YasKacaState.setSuppressShadeGlass(true)
 
-        // Centered Folme/Aquamorphic scale+alpha pop-in (runs once per show; zero bottom-right jump!)
+        // Centered Folme/Aquamorphic scale+alpha pop-in for direct dialog.show() launches only.
+        // Skip during onCreate() (before maybeForceFullscreen() / DialogTransitionAnimator setup)
+        // and whenever DialogTransitionAnimator owns the morph animation.
         val animTagKey = R.id.internet_dialog_title
-        if (cardTarget.getTag(animTagKey) == null) {
+        if (dialog.isShowing && !isFullscreenHosted && cardTarget.getTag(animTagKey) == null) {
             cardTarget.setTag(animTagKey, true)
-            cardTarget.scaleX = 0.88f
-            cardTarget.scaleY = 0.88f
-            cardTarget.alpha = 0f
-            cardTarget.animate()
+            decorView.scaleX = 0.88f
+            decorView.scaleY = 0.88f
+            decorView.alpha = 0f
+            decorView.animate()
                 .scaleX(1f)
                 .scaleY(1f)
                 .alpha(1f)

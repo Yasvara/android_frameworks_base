@@ -173,6 +173,10 @@ public final class YasvaraSpoofEngine {
     private static final String PP_VALUESTORE_NAME = "play_integrity_play_protect_valuestore.pb";
     private static final String PP_VALUESTORE_VERSION_NAME =
             "play_integrity_play_protect_valuestore.pb.version";
+    private static final String DEVICE_VERIFICATION_VALUESTORE_NAME =
+            "device_verification_valuestore.pb";
+    private static final String DEVICE_VERIFICATION_VALUESTORE_VERSION_NAME =
+            "device_verification_valuestore.pb.version";
     private static final byte PP_STATE_NO_PROBLEMS = 0x02;
     private static final long PP_SETTLE_DELAY_MS = 50L;
 
@@ -263,23 +267,261 @@ public final class YasvaraSpoofEngine {
             if (!patched) return;
 
             final File ver = new File(sharedDir, PP_VALUESTORE_VERSION_NAME);
-            if (ver.isFile() && ver.length() == 4) {
-                try (RandomAccessFile vraf = new RandomAccessFile(ver, "rw")) {
-                    byte[] b = new byte[4];
-                    if (vraf.read(b) == 4) {
-                        int cur = (b[0] & 0xff) | ((b[1] & 0xff) << 8)
-                                | ((b[2] & 0xff) << 16) | ((b[3] & 0xff) << 24);
-                        int next = cur + 1;
-                        b[0] = (byte) (next & 0xff);
-                        b[1] = (byte) ((next >>> 8) & 0xff);
-                        b[2] = (byte) ((next >>> 16) & 0xff);
-                        b[3] = (byte) ((next >>> 24) & 0xff);
-                        vraf.seek(0);
-                        vraf.write(b);
-                    }
-                }
+            bumpValuestoreVersion(ver);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void bumpValuestoreVersion(File ver) {
+        if (ver == null || !ver.isFile() || ver.length() != 4) return;
+        try (RandomAccessFile vraf = new RandomAccessFile(ver, "rw")) {
+            byte[] b = new byte[4];
+            if (vraf.read(b) == 4) {
+                int cur = (b[0] & 0xff) | ((b[1] & 0xff) << 8)
+                        | ((b[2] & 0xff) << 16) | ((b[3] & 0xff) << 24);
+                int next = cur + 1;
+                b[0] = (byte) (next & 0xff);
+                b[1] = (byte) ((next >>> 8) & 0xff);
+                b[2] = (byte) ((next >>> 16) & 0xff);
+                b[3] = (byte) ((next >>> 24) & 0xff);
+                vraf.seek(0);
+                vraf.write(b);
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isDeviceVerificationEntry(String lowerName) {
+        return DEVICE_VERIFICATION_VALUESTORE_NAME.equals(lowerName)
+                || lowerName.startsWith(DEVICE_VERIFICATION_VALUESTORE_NAME + ".");
+    }
+
+    static final int DEVICE_CERT_UNAVAILABLE = 0;
+    static final int DEVICE_CERT_CERTIFIED = 1;
+    static final int DEVICE_CERT_UNCERTIFIED = 2;
+
+    /**
+     * Reads Play Store's real Play Protect certification cache
+     * ({@code files/finsky/shared/device_verification_valuestore.pb}) and classifies it as
+     * {@link #DEVICE_CERT_CERTIFIED}, {@link #DEVICE_CERT_UNCERTIFIED}, or
+     * {@link #DEVICE_CERT_UNAVAILABLE}.
+     */
+    static int readDeviceVerificationState(Context context) {
+        if (context == null) return DEVICE_CERT_UNAVAILABLE;
+        try {
+            UserManager um = context.getSystemService(UserManager.class);
+            if (um != null && !um.isUserUnlocked()) return DEVICE_CERT_UNAVAILABLE;
+            final File pb = new File(
+                    new File(context.getFilesDir(), "finsky/shared"),
+                    DEVICE_VERIFICATION_VALUESTORE_NAME);
+            return readDeviceVerificationState(pb);
+        } catch (Throwable ignored) {
+            return DEVICE_CERT_UNAVAILABLE;
+        }
+    }
+
+    static int readDeviceVerificationState(File pb) {
+        if (pb == null || !pb.isFile()) return DEVICE_CERT_UNAVAILABLE;
+        final long len = pb.length();
+        if (len < 2 || len > 256) return DEVICE_CERT_UNAVAILABLE;
+        byte[] data = new byte[(int) len];
+        try (java.io.FileInputStream in = new java.io.FileInputStream(pb)) {
+            int off = 0;
+            while (off < data.length) {
+                int r = in.read(data, off, data.length - off);
+                if (r <= 0) return DEVICE_CERT_UNAVAILABLE;
+                off += r;
+            }
+        } catch (Throwable ignored) {
+            return DEVICE_CERT_UNAVAILABLE;
+        }
+        return parseDeviceVerificationStateBytes(data);
+    }
+
+    /**
+     * Returns true iff Play Store's {@code device_verification_valuestore.pb} already caches
+     * {@code deviceCertified=true} (field 1) and {@code deviceCertifiedBasic=true} (field 2).
+     */
+    static boolean isDeviceVerificationCertified(File pb) {
+        return readDeviceVerificationState(pb) == DEVICE_CERT_CERTIFIED;
+    }
+
+    static boolean isDeviceVerificationCertifiedBytes(byte[] data) {
+        return parseDeviceVerificationStateBytes(data) == DEVICE_CERT_CERTIFIED;
+    }
+
+    static int parseDeviceVerificationStateBytes(byte[] data) {
+        if (data == null || data.length < 2 || data.length > 256) return DEVICE_CERT_UNAVAILABLE;
+        boolean hasCertified = false;
+        boolean certified = false;
+        boolean hasBasic = false;
+        boolean basic = false;
+        int pos = 0;
+        final int end = data.length;
+        while (pos < end) {
+            long tag = 0;
+            int shift = 0;
+            boolean tagDone = false;
+            while (pos < end && shift < 64) {
+                int b = data[pos++] & 0xff;
+                tag |= (long) (b & 0x7f) << shift;
+                if ((b & 0x80) == 0) {
+                    tagDone = true;
+                    break;
+                }
+                shift += 7;
+            }
+            if (!tagDone) return DEVICE_CERT_UNAVAILABLE;
+            final int field = (int) (tag >>> 3);
+            final int wireType = (int) (tag & 0x07);
+            if (field <= 0) return DEVICE_CERT_UNAVAILABLE;
+            switch (wireType) {
+                case 0: { // varint
+                    long val = 0;
+                    int vShift = 0;
+                    boolean valDone = false;
+                    while (pos < end && vShift < 64) {
+                        int b = data[pos++] & 0xff;
+                        val |= (long) (b & 0x7f) << vShift;
+                        if ((b & 0x80) == 0) {
+                            valDone = true;
+                            break;
+                        }
+                        vShift += 7;
+                    }
+                    if (!valDone) return DEVICE_CERT_UNAVAILABLE;
+                    if (field == 1) {
+                        hasCertified = true;
+                        certified = (val != 0L);
+                    } else if (field == 2) {
+                        hasBasic = true;
+                        basic = (val != 0L);
+                    }
+                    break;
+                }
+                case 1: // 64-bit
+                    if (pos + 8 > end) return DEVICE_CERT_UNAVAILABLE;
+                    pos += 8;
+                    break;
+                case 2: { // length-delimited
+                    long subLen = 0;
+                    int lShift = 0;
+                    boolean lenDone = false;
+                    while (pos < end && lShift < 32) {
+                        int b = data[pos++] & 0xff;
+                        subLen |= (long) (b & 0x7f) << lShift;
+                        if ((b & 0x80) == 0) {
+                            lenDone = true;
+                            break;
+                        }
+                        lShift += 7;
+                    }
+                    if (!lenDone || subLen < 0 || pos + subLen > end) {
+                        return DEVICE_CERT_UNAVAILABLE;
+                    }
+                    pos += (int) subLen;
+                    break;
+                }
+                case 5: // 32-bit
+                    if (pos + 4 > end) return DEVICE_CERT_UNAVAILABLE;
+                    pos += 4;
+                    break;
+                default:
+                    return DEVICE_CERT_UNAVAILABLE;
+            }
+        }
+        if (!hasCertified) return DEVICE_CERT_UNAVAILABLE;
+        if (certified && (!hasBasic || basic)) return DEVICE_CERT_CERTIFIED;
+        return DEVICE_CERT_UNCERTIFIED;
+    }
+
+    static byte[] encodeDeviceVerificationCertified(long epochMillis) {
+        final long seconds = Math.max(1L, epochMillis / 1000L);
+        final int nanos = (int) ((epochMillis % 1000L) * 1_000_000L);
+        java.io.ByteArrayOutputStream ts = new java.io.ByteArrayOutputStream(16);
+        ts.write(0x08);
+        writeProtoVarint(ts, seconds);
+        if (nanos > 0) {
+            ts.write(0x10);
+            writeProtoVarint(ts, nanos);
+        }
+        byte[] tsBytes = ts.toByteArray();
+
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(32);
+        // field 1: deviceCertified = true
+        out.write(0x08);
+        out.write(0x01);
+        // field 2: deviceCertifiedBasic = true
+        out.write(0x10);
+        out.write(0x01);
+        // field 3: verifiedAt Timestamp
+        out.write(0x1a);
+        writeProtoVarint(out, tsBytes.length);
+        out.write(tsBytes, 0, tsBytes.length);
+        // field 4: attempts = 1
+        out.write(0x20);
+        out.write(0x01);
+        // field 5: pendingRefresh = false
+        out.write(0x28);
+        out.write(0x00);
+        return out.toByteArray();
+    }
+
+    private static void writeProtoVarint(java.io.ByteArrayOutputStream out, long value) {
+        long v = value;
+        while ((v & ~0x7fL) != 0L) {
+            out.write((int) ((v & 0x7fL) | 0x80L));
+            v >>>= 7;
+        }
+        out.write((int) v);
+    }
+
+    /**
+     * Heals Play Store's {@code device_verification_valuestore.pb} when Google's own Play
+     * Integrity FDFE decode has confirmed {@code MEETS_DEVICE_INTEGRITY} (or {@code STRONG})
+     * + {@code MEETS_BASIC_INTEGRITY}, preventing Play Store Settings › About from getting
+     * stuck on "Certification is unavailable" after a reboot, cache purge, or PIF recovery.
+     *
+     * @return true if a missing, empty, or stale-uncertified valuestore was healed on disk
+     */
+    static boolean healDeviceVerificationValuestore(Context context) {
+        if (context == null) return false;
+        try {
+            UserManager um = context.getSystemService(UserManager.class);
+            if (um != null && !um.isUserUnlocked()) return false;
+
+            final File sharedDir = new File(context.getFilesDir(), "finsky/shared");
+            if (!sharedDir.isDirectory() && !sharedDir.mkdirs()) return false;
+
+            final File pb = new File(sharedDir, DEVICE_VERIFICATION_VALUESTORE_NAME);
+            if (isDeviceVerificationCertified(pb)) {
+                return false;
+            }
+
+            final byte[] encoded = encodeDeviceVerificationCertified(System.currentTimeMillis());
+            final File tmp = new File(
+                    sharedDir, DEVICE_VERIFICATION_VALUESTORE_NAME + ".tmp." + Process.myPid());
+            try (FileOutputStream out = new FileOutputStream(tmp, false)) {
+                out.write(encoded);
+                out.getFD().sync();
+            }
+            try {
+                Os.chmod(tmp.getAbsolutePath(), 0600);
+            } catch (Throwable ignored) {
+            }
+            if (!tmp.renameTo(pb)) {
+                tmp.delete();
+                try (FileOutputStream out = new FileOutputStream(pb, false)) {
+                    out.write(encoded);
+                    out.getFD().sync();
+                }
+            }
+            bumpValuestoreVersion(new File(sharedDir, DEVICE_VERIFICATION_VALUESTORE_VERSION_NAME));
+            Log.i(TAG, "Healed Play Store device_verification_valuestore.pb from verified Play Integrity");
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "healDeviceVerificationValuestore failed", t);
+            return false;
         }
     }
 
@@ -1129,8 +1371,18 @@ public final class YasvaraSpoofEngine {
         if (dir == null || !dir.isDirectory()) return;
         File[] children = dir.listFiles();
         if (children == null) return;
+        // Preserve Play Store's device_verification_valuestore.pb when it already caches a
+        // certified status (deviceCertified=true && deviceCertifiedBasic=true): deleting it on
+        // boot/purge forces Play Store › About to display "Certification is unavailable" until
+        // the user taps manually, even while Play Integrity stays STRONG. Stale uncertified
+        // caches (false/empty/corrupt) are still purged cleanly.
+        final boolean preserveDeviceVerification = isDeviceVerificationCertified(
+                new File(dir, DEVICE_VERIFICATION_VALUESTORE_NAME));
         for (File child : children) {
             String name = child.getName().toLowerCase(java.util.Locale.ROOT);
+            if (preserveDeviceVerification && isDeviceVerificationEntry(name)) {
+                continue;
+            }
             if (name.contains("droidguard") || name.contains("droid_guard")
                     || name.contains("play_integrity") || name.contains("express_integrity")
                     || name.contains("device_integrity") || name.contains("device_verification")
