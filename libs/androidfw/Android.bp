@@ -138,6 +138,7 @@ cc_library {
             static_libs: [
                 "libziparchive_for_incfs",
                 "backup_flags_cc_lib",
+                "libandroidfw_hotpath_rs",
             ],
             whole_static_libs: [
                 "libyasvara_androidfw_utf",

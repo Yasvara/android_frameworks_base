@@ -3481,7 +3481,8 @@ public final class ProcessList extends ProcessListInternal
                 }
             }
             boolean willRestart = false;
-            if (app.isPersistent() && !app.isolated) {
+            if (app.isPersistent() && !app.isolated
+                    && !mService.isPersistentPackageDisabledLocked(app)) {
                 if (!callerWillRestart) {
                     willRestart = true;
                 } else {

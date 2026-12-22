@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: The Yasvara Project
+// SPDX-License-Identifier: Apache-2.0
+
+package {
+    default_applicable_licenses: ["frameworks_base_license"],
+}
+
+rust_ffi_static {
+    name: "libyasvara_imagedecoder_core",
+    crate_name: "yasvara_imagedecoder_core",
+    srcs: ["src/lib.rs"],
+    edition: "2021",
+    prefer_rlib: true,
+    no_stdlibs: true,
+    stdlibs: [
+        "libcore.rust_sysroot",
+        "libcompiler_builtins.rust_sysroot",
+    ],
+    export_include_dirs: ["include"],
+    flags: [
+        "-C",
+        "opt-level=3",
+        "-C",
+        "codegen-units=1",
+    ],
+    arch: {
+        arm64: {
+            flags: [
+                "-C",
+                "target-feature=+crc",
+            ],
+        },
+    },
+    host_supported: true,
+}
+
+rust_test_host {
+    name: "libyasvara_imagedecoder_core_test",
+    crate_name: "yasvara_imagedecoder_core_test",
+    srcs: ["src/lib.rs"],
+    edition: "2021",
+    test_suites: ["general-tests"],
+}

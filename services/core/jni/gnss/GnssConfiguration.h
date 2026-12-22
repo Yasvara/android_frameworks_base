@@ -58,32 +58,35 @@ protected:
         jint* constellation_array = env->GetIntArrayElements(constellations, 0);
         if (nullptr == constellation_array) {
             ALOGI("GetIntArrayElements returns nullptr.");
-            return JNI_FALSE;
+            return {};
         }
 
         jsize length = env->GetArrayLength(constellations);
 
         jint* sv_id_array = env->GetIntArrayElements(sv_ids, 0);
         if (nullptr == sv_id_array) {
+            env->ReleaseIntArrayElements(constellations, constellation_array, JNI_ABORT);
             ALOGI("GetIntArrayElements returns nullptr.");
-            return JNI_FALSE;
+            return {};
         }
 
         if (length != env->GetArrayLength(sv_ids)) {
+            env->ReleaseIntArrayElements(constellations, constellation_array, JNI_ABORT);
+            env->ReleaseIntArrayElements(sv_ids, sv_id_array, JNI_ABORT);
             ALOGI("Lengths of constellations and sv_ids are inconsistent.");
-            return JNI_FALSE;
+            return {};
         }
 
         hardware::hidl_vec<T_BlocklistSource> sources;
         sources.resize(length);
 
-        for (int i = 0; i < length; i++) {
+        for (jsize i = 0; i < length; i++) {
             sources[i].constellation = static_cast<T_ConstellationType>(constellation_array[i]);
             sources[i].svid = sv_id_array[i];
         }
 
-        env->ReleaseIntArrayElements(constellations, constellation_array, 0);
-        env->ReleaseIntArrayElements(sv_ids, sv_id_array, 0);
+        env->ReleaseIntArrayElements(constellations, constellation_array, JNI_ABORT);
+        env->ReleaseIntArrayElements(sv_ids, sv_id_array, JNI_ABORT);
 
         return sources;
     }

@@ -28,7 +28,7 @@ import java.util.function.Consumer;
  */
 public final class LelapPolicy {
     private static final LelapPolicy EMPTY = new LelapPolicy(
-            new int[0], new ArraySet<>(), new ArraySet<>(), new ArraySet<>(), new ArraySet<>(),
+            new ArrayMap<>(), new ArraySet<>(), new ArraySet<>(), new ArraySet<>(), new ArraySet<>(),
             new String[0][]);
     private static final int MAX_EVENTS = 512;
     private static final long EVENT_REPEAT_MS = 10 * 60 * 1000;
@@ -36,6 +36,16 @@ public final class LelapPolicy {
     private static volatile LelapPolicy sCurrent = EMPTY;
     /** Strict packages the owner has not opened since they were put to sleep. */
     private static final Set<String> sAsleep = ConcurrentHashMap.newKeySet();
+    /** Sorted appIds of currently asleep strict packages for lock-free wakelock gating. */
+    private static volatile int[] sAsleepAppIds = new int[0];
+    private static final Object sAsleepAppIdsLock = new Object();
+    /** Uptime timestamp of the last wake per package to prevent cold-start reconcile races. */
+    private static final ConcurrentHashMap<String, Long> sWakeTimeMs = new ConcurrentHashMap<>();
+    static final long WAKE_GRACE_MS = 5 * 1000;
+    private static volatile Consumer<String> sOnWake;
+    /** Active User-Initiated Data Transfer Job count per source package. */
+    private static final ConcurrentHashMap<String, Integer> sActiveUij = new ConcurrentHashMap<>();
+    private static volatile Consumer<String> sOnUijEnded;
     /** No-boot packages the owner has explicitly opened at least once in this boot. */
     private static final Set<String> sLaunchedThisBoot = ConcurrentHashMap.newKeySet();
 
@@ -64,7 +74,7 @@ public final class LelapPolicy {
     @GuardedBy("sEventLock")
     private static final ArrayMap<String, Long> sLastEvent = new ArrayMap<>();
 
-    private final int[] mStrictAppIds;
+    private final ArrayMap<String, Integer> mStrictAppIds;
     private final ArraySet<String> mStrict;
     private final ArraySet<String> mNoBoot;
     private final ArraySet<String> mNoChain;
@@ -72,10 +82,10 @@ public final class LelapPolicy {
     /** Pairs of package ("*" for any) and a substring of the job's class or trace tag. */
     private final String[][] mJobs;
 
-    LelapPolicy(int[] strictAppIds, ArraySet<String> strict, ArraySet<String> noBoot,
-            ArraySet<String> noChain, ArraySet<String> push, String[][] jobs) {
+    LelapPolicy(ArrayMap<String, Integer> strictAppIds, ArraySet<String> strict,
+            ArraySet<String> noBoot, ArraySet<String> noChain, ArraySet<String> push,
+            String[][] jobs) {
         mStrictAppIds = strictAppIds;
-        Arrays.sort(mStrictAppIds);
         mStrict = strict;
         mNoBoot = noBoot;
         mNoChain = noChain;
@@ -86,9 +96,65 @@ public final class LelapPolicy {
     static void set(LelapPolicy policy) {
         sCurrent = policy;
         sAsleep.retainAll(policy.mStrict);
+        sWakeTimeMs.keySet().retainAll(policy.mStrict);
         sLaunchedThisBoot.retainAll(policy.mNoBoot);
         sWidgets.keySet().retainAll(policy.mStrict);
         sProviders.keySet().retainAll(policy.mStrict);
+        rebuildAsleepAppIds();
+    }
+
+    private static void rebuildAsleepAppIds() {
+        synchronized (sAsleepAppIdsLock) {
+            final ArrayMap<String, Integer> map = sCurrent.mStrictAppIds;
+            if (sAsleep.isEmpty() || map.isEmpty()) {
+                sAsleepAppIds = new int[0];
+                return;
+            }
+            final int[] ids = new int[sAsleep.size()];
+            int n = 0;
+            for (String pkg : sAsleep) {
+                final Integer appId = map.get(pkg);
+                if (appId != null) ids[n++] = appId;
+            }
+            final int[] trimmed = Arrays.copyOf(ids, n);
+            Arrays.sort(trimmed);
+            sAsleepAppIds = trimmed;
+        }
+    }
+
+    /** Called with the package each time a sleeping strict package wakes. */
+    static void setWakeListener(Consumer<String> listener) {
+        sOnWake = listener;
+    }
+
+    /** Called with the package when its last active User-Initiated Job finishes. */
+    static void setUijEndedListener(Consumer<String> listener) {
+        sOnUijEnded = listener;
+    }
+
+    static boolean inWakeGrace(String pkg) {
+        final Long wakeMs = sWakeTimeMs.get(pkg);
+        return wakeMs != null && (SystemClock.uptimeMillis() - wakeMs) < WAKE_GRACE_MS;
+    }
+
+    /** True while the package has at least one active User-Initiated Data Transfer Job. */
+    public static boolean hasActiveUij(String pkg) {
+        return pkg != null && sActiveUij.containsKey(pkg);
+    }
+
+    /** Tracks start/stop of User-Initiated Jobs so active uploads/downloads outlive Share sheets. */
+    public static void noteUserInitiatedJob(String pkg, boolean active) {
+        if (pkg == null) return;
+        if (active) {
+            sActiveUij.merge(pkg, 1, Integer::sum);
+        } else {
+            final Integer remaining = sActiveUij.compute(pkg,
+                    (k, v) -> (v == null || v <= 1) ? null : v - 1);
+            if (remaining == null) {
+                final Consumer<String> listener = sOnUijEnded;
+                if (listener != null) listener.accept(pkg);
+            }
+        }
     }
 
     static void setProviders(String pkg, Set<String> components) {
@@ -146,12 +212,25 @@ public final class LelapPolicy {
     }
 
     static void sleep(String pkg) {
-        sAsleep.add(pkg);
+        sWakeTimeMs.remove(pkg);
+        if (sAsleep.add(pkg)) {
+            rebuildAsleepAppIds();
+        }
     }
 
     static void wake(String pkg) {
-        sAsleep.remove(pkg);
         sWindowEnd.remove(pkg);
+        if (sAsleep.remove(pkg)) {
+            markAwake(pkg);
+        }
+    }
+
+    private static void markAwake(String pkg) {
+        sWindowEnd.remove(pkg);
+        sWakeTimeMs.put(pkg, SystemClock.uptimeMillis());
+        rebuildAsleepAppIds();
+        final Consumer<String> listener = sOnWake;
+        if (listener != null) listener.accept(pkg);
     }
 
     /**
@@ -167,7 +246,7 @@ public final class LelapPolicy {
             sLaunchedThisBoot.add(pkg);
         }
         if (!sAsleep.isEmpty() && sAsleep.remove(pkg)) {
-            sWindowEnd.remove(pkg);
+            markAwake(pkg);
         }
     }
 
@@ -270,13 +349,13 @@ public final class LelapPolicy {
         return p.mNoChain.contains(targetPkg);
     }
 
-    /** A strict app keeps a partial wakelock only while it is in front or runs a foreground service. */
+    /** A sleeping strict app keeps a partial wakelock only while it is in front or runs an FGS. */
     public static boolean wakeLockBlocked(int appId, int procState) {
-        final int[] strict = sCurrent.mStrictAppIds;
-        return strict.length != 0
+        final int[] asleep = sAsleepAppIds;
+        return asleep.length != 0
                 && procState != ActivityManager.PROCESS_STATE_NONEXISTENT
                 && procState > ActivityManager.PROCESS_STATE_BOUND_FOREGROUND_SERVICE
-                && Arrays.binarySearch(strict, appId) >= 0;
+                && Arrays.binarySearch(asleep, appId) >= 0;
     }
 
     /**
@@ -302,8 +381,9 @@ public final class LelapPolicy {
             case "next-activity":
             case "next-top-activity":
             case "top-activity":
-                sAsleep.remove(pkg);
-                sWindowEnd.remove(pkg);
+                if (sAsleep.remove(pkg)) {
+                    markAwake(pkg);
+                }
                 return false;
             case "broadcast":
             case "content provider":
@@ -323,9 +403,9 @@ public final class LelapPolicy {
 
     public static boolean pushBlocked(String pkg, String action) {
         final LelapPolicy p = sCurrent;
-        if (p.mPush.isEmpty() && p.mStrict.isEmpty()) return false;
+        if (p.mPush.isEmpty() && sAsleep.isEmpty()) return false;
         if (!"com.google.android.c2dm.intent.RECEIVE".equals(action)) return false;
-        if (!p.mPush.contains(pkg) && !p.mStrict.contains(pkg)) return false;
+        if (!p.mPush.contains(pkg) && !sAsleep.contains(pkg)) return false;
         note("push", pkg, "");
         return true;
     }

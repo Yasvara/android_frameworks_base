@@ -47,6 +47,7 @@ public class CpuTimeInStateCollector extends CpuPowerStatsCollector {
     private static final long NANOS_PER_MILLIS = 1000000;
     private static final int DEFAULT_CPU_POWER_BRACKETS = 3;
     private static final int DEFAULT_CPU_POWER_BRACKETS_PER_ENERGY_CONSUMER = 2;
+    private static final int BATCH_INITIAL_UID_CAPACITY = 256;
 
     interface Injector {
         Handler getHandler();
@@ -79,7 +80,9 @@ public class CpuTimeInStateCollector extends CpuPowerStatsCollector {
     private long[] mCpuTimeByScalingStep;
     private long[] mTempCpuTimeByScalingStep;
     private long[] mTempUidStats;
+    private long[] mBatchBuf;
     private final SparseArray<UidStats> mUidStats = new SparseArray<>();
+    private final SparseArray<long[]> mOwnerStatsBuffers = new SparseArray<>();
     private boolean mIsPerUidTimeInStateSupported;
     private PowerStats.Descriptor mPowerStatsDescriptor;
     // Reusable instance
@@ -133,7 +136,9 @@ public class CpuTimeInStateCollector extends CpuPowerStatsCollector {
                 /* stateStatsArrayLength */ 0, mLayout.getUidStatsArrayLength(), extras);
         mCpuPowerStats = new PowerStats(mPowerStatsDescriptor);
 
-        mTempUidStats = new long[mLayout.getCpuPowerBracketCount()];
+        final int bracketCount = mLayout.getCpuPowerBracketCount();
+        mTempUidStats = new long[bracketCount];
+        mBatchBuf = new long[1 + BATCH_INITIAL_UID_CAPACITY * (1 + bracketCount)];
 
         mIsInitialized = true;
         return true;
@@ -335,9 +340,19 @@ public class CpuTimeInStateCollector extends CpuPowerStatsCollector {
         mCpuPowerStats.uidStats.clear();
 
         // TODO(b/305120724): additionally retrieve time-in-cluster for each CPU cluster
-        long newTimestampNanos = mKernelCpuStatsReader.readCpuStats(this::processUidStats,
-                mLayout.getScalingStepToPowerBracketMap(), mLastUpdateTimestampNanos,
-                mTempCpuTimeByScalingStep, mTempUidStats);
+        final int powerBracketCount = mLayout.getCpuPowerBracketCount();
+        long newTimestampNanos = mKernelCpuStatsReader.readCpuStatsBatch(
+                this::processUidDelta, mLayout.getScalingStepToPowerBracketMap(),
+                mLastUpdateTimestampNanos, mTempCpuTimeByScalingStep, mBatchBuf,
+                powerBracketCount);
+        final int packedUidCount = (int) mBatchBuf[0];
+        final int recordStride = 1 + powerBracketCount;
+        int offset = 1;
+        for (int i = 0; i < packedUidCount; i++) {
+            final int uid = (int) mBatchBuf[offset];
+            mergeUidDelta(uid, mBatchBuf, offset + 1, powerBracketCount);
+            offset += recordStride;
+        }
         for (int step = mLayout.getCpuScalingStepCount() - 1; step >= 0; step--) {
             mLayout.setTimeByScalingStep(mCpuPowerStats.stats, step,
                     mTempCpuTimeByScalingStep[step] - mCpuTimeByScalingStep[step]);
@@ -365,6 +380,34 @@ public class CpuTimeInStateCollector extends CpuPowerStatsCollector {
     interface KernelCpuStatsCallback {
         @Keep // Called from native
         void processUidStats(int uid, long[] timeByPowerBracket);
+    }
+
+    private void processUidDelta(int uid, long[] deltaByPowerBracket) {
+        mergeUidDelta(uid, deltaByPowerBracket, 0, mLayout.getCpuPowerBracketCount());
+    }
+
+    private void mergeUidDelta(int uid, long[] deltas, int offset, int powerBracketCount) {
+        final int ownerUid = mUidResolver.getOwnerUid(uid);
+        long[] ownerStats = mCpuPowerStats.uidStats.get(ownerUid);
+        if (ownerStats == null) {
+            ownerStats = mOwnerStatsBuffers.get(ownerUid);
+            if (ownerStats == null) {
+                ownerStats = new long[mLayout.getUidStatsArrayLength()];
+                mOwnerStatsBuffers.put(ownerUid, ownerStats);
+            } else {
+                Arrays.fill(ownerStats, 0);
+            }
+            for (int bracket = 0; bracket < powerBracketCount; bracket++) {
+                mLayout.setUidTimeByPowerBracket(ownerStats, bracket, deltas[offset + bracket]);
+            }
+            mCpuPowerStats.uidStats.put(ownerUid, ownerStats);
+        } else {
+            for (int bracket = 0; bracket < powerBracketCount; bracket++) {
+                mLayout.setUidTimeByPowerBracket(ownerStats, bracket,
+                        mLayout.getUidTimeByPowerBracket(ownerStats, bracket)
+                                + deltas[offset + bracket]);
+            }
+        }
     }
 
     private void processUidStats(int uid, long[] timeByPowerBracket) {
@@ -406,6 +449,10 @@ public class CpuTimeInStateCollector extends CpuPowerStatsCollector {
     protected void onUidRemoved(int uid) {
         super.onUidRemoved(uid);
         mUidStats.remove(uid);
+        mOwnerStatsBuffers.remove(uid);
+        if (mKernelCpuStatsReader != null) {
+            mKernelCpuStatsReader.removeUid(uid);
+        }
     }
 
     /**
@@ -423,11 +470,28 @@ public class CpuTimeInStateCollector extends CpuPowerStatsCollector {
                     lastUpdateTimestampNanos, outCpuTimeByScalingStep, tempForUidStats);
         }
 
+        protected long readCpuStatsBatch(KernelCpuStatsCallback overflowCallback,
+                int[] scalingStepToPowerBracketMap, long lastUpdateTimestampNanos,
+                long[] outCpuTimeByScalingStep, long[] outBatchBuf, int bracketCount) {
+            return nativeReadCpuStatsBatch(overflowCallback, scalingStepToPowerBracketMap,
+                    lastUpdateTimestampNanos, outCpuTimeByScalingStep, outBatchBuf, bracketCount);
+        }
+
+        protected void removeUid(int uid) {
+            nativeRemoveUid(uid);
+        }
+
         protected native boolean nativeIsSupportedFeature();
 
         protected native long nativeReadCpuStats(KernelCpuStatsCallback callback,
                 int[] scalingStepToPowerBracketMap, long lastUpdateTimestampNanos,
                 long[] outCpuTimeByScalingStep, long[] tempForUidStats);
+
+        protected native long nativeReadCpuStatsBatch(KernelCpuStatsCallback overflowCallback,
+                int[] scalingStepToPowerBracketMap, long lastUpdateTimestampNanos,
+                long[] outCpuTimeByScalingStep, long[] outBatchBuf, int bracketCount);
+
+        protected native void nativeRemoveUid(int uid);
     }
 
     private static class UidStats {

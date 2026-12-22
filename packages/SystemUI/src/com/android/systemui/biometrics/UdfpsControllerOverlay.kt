@@ -360,13 +360,23 @@ constructor(
     fun hide(): Boolean {
         val wasShowing = isShowing
         Log.d(TAG, "hideUdfpsControllerOverlay wasShowing=$wasShowing")
-        overlayTouchView?.apply {
-            if (isDisplayConfigured) {
-                unconfigureDisplay()
+        val wasDisplayConfigured = overlayTouchView?.isDisplayConfigured == true
+        val touchViewToUnconfigure = overlayTouchView
+        if (touchViewToUnconfigure != null && wasDisplayConfigured) {
+            if (UdfpsDedicatedWindowThread.isEnabled) {
+                udfpsUiHandler.post {
+                    if (touchViewToUnconfigure.isDisplayConfigured) {
+                        touchViewToUnconfigure.unconfigureDisplay()
+                    }
+                }
+            } else {
+                touchViewToUnconfigure.unconfigureDisplay()
             }
         }
         udfpsOverlayInteractor.stopHandlingTouches()
-        udfpsDisplayModeProvider.disable(null)
+        if (!wasDisplayConfigured) {
+            udfpsDisplayModeProvider.disable(null)
+        }
         if (wasShowing) {
             udfpsHelper?.removeDimLayer()
         }

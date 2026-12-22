@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: The Yasvara Project
+// SPDX-License-Identifier: Apache-2.0
+
+package {
+    default_applicable_licenses: ["frameworks_base_license"],
+}
+
+rust_ffi_static {
+    name: "libyasvara_gnss_core",
+    crate_name: "yasvara_gnss_core",
+    srcs: ["src/lib.rs"],
+    edition: "2021",
+    no_stdlibs: true,
+    prefer_rlib: true,
+    stdlibs: [
+        "libcore.rust_sysroot",
+        "libcompiler_builtins.rust_sysroot",
+    ],
+    export_include_dirs: ["include"],
+    flags: [
+        "-C", "opt-level=3",
+        "-C", "codegen-units=1",
+        "-D", "warnings",
+    ],
+    arch: {
+        arm64: {
+            flags: [
+                "-C", "target-feature=+crc",
+            ],
+        },
+    },
+}
+
+rust_test_host {
+    name: "libyasvara_gnss_core_test",
+    crate_name: "yasvara_gnss_core",
+    srcs: ["src/lib.rs"],
+    edition: "2021",
+    flags: [
+        "-D", "warnings",
+    ],
+}

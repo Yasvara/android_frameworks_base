@@ -12,6 +12,7 @@ import android.app.ActivityTaskManager;
 import android.app.AppGlobals;
 import android.app.AppOpsManager;
 import android.app.TaskStackListener;
+import android.app.UidObserver;
 import android.app.role.RoleManager;
 import android.appwidget.AppWidgetManager;
 import android.content.BroadcastReceiver;
@@ -48,6 +49,7 @@ import com.android.internal.os.BackgroundThread;
 import com.android.modules.utils.TypedXmlPullParser;
 import com.android.modules.utils.TypedXmlSerializer;
 import com.android.server.LocalServices;
+import com.android.server.am.ActivityManagerService;
 
 import org.xmlpull.v1.XmlPullParser;
 
@@ -61,6 +63,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Keeps chosen apps asleep unless the owner has them open or in Recents, and holds the cuts
@@ -130,6 +133,10 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
     private int mDefaultsVersion;
     private volatile boolean mBooted;
     private volatile boolean mUnlocked;
+    /** Strict packages removed from Recents but deferred from sleep while an FGS or UIJ runs. */
+    private final Set<String> mDeferredSleep = ConcurrentHashMap.newKeySet();
+    /** UIDs corresponding to {@link #mDeferredSleep} for zero-overhead UidObserver filtering. */
+    private final Set<Integer> mDeferredSleepUids = ConcurrentHashMap.newKeySet();
 
     private final Runnable mReconcile = this::reconcileRecents;
     private final Runnable mSleepNfc = this::sleepNfcIfOff;
@@ -445,11 +452,10 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
     @GuardedBy("mLock")
     private void publishLocked() {
         final ArraySet<String> strict = new ArraySet<>(mRules.get(STRICT));
-        final int[] appIds = new int[strict.size()];
-        int n = 0;
+        final ArrayMap<String, Integer> appIds = new ArrayMap<>(strict.size());
         for (String pkg : strict) {
             final ApplicationInfo info = appInfo(pkg);
-            if (info != null) appIds[n++] = UserHandle.getAppId(info.uid);
+            if (info != null) appIds.put(pkg, UserHandle.getAppId(info.uid));
         }
         final ArraySet<String> jobs = mRules.get(JOB);
         final String[][] jobRules = new String[jobs.size()][];
@@ -458,7 +464,7 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
             final int slash = rule.indexOf('/');
             jobRules[i] = new String[] {rule.substring(0, slash), rule.substring(slash + 1)};
         }
-        LelapPolicy.set(new LelapPolicy(Arrays.copyOf(appIds, n), strict,
+        LelapPolicy.set(new LelapPolicy(appIds, strict,
                 new ArraySet<>(mRules.get(NOBOOT)), new ArraySet<>(mRules.get(NOCHAIN)),
                 new ArraySet<>(mRules.get(PUSH)), jobRules));
     }
@@ -500,6 +506,12 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
         mBooted = true;
         LelapPolicy.setWidgetWindowListener(pkg -> mHandler.postDelayed(
                 () -> endWidgetWindow(pkg), LelapPolicy.WIDGET_WINDOW_MS + 500));
+        LelapPolicy.setWakeListener(pkg -> mHandler.post(() -> onPackageWoken(pkg)));
+        LelapPolicy.setUijEndedListener(pkg -> {
+            if (mDeferredSleep.contains(pkg)) {
+                scheduleReconcile();
+            }
+        });
         writeSensorDeny();
         for (String v : rules(COMPONENT)) setComponent(v, true);
         for (String v : rules(PACKAGE)) setPackage(v, true);
@@ -511,7 +523,7 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
                 new AppOpsManager.OnOpChangedInternalListener() {
                     @Override
                     public void onOpChanged(int op, String packageName) {
-                        if (LelapPolicy.isStrict(packageName)) {
+                        if (LelapPolicy.isStrict(packageName) && LelapPolicy.isAsleep(packageName)) {
                             mHandler.post(() -> pinStrict(false));
                         }
                     }
@@ -528,6 +540,31 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
                     scheduleReconcile();
                 }
             });
+        } catch (RemoteException e) {
+            throw e.rethrowFromSystemServer();
+        }
+        try {
+            ActivityManager.getService().registerUidObserver(new UidObserver() {
+                @Override
+                public void onUidStateChanged(int uid, int procState, long procStateSeq,
+                        int capability) {
+                    if (mDeferredSleepUids.isEmpty()
+                            || procState <= ActivityManager.PROCESS_STATE_FOREGROUND_SERVICE) {
+                        return;
+                    }
+                    if (mDeferredSleepUids.contains(uid)) {
+                        scheduleReconcile();
+                    }
+                }
+
+                @Override
+                public void onUidGone(int uid, boolean disabled) {
+                    if (!mDeferredSleepUids.isEmpty() && mDeferredSleepUids.contains(uid)) {
+                        scheduleReconcile();
+                    }
+                }
+            }, ActivityManager.UID_OBSERVER_PROCSTATE | ActivityManager.UID_OBSERVER_GONE,
+                    ActivityManager.PROCESS_STATE_FOREGROUND_SERVICE, mContext.getOpPackageName());
         } catch (RemoteException e) {
             throw e.rethrowFromSystemServer();
         }
@@ -636,6 +673,7 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
             Slog.w(TAG, "Cannot set " + NFC_AWAKE_PROP, e);
         }
         final PackageManager pm = mContext.getPackageManager();
+        final ActivityManagerService ams = getAms();
         for (String pkg : NFC_PACKAGES) {
             try {
                 final int state = pm.getApplicationEnabledSetting(pkg);
@@ -643,6 +681,9 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
                         && state != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
                     pm.setApplicationEnabledSetting(pkg,
                             PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, 0);
+                }
+                if (ams != null) {
+                    ams.startPersistentPackage(pkg);
                 }
             } catch (RuntimeException ignored) {
                 // Package not present on this build.
@@ -664,6 +705,7 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
             // Adapter already asleep or unavailable.
         }
         final PackageManager pm = mContext.getPackageManager();
+        final ActivityManagerService ams = getAms();
         final boolean keepSe = isStrongBoxEnabled();
         for (String pkg : NFC_PACKAGES) {
             if (keepSe && SE_PACKAGE.equals(pkg)) continue;
@@ -672,6 +714,9 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
                 if (state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER) {
                     pm.setApplicationEnabledSetting(pkg,
                             PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER, 0);
+                }
+                if (ams != null) {
+                    ams.stopDisabledPersistentPackage(pkg, USER);
                 }
             } catch (RuntimeException ignored) {
                 // Package not present on this build.
@@ -684,6 +729,11 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
         } catch (RuntimeException e) {
             Slog.w(TAG, "Cannot clear " + NFC_AWAKE_PROP, e);
         }
+    }
+
+    private static ActivityManagerService getAms() {
+        final Object svc = ServiceManager.getService(Context.ACTIVITY_SERVICE);
+        return (svc instanceof ActivityManagerService) ? (ActivityManagerService) svc : null;
     }
 
     private void disableSetupAppsIfProvisioned() {
@@ -729,7 +779,7 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
 
     // Strict apps
 
-    /** Restricts every strict package and takes it off the Doze allowlist. */
+    /** Restricts sleeping strict packages and takes strict packages off the Doze allowlist. */
     private void pinStrict(boolean quiet) {
         if (!mBooted) return;
         final AppOpsManager appOps = mContext.getSystemService(AppOpsManager.class);
@@ -744,8 +794,9 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
         for (String pkg : rules(STRICT)) {
             final ApplicationInfo info = appInfo(pkg);
             if (info == null) continue;
-            if (appOps.unsafeCheckOpRawNoThrow(AppOpsManager.OP_RUN_ANY_IN_BACKGROUND, info.uid,
-                    pkg) != AppOpsManager.MODE_IGNORED) {
+            if (LelapPolicy.isAsleep(pkg)
+                    && appOps.unsafeCheckOpRawNoThrow(AppOpsManager.OP_RUN_ANY_IN_BACKGROUND,
+                            info.uid, pkg) != AppOpsManager.MODE_IGNORED) {
                 appOps.setMode(AppOpsManager.OP_RUN_ANY_IN_BACKGROUND, info.uid, pkg,
                         AppOpsManager.MODE_IGNORED);
                 if (!quiet) LelapPolicy.note("pin", pkg, "background use was re-allowed");
@@ -761,9 +812,31 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
         }
     }
 
-    private void releaseStrict(String pkg) {
+    /** Idempotently aligns OP_RUN_ANY_IN_BACKGROUND with the package's current sleep state. */
+    private void syncBackgroundOp(String pkg, int uid) {
+        if (!mBooted || pkg == null || !LelapPolicy.isStrict(pkg)) return;
+        final int desired = LelapPolicy.isAsleep(pkg)
+                ? AppOpsManager.MODE_IGNORED : AppOpsManager.MODE_ALLOWED;
+        final AppOpsManager appOps = mContext.getSystemService(AppOpsManager.class);
+        if (appOps.unsafeCheckOpRawNoThrow(AppOpsManager.OP_RUN_ANY_IN_BACKGROUND, uid, pkg)
+                != desired) {
+            appOps.setMode(AppOpsManager.OP_RUN_ANY_IN_BACKGROUND, uid, pkg, desired);
+        }
+    }
+
+    private void onPackageWoken(String pkg) {
+        mDeferredSleep.remove(pkg);
         final ApplicationInfo info = appInfo(pkg);
         if (info == null) return;
+        mDeferredSleepUids.remove(info.uid);
+        syncBackgroundOp(pkg, info.uid);
+    }
+
+    private void releaseStrict(String pkg) {
+        mDeferredSleep.remove(pkg);
+        final ApplicationInfo info = appInfo(pkg);
+        if (info == null) return;
+        mDeferredSleepUids.remove(info.uid);
         mContext.getSystemService(AppOpsManager.class).setMode(
                 AppOpsManager.OP_RUN_ANY_IN_BACKGROUND, info.uid, pkg, AppOpsManager.MODE_ALLOWED);
     }
@@ -777,7 +850,11 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
     private void reconcileRecents() {
         if (!mBooted) return;
         final ArraySet<String> strict = rules(STRICT);
-        if (strict.isEmpty()) return;
+        if (strict.isEmpty()) {
+            mDeferredSleep.clear();
+            mDeferredSleepUids.clear();
+            return;
+        }
         final ArraySet<String> recent = new ArraySet<>();
         try {
             for (ActivityManager.RecentTaskInfo task : ActivityTaskManager.getService()
@@ -793,6 +870,7 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
             return;
         }
         final ActivityManagerInternal am = LocalServices.getService(ActivityManagerInternal.class);
+        boolean needGraceRetry = false;
         for (String pkg : strict) {
             final ApplicationInfo info = appInfo(pkg);
             if (info == null) continue;
@@ -804,6 +882,9 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
                 LelapPolicy.wake(pkg);
             }
             if (LelapPolicy.isAsleep(pkg)) {
+                mDeferredSleep.remove(pkg);
+                mDeferredSleepUids.remove(info.uid);
+                syncBackgroundOp(pkg, info.uid);
                 // A widget placed after the app went to sleep, or one that was removed.
                 final boolean stopped = (info.flags & ApplicationInfo.FLAG_STOPPED) != 0;
                 if (widget != null && stopped) {
@@ -815,13 +896,32 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
                 }
                 continue;
             }
-            if (recent.contains(pkg)) continue;
-            // A foreground service the owner started (music, a call) outlives its task.
-            if (am.getUidProcessState(info.uid)
-                    <= ActivityManager.PROCESS_STATE_FOREGROUND_SERVICE) {
+            if (recent.contains(pkg)) {
+                mDeferredSleep.remove(pkg);
+                mDeferredSleepUids.remove(info.uid);
+                syncBackgroundOp(pkg, info.uid);
                 continue;
             }
+            // Protect freshly launched apps before their task lands in Recents.
+            if (LelapPolicy.inWakeGrace(pkg)) {
+                syncBackgroundOp(pkg, info.uid);
+                needGraceRetry = true;
+                continue;
+            }
+            // An FGS (music, call) or User-Initiated Job (Drive upload, Share Sheet) outlives
+            // its task; defer sleep until it completes and catch completion via UidObserver/UIJ.
+            if (am.getUidProcessState(info.uid)
+                    <= ActivityManager.PROCESS_STATE_FOREGROUND_SERVICE
+                    || LelapPolicy.hasActiveUij(pkg)) {
+                mDeferredSleep.add(pkg);
+                mDeferredSleepUids.add(info.uid);
+                syncBackgroundOp(pkg, info.uid);
+                continue;
+            }
+            mDeferredSleep.remove(pkg);
+            mDeferredSleepUids.remove(info.uid);
             LelapPolicy.sleep(pkg);
+            syncBackgroundOp(pkg, info.uid);
             if (widget != null) {
                 kill(info.uid);
             } else {
@@ -829,6 +929,10 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
             }
         }
         if (mUnlocked) LelapPolicy.setWidgetsKnown();
+        if (needGraceRetry) {
+            mHandler.removeCallbacks(mReconcile);
+            mHandler.postDelayed(mReconcile, LelapPolicy.WAKE_GRACE_MS);
+        }
     }
 
     private void stop(String pkg) {

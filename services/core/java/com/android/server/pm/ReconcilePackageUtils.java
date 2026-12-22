@@ -162,7 +162,15 @@ final class ReconcilePackageUtils {
                     // We just determined the app is signed correctly, so bring
                     // over the latest parsed certs.
                 } else {
-                    if (!isSystemPackage && !android.security.yasvara.YasvaraSuperUser
+                    final boolean perSessionSigMigrate =
+                            installRequest.isDifferentSignatureMigration()
+                                    && sharedUserSetting == null && !isSystemPackage;
+                    if (perSessionSigMigrate) {
+                        removeAppKeySetData = true;
+                        Slog.w(TAG, "Per-session different-signature migration for "
+                                + parsedPackage.getPackageName()
+                                + "; clearing KeySet data.");
+                    } else if (!isSystemPackage && !android.security.yasvara.YasvaraSuperUser
                             .isEnabled(android.security.yasvara.YasvaraSuperUser
                                     .KEY_DISABLE_SIGNATURE_VERIFICATION)) {
                         throw new ReconcileFailure(INSTALL_FAILED_UPDATE_INCOMPATIBLE,
@@ -249,60 +257,74 @@ final class ReconcilePackageUtils {
                         }
                     }
                 } catch (PackageManagerException e) {
-                    if (!isSystemPackage && !android.security.yasvara.YasvaraSuperUser
-                            .isEnabled(android.security.yasvara.YasvaraSuperUser
-                                    .KEY_DISABLE_SIGNATURE_VERIFICATION)) {
-                        throw new ReconcileFailure(e);
-                    }
-                    signingDetails = parsedPackage.getSigningDetails();
-
-                    // If the system app is part of a shared user we allow that shared user to
-                    // change
-                    // signatures as well as part of an OTA. We still need to verify that the
-                    // signatures
-                    // are consistent within the shared user for a given boot, so only allow
-                    // updating
-                    // the signatures on the first package scanned for the shared user (i.e. if the
-                    // signaturesChanged state hasn't been initialized yet in SharedUserSetting).
-                    if (sharedUserSetting != null) {
-                        if (sharedUserSetting.signaturesChanged != null
-                                && !PackageManagerServiceUtils.canJoinSharedUserId(
-                                parsedPackage.getPackageName(), parsedPackage.getSigningDetails(),
-                                sharedUserSetting,
-                                PackageManagerServiceUtils.SHARED_USER_ID_JOIN_TYPE_SYSTEM)) {
-                            if (SystemProperties.getInt("ro.product.first_api_level", 0) <= 29) {
-                                // Mismatched signatures is an error and silently skipping system
-                                // packages will likely break the device in unforeseen ways.
-                                // However, we allow the device to boot anyway because, prior to Q,
-                                // vendors were not expecting the platform to crash in this
-                                // situation.
-                                // This WILL be a hard failure on any new API levels after Q.
-                                throw new ReconcileFailure(
-                                        INSTALL_PARSE_FAILED_INCONSISTENT_CERTIFICATES,
-                                        "Signature mismatch for shared user: "
-                                                + sharedUserSetting);
-                            } else {
-                                // Treat mismatched signatures on system packages using a shared
-                                // UID as
-                                // fatal for the system overall, rather than just failing to install
-                                // whichever package happened to be scanned later.
-                                throw new IllegalStateException(
-                                        "Signature mismatch on system package "
-                                                + parsedPackage.getPackageName()
-                                                + " for shared user "
-                                                + sharedUserSetting);
-                            }
+                    final boolean perSessionSigMigrate =
+                            installRequest.isDifferentSignatureMigration()
+                                    && sharedUserSetting == null && !isSystemPackage;
+                    if (perSessionSigMigrate) {
+                        signingDetails = parsedPackage.getSigningDetails();
+                        removeAppKeySetData = true;
+                        Slog.w(TAG, "Reconciling per-session different-signature migration for "
+                                + parsedPackage.getPackageName()
+                                + " (sharedUid=none, KeySets cleared).");
+                    } else {
+                        if (!isSystemPackage && !android.security.yasvara.YasvaraSuperUser
+                                .isEnabled(android.security.yasvara.YasvaraSuperUser
+                                        .KEY_DISABLE_SIGNATURE_VERIFICATION)) {
+                            throw new ReconcileFailure(e);
                         }
+                        if (!isSystemPackage && sharedUserSetting != null) {
+                            throw new ReconcileFailure(e);
+                        }
+                        signingDetails = parsedPackage.getSigningDetails();
 
-                        sharedUserSignaturesChanged = true;
-                        sharedUserSetting.signatures.setSigningDetails(
-                                parsedPackage.getSigningDetails());
-                        sharedUserSetting.signaturesChanged = Boolean.TRUE;
+                        // If the system app is part of a shared user we allow that shared user to
+                        // change
+                        // signatures as well as part of an OTA. We still need to verify that the
+                        // signatures
+                        // are consistent within the shared user for a given boot, so only allow
+                        // updating
+                        // the signatures on the first package scanned for the shared user (i.e. if the
+                        // signaturesChanged state hasn't been initialized yet in SharedUserSetting).
+                        if (sharedUserSetting != null) {
+                            if (sharedUserSetting.signaturesChanged != null
+                                    && !PackageManagerServiceUtils.canJoinSharedUserId(
+                                    parsedPackage.getPackageName(), parsedPackage.getSigningDetails(),
+                                    sharedUserSetting,
+                                    PackageManagerServiceUtils.SHARED_USER_ID_JOIN_TYPE_SYSTEM)) {
+                                if (SystemProperties.getInt("ro.product.first_api_level", 0) <= 29) {
+                                    // Mismatched signatures is an error and silently skipping system
+                                    // packages will likely break the device in unforeseen ways.
+                                    // However, we allow the device to boot anyway because, prior to Q,
+                                    // vendors were not expecting the platform to crash in this
+                                    // situation.
+                                    // This WILL be a hard failure on any new API levels after Q.
+                                    throw new ReconcileFailure(
+                                            INSTALL_PARSE_FAILED_INCONSISTENT_CERTIFICATES,
+                                            "Signature mismatch for shared user: "
+                                                    + sharedUserSetting);
+                                } else {
+                                    // Treat mismatched signatures on system packages using a shared
+                                    // UID as
+                                    // fatal for the system overall, rather than just failing to install
+                                    // whichever package happened to be scanned later.
+                                    throw new IllegalStateException(
+                                            "Signature mismatch on system package "
+                                                    + parsedPackage.getPackageName()
+                                                    + " for shared user "
+                                                    + sharedUserSetting);
+                                }
+                            }
+
+                            sharedUserSignaturesChanged = true;
+                            sharedUserSetting.signatures.setSigningDetails(
+                                    parsedPackage.getSigningDetails());
+                            sharedUserSetting.signaturesChanged = Boolean.TRUE;
+                        }
+                        // File a report about this.
+                        String msg = "System package " + parsedPackage.getPackageName()
+                                + " signature changed; retaining data.";
+                        PackageManagerService.reportSettingsProblem(Log.WARN, msg);
                     }
-                    // File a report about this.
-                    String msg = "System package " + parsedPackage.getPackageName()
-                            + " signature changed; retaining data.";
-                    PackageManagerService.reportSettingsProblem(Log.WARN, msg);
                 } catch (IllegalArgumentException e) {
                     // should never happen: certs matched when checking, but not when comparing
                     // old to new for sharedUser

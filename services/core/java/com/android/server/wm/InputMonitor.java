@@ -272,8 +272,8 @@ final class InputMonitor {
         if (w.mAttrs.isModal()) {
             flags = flags | FLAG_NOT_TOUCH_MODAL;
         }
-        if (LayangCore.isGhostWindow(w)) {
-            // Yasvara: a ghost Layang window lets touches through.
+        if (LayangCore.isInputBlockedWindow(w)) {
+            // Yasvara: a ghost or mini Layang window does not take app touches.
             flags |= FLAG_NOT_TOUCHABLE;
         }
         inputWindowHandle.setLayoutParamsFlags(flags);

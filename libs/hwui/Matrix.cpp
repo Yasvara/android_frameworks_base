@@ -22,6 +22,10 @@
 
 #include <SkMatrix.h>
 
+#ifdef __ANDROID__
+#include <hwui_hotpath_rs.h>
+#endif
+
 #include "Matrix.h"
 
 namespace android {
@@ -375,6 +379,9 @@ void Matrix4::loadRotate(float angle, float x, float y, float z) {
 }
 
 void Matrix4::loadMultiply(const Matrix4& u, const Matrix4& v) {
+#ifdef __ANDROID__
+    hwui_rs_mat4_mul(data, u.data, v.data);
+#else
     for (int i = 0; i < 4; i++) {
         float x = 0;
         float y = 0;
@@ -394,6 +401,7 @@ void Matrix4::loadMultiply(const Matrix4& u, const Matrix4& v) {
         set(i, 2, z);
         set(i, 3, w);
     }
+#endif
 
     mType = kTypeUnknown;
 }
@@ -474,6 +482,9 @@ void Matrix4::mapRect(Rect& r) const {
         return;
     }
 
+#ifdef __ANDROID__
+    hwui_rs_mat4_map_rect_general(data, &r.left, &r.top, &r.right, &r.bottom);
+#else
     float vertices[] = {r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom};
 
     float x, y, z;
@@ -507,6 +518,7 @@ void Matrix4::mapRect(Rect& r) const {
         else if (y > r.bottom)
             r.bottom = y;
     }
+#endif
 }
 
 void Matrix4::decomposeScale(float& sx, float& sy) const {

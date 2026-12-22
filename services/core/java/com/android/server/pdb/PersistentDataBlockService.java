@@ -618,6 +618,14 @@ public class PersistentDataBlockService extends SystemService {
                 return true;
             }
 
+            if ("orange".equals(SystemProperties.get("ro.boot.verifiedbootstate"))) {
+                Slog.w(TAG, "Bootloader is unlocked (orange), defaulting FRP secret");
+                writeFrpMagicAndDefaultSecret();
+                mFrpActive = false;
+                setOldSettingForBackworkCompatibility(mFrpActive);
+                return true;
+            }
+
             Slog.e(TAG, "Did not find valid FRP secret, FRP remains active.");
             return false;
         }

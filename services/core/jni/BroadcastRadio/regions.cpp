@@ -22,6 +22,8 @@
 #include <broadcastradio-utils-1x/Utils.h>
 #include <utils/Log.h>
 
+#include "yasvara_media_hal.h"
+
 namespace android {
 namespace server {
 namespace BroadcastRadio {
@@ -31,159 +33,51 @@ namespace utils = hardware::broadcastradio::utils;
 
 using hardware::hidl_vec;
 
-using V1_0::Band;
 using V1_0::BandConfig;
 using V1_0::Deemphasis;
 using V1_0::Rds;
 
-class RegionalBandDefinition {
-public:
-    std::vector<Region> mRegions;
-    std::vector<Band> mTypes;
-    uint32_t mLowerLimit;
-    uint32_t mUpperLimit;
-    uint32_t mSpacing;
-
-    Deemphasis mFmDeemphasis = {};
-    Rds mFmRds = Rds::NONE;
-
-    bool fitsInsideBand(const BandConfig &bandConfig) const;
-    std::vector<RegionalBandConfig> withConfig(BandConfig bandConfig) const;
-};
-
-static const RegionalBandDefinition kKnownRegionConfigs[] = {
-    {
-        { Region::ITU_1 },
-        { Band::FM },
-        87500,
-        108000,
-        100,
-        Deemphasis::D50,
-        Rds::WORLD,
-    },
-    {
-        { Region::ITU_2 },
-        { Band::FM, Band::FM_HD },
-        87700,
-        107900,
-        200,
-        Deemphasis::D75,
-        Rds::US,
-    },
-    {
-        { Region::OIRT },
-        { Band::FM },
-        65800,
-        74000,
-        10,
-        Deemphasis::D50,
-        Rds::WORLD,
-    },
-    {
-        { Region::JAPAN },
-        { Band::FM },
-        76000,
-        90000,
-        100,
-        Deemphasis::D50,
-        Rds::WORLD,
-    },
-    {
-        { Region::KOREA },
-        { Band::FM },
-        87500,
-        108000,
-        100,
-        Deemphasis::D75,
-        Rds::WORLD,
-    },
-    {  // AM LW
-        { Region::ITU_1, Region::OIRT, Region::JAPAN, Region::KOREA },
-        { Band::AM },
-        153,
-        282,
-        9,
-    },
-    {  // AM MW
-        { Region::ITU_1, Region::OIRT, Region::JAPAN, Region::KOREA },
-        { Band::AM },
-        531,
-        1620,
-        9,
-    },
-    {  // AM SW
-        { Region::ITU_1, Region::OIRT, Region::JAPAN, Region::KOREA },
-        { Band::AM },
-        2300,
-        26100,
-        5,
-    },
-    {  // AM LW ITU2
-        { Region::ITU_2 },
-        { Band::AM, Band::AM_HD },
-        153,
-        279,
-        9,
-    },
-    {  // AM MW ITU2
-        { Region::ITU_2 },
-        { Band::AM, Band::AM_HD },
-        530,
-        1700,
-        10,
-    },
-    {  // AM SW ITU2
-        { Region::ITU_2 },
-        { Band::AM, Band::AM_HD },
-        2300,
-        26100,
-        5,
-    },
-};
-
-bool RegionalBandDefinition::fitsInsideBand(const BandConfig &bandConfig) const {
-    if (std::find(mTypes.begin(), mTypes.end(), bandConfig.type) == mTypes.end()) return false;
-    if (mLowerLimit < bandConfig.lowerLimit) return false;
-    if (mUpperLimit > bandConfig.upperLimit) return false;
-    auto&& spacings = bandConfig.spacings;
-    if (std::find(spacings.begin(), spacings.end(), mSpacing) == spacings.end()) return false;
-    if (utils::isFm(bandConfig.type)) {
-        if (0 == (mFmDeemphasis & bandConfig.ext.fm.deemphasis)) return false;
-    }
-
-    return true;
-}
-
-std::vector<RegionalBandConfig> RegionalBandDefinition::withConfig(BandConfig config) const {
-    config.lowerLimit = mLowerLimit;
-    config.upperLimit = mUpperLimit;
-    config.spacings = hidl_vec<uint32_t>({ mSpacing });
-    if (utils::isFm(config.type)) {
-        auto&& fm = config.ext.fm;
-        fm.deemphasis = mFmDeemphasis;
-        fm.rds = static_cast<Rds>(mFmRds & fm.rds);
-    }
-
-    std::vector<RegionalBandConfig> configs;
-    for (auto region : mRegions) {
-        configs.push_back({region, config});
-    }
-
-    return configs;
-}
-
 std::vector<RegionalBandConfig> mapRegions(const hidl_vec<BandConfig>& bands) {
     ALOGV("%s", __func__);
 
-    std::vector<RegionalBandConfig> out;
+    std::vector<YasvaraRadioBandInput> inputs;
+    inputs.reserve(bands.size());
+    for (const auto& band : bands) {
+        const bool fm = utils::isFm(band.type);
+        inputs.push_back(YasvaraRadioBandInput{
+                .band_type = static_cast<uint32_t>(band.type),
+                .lower_limit = band.lowerLimit,
+                .upper_limit = band.upperLimit,
+                .spacings = band.spacings.data(),
+                .spacings_len = band.spacings.size(),
+                .fm_deemphasis = fm ? static_cast<uint32_t>(band.ext.fm.deemphasis) : 0u,
+                .fm_rds = fm ? static_cast<uint32_t>(band.ext.fm.rds) : 0u,
+        });
+    }
 
-    for (auto&& regionalBand : kKnownRegionConfigs) {
-        for (auto&& tunerBand : bands) {
-            if (regionalBand.fitsInsideBand(tunerBand)) {
-                auto mapped = regionalBand.withConfig(tunerBand);
-                out.insert(out.end(), mapped.begin(), mapped.end());
-            }
+    YasvaraRadioMappedBand stackOut[32];
+    std::vector<YasvaraRadioMappedBand> heapOut;
+    YasvaraRadioMappedBand* outBuf = stackOut;
+    size_t total = yasvara_radio_map_regions(inputs.data(), inputs.size(), outBuf, 32);
+    if (total > 32) {
+        heapOut.resize(total);
+        outBuf = heapOut.data();
+        total = yasvara_radio_map_regions(inputs.data(), inputs.size(), outBuf, total);
+    }
+
+    std::vector<RegionalBandConfig> out;
+    out.reserve(total);
+    for (size_t i = 0; i < total; ++i) {
+        const auto& m = outBuf[i];
+        BandConfig cfg = bands[m.source_band_index];
+        cfg.lowerLimit = m.lower_limit;
+        cfg.upperLimit = m.upper_limit;
+        cfg.spacings = hidl_vec<uint32_t>({m.spacing});
+        if (utils::isFm(cfg.type)) {
+            cfg.ext.fm.deemphasis = static_cast<Deemphasis>(m.fm_deemphasis);
+            cfg.ext.fm.rds = static_cast<Rds>(m.fm_rds);
         }
+        out.push_back({static_cast<Region>(m.region), std::move(cfg)});
     }
 
     ALOGI("Mapped %zu tuner bands to %zu regional bands", bands.size(), out.size());

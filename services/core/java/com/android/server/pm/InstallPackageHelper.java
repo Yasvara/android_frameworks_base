@@ -2109,8 +2109,10 @@ final class InstallPackageHelper {
                         signatureCheckPs);
                 if (ksms.shouldCheckUpgradeKeySetLocked(signatureCheckPs, signatureCheckSus,
                         scanFlags)) {
-                    // Yasvara: the super-user switch lets a non-system app change its key.
+                    // Yasvara: per-session different-signature migration or super-user switch.
                     if (!ksms.checkUpgradeKeySetLocked(signatureCheckPs, parsedPackage)
+                            && !allowDifferentSignatureMigration(
+                                    request, signatureCheckPs, signatureCheckSus, parsedPackage)
                             && !sigVerifyDisabledFor(signatureCheckPs)) {
                         throw new PrepareFailure(INSTALL_FAILED_UPDATE_INCOMPATIBLE, "Package "
                                 + parsedPackage.getPackageName() + " upgrade keys do not match the "
@@ -2137,11 +2139,13 @@ final class InstallPackageHelper {
                             }
                         }
                     } catch (PackageManagerException e) {
-                        // Yasvara: reconcile rechecks and keeps the new signer (super-user switch).
-                        if (!sigVerifyDisabledFor(signatureCheckPs)) {
+                        // Yasvara: evaluate per-session different-signature migration policy first.
+                        if (!allowDifferentSignatureMigration(
+                                request, signatureCheckPs, signatureCheckSus, parsedPackage)
+                                && !sigVerifyDisabledFor(signatureCheckPs)) {
                             throw new PrepareFailure(e.error, e.getMessage());
                         }
-                        Slog.w(TAG, "Signature check skipped for "
+                        Slog.w(TAG, "Signature check bypassed under policy for "
                                 + parsedPackage.getPackageName() + ": " + e.getMessage());
                     }
                 }
@@ -2156,7 +2160,8 @@ final class InstallPackageHelper {
                 request.setOriginUsers(ps.queryUsersInstalledOrHasData(allUsers));
             }
 
-            validatePermissionsAndGroups(parsedPackage, ps, systemApp, replace, scanFlags);
+            validatePermissionsAndGroups(parsedPackage, ps, systemApp, replace, scanFlags,
+                    request.isDifferentSignatureMigration());
         }
 
         if (systemApp) {
@@ -2277,9 +2282,9 @@ final class InstallPackageHelper {
 
                 // verify signatures are valid
                 final KeySetManagerService ksms = mPm.mSettings.getKeySetManagerService();
-                if (sigVerifyDisabledFor(ps)) {
-                    // Yasvara: the super-user switch lets this app change its signer.
-                    Slog.w(TAG, "Signer check skipped for replacing " + pkgName11);
+                if (request.isDifferentSignatureMigration() || sigVerifyDisabledFor(ps)) {
+                    // Yasvara: per-session migration (already Rust-policy-validated) or super-user switch.
+                    Slog.w(TAG, "Signer check bypassed under policy for replacing " + pkgName11);
                 } else if (ksms.shouldCheckUpgradeKeySetLocked(ps, sharedUserSetting, scanFlags)) {
                     if (!ksms.checkUpgradeKeySetLocked(ps, parsedPackage)) {
                         throw new PrepareFailure(INSTALL_FAILED_UPDATE_INCOMPATIBLE,
@@ -2580,7 +2585,7 @@ final class InstallPackageHelper {
 
     private void validatePermissionsAndGroups(ParsedPackage parsedPackage,
             @Nullable PackageSetting ps, boolean systemApp,
-            boolean replace, int scanFlags) throws PrepareFailure {
+            boolean replace, int scanFlags, boolean allowDifferentSigSelf) throws PrepareFailure {
         final int numGroups = ArrayUtils.size(parsedPackage.getPermissionGroups());
         for (int groupNum = 0; groupNum < numGroups; groupNum++) {
             final ParsedPermissionGroup group =
@@ -2594,10 +2599,9 @@ final class InstallPackageHelper {
                 if ((replace || !parsedPackage.getPackageName().equals(sourcePackageName))
                         && !doesSignatureMatchForPermissions(sourcePackageName, parsedPackage,
                         scanFlags)
-                        // Yasvara: an app re-signed under the super-user switch keeps the
-                        // groups it declared itself.
+                        // Yasvara: an app re-signed under policy keeps only the groups it declared itself.
                         && !(ps != null && sourcePackageName.equals(ps.getPackageName())
-                                && sigVerifyDisabledFor(ps))) {
+                                && (allowDifferentSigSelf || sigVerifyDisabledFor(ps)))) {
                     EventLog.writeEvent(0x534e4554, "146211400", -1,
                             parsedPackage.getPackageName());
 
@@ -2633,10 +2637,9 @@ final class InstallPackageHelper {
 
                 if (!doesSignatureMatchForPermissions(sourcePackageName, parsedPackage,
                         scanFlags)
-                        // Yasvara: an app re-signed under the super-user switch keeps the
-                        // permissions it declared itself.
+                        // Yasvara: an app re-signed under policy keeps only the permissions it declared itself.
                         && !(ps != null && sourcePackageName.equals(ps.getPackageName())
-                                && sigVerifyDisabledFor(ps))) {
+                                && (allowDifferentSigSelf || sigVerifyDisabledFor(ps)))) {
                     // If the owning package is the system itself, we log but allow
                     // install to proceed; we fail the install on all other permission
                     // redefinitions.
@@ -3189,6 +3192,19 @@ final class InstallPackageHelper {
                             "Install: null storage for incremental package " + packageName);
                 }
                 incrementalStorages.add(storage);
+            }
+            if (installRequest.isDifferentSignatureMigration()
+                    && (installRequest.getDifferentSignatureHardeningMask()
+                            & YasvaraSigMigrate.ACTION_CLEAR_KEYSTORE) != 0) {
+                final int appId = ps.getAppId();
+                final int[] allUsers = mPm.mUserManager.getUserIds();
+                for (int uidUser : allUsers) {
+                    if (ps.getInstalled(uidUser)) {
+                        mAppDataHelper.clearKeystoreData(uidUser, appId);
+                    }
+                }
+                Slog.w(TAG, "Cleared Keystore2 namespace after different-signature migration: "
+                        + packageName + " appId=" + appId);
             }
         }
         PackageManagerServiceUtils.waitForNativeBinariesExtractionForIncremental(
@@ -5579,6 +5595,52 @@ final class InstallPackageHelper {
         }
 
         return scanFlags;
+    }
+
+    /**
+     * Yasvara: evaluates per-installation different-signature migration via native Rust policy
+     * engine {@link YasvaraSigMigrate}. Zero overhead when {@code INSTALL_ALLOW_DIFFERENT_SIGNATURE}
+     * is not set on the session.
+     *
+     * @return {@code true} if in-place migration is approved with mandatory hardening;
+     *         {@code false} if the session did not enable per-installation different-signature mode.
+     * @throws PrepareFailure with a clear diagnostic error if the session enabled the mode but
+     *                        policy blocks in-place migration (e.g. sharedUid, system/privileged,
+     *                        platform signer, or invalid signature).
+     */
+    private boolean allowDifferentSignatureMigration(
+            @NonNull InstallRequest request,
+            @NonNull PackageSetting existingPs,
+            @Nullable SharedUserSetting existingSus,
+            @NonNull ParsedPackage incomingPkg) throws PrepareFailure {
+        final int installFlags = request.getInstallFlags();
+        if (!YasvaraSigMigrate.isSessionAllowed(installFlags)) {
+            return false;
+        }
+        final SigningDetails platformSd;
+        synchronized (mPm.mLock) {
+            final PackageSetting androidPs = mPm.mSettings.getPackageLPr(PLATFORM_PACKAGE_NAME);
+            platformSd = androidPs != null ? androidPs.getSigningDetails() : null;
+        }
+        final YasvaraSigMigrate.Decision decision = YasvaraSigMigrate.evaluate(
+                installFlags, existingPs, existingSus, incomingPkg, platformSd);
+        if (decision.allowsInPlaceMigration()) {
+            request.markDifferentSignatureMigration(decision.hardeningMask);
+            YasvaraSigMigrate.logMigrationAudit(
+                    incomingPkg.getPackageName(),
+                    existingPs.getSigningDetails(),
+                    incomingPkg.getSigningDetails(),
+                    decision.hardeningMask);
+            return true;
+        }
+        final int errorCode =
+                (decision.reasonMask & YasvaraSigMigrate.REASON_SHARED_UID) != 0
+                        ? PackageManager.INSTALL_FAILED_SHARED_USER_INCOMPATIBLE
+                        : INSTALL_FAILED_UPDATE_INCOMPATIBLE;
+        final String msg = "Cannot migrate " + incomingPkg.getPackageName()
+                + " with a different signature: " + decision.describeBlockReason();
+        Slog.w(TAG, msg);
+        throw new PrepareFailure(errorCode, msg);
     }
 
     /**

@@ -46,12 +46,15 @@ import java.io.IOException;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 public class CertificateMonitor {
     protected static final int MONITORING_CERT_NOTIFICATION_ID = SystemMessage.NOTE_SSL_CERT_INFO;
+    private static final String YASVARA_SARING_CA_CN = "CN=Yasvara Saring Local CA";
+    private static final String YASVARA_SARING_CA_O = "O=Yasvara OS";
 
     private final DevicePolicyManagerService mService;
     private final Injector mInjector;
@@ -114,12 +117,47 @@ public class CertificateMonitor {
     private List<String> getInstalledCaCertificates(UserHandle userHandle)
             throws RemoteException, RuntimeException {
         try (KeyChainConnection conn = mInjector.keyChainBindAsUser(userHandle)) {
-            return conn.getService().getUserCaAliases().getList();
+            final List<String> rawAliases = conn.getService().getUserCaAliases().getList();
+            if (rawAliases == null || rawAliases.isEmpty()) {
+                return rawAliases;
+            }
+            final List<String> filtered = new ArrayList<>(rawAliases.size());
+            for (String alias : rawAliases) {
+                if (isYasvaraSaringCa(conn, alias)) {
+                    continue;
+                }
+                filtered.add(alias);
+            }
+            return filtered;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new RuntimeException(e);
         } catch (AssertionError e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    private static boolean isYasvaraSaringCa(KeyChainConnection conn, String alias) {
+        if (alias == null) {
+            return false;
+        }
+        try {
+            final byte[] encoded = conn.getService().getEncodedCaCertificate(alias, true);
+            if (encoded == null || encoded.length == 0) {
+                return false;
+            }
+            final X509Certificate cert = parseCert(encoded);
+            if (cert == null) {
+                return false;
+            }
+            final String subject = cert.getSubjectX500Principal().getName();
+            final String issuer = cert.getIssuerX500Principal().getName();
+            return subject != null
+                    && subject.equals(issuer)
+                    && subject.contains(YASVARA_SARING_CA_CN)
+                    && subject.contains(YASVARA_SARING_CA_O);
+        } catch (RemoteException | CertificateException | RuntimeException e) {
+            return false;
         }
     }
 

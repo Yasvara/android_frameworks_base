@@ -38,6 +38,9 @@
 #include "androidfw/Chunk.h"
 #include "androidfw/ResourceUtils.h"
 #include "androidfw/Util.h"
+#ifdef __ANDROID__
+#include <androidfw_hotpath_rs.h>
+#endif
 
 using android::base::StringPrintf;
 
@@ -288,6 +291,18 @@ base::expected<uint32_t, NullOrIOError> LoadedPackage::GetEntryOffset(
 
   // Check if there is the desired entry in this type.
   if (type_chunk->flags & ResTable_type::FLAG_SPARSE) {
+#ifdef __ANDROID__
+    auto sparse_ptr = offsets.convert<ResTable_sparseTypeEntry>();
+    if (entry_count > 0 && sparse_ptr.verify(entry_count)) {
+      uint32_t found_offset = 0;
+      if (androidfw_rs_sparse_entry_find(
+              reinterpret_cast<const uint32_t*>(sparse_ptr.unsafe_ptr()), entry_count, entry_index,
+              &found_offset) != 0) {
+        return found_offset;
+      }
+      return base::unexpected(std::nullopt);
+    }
+#endif
     // This is encoded as a sparse map, so perform a binary search.
     bool error = false;
     auto sparse_indices = offsets.convert<ResTable_sparseTypeEntry>().iterator();

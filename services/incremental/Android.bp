@@ -66,6 +66,7 @@ cc_defaults {
         "libprotobuf-cpp-lite",
         "service.incremental.proto",
         "libvold_binder",
+        "libyasvara_incremental_core",
         "libziparchive_for_incfs",
     ],
     shared_libs: [

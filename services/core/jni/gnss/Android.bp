@@ -11,6 +11,10 @@ cc_library_shared {
     name: "libservices.core-gnss",
     defaults: ["libservices.core-gnss-libs"],
 
+    static_libs: [
+        "libyasvara_gnss_core",
+    ],
+
     cflags: [
         "-Wall",
         "-Werror",

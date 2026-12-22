@@ -21,7 +21,7 @@
 #include <nativehelper/ScopedPrimitiveArray.h>
 #include <nativehelper/ScopedUtfChars.h>
 
-#include <set>
+#include "yasvara_display_misc.h"
 
 namespace android {
 
@@ -56,11 +56,9 @@ static void nativeOverrideHdrTypes(JNIEnv* env, jclass clazz, jobject tokenObjec
     ScopedIntArrayRO hdrTypes(env, jHdrTypes);
     size_t numHdrTypes = hdrTypes.size();
 
-    std::vector<ui::Hdr> hdrTypesVector;
-    hdrTypesVector.reserve(numHdrTypes);
-    for (int i = 0; i < numHdrTypes; i++) {
-        hdrTypesVector.push_back(static_cast<ui::Hdr>(hdrTypes[i]));
-    }
+    std::vector<ui::Hdr> hdrTypesVector(numHdrTypes);
+    yasvara_display_copy_i32_neon(reinterpret_cast<int32_t*>(hdrTypesVector.data()),
+                                  hdrTypes.get(), numHdrTypes);
 
     status_t error = SurfaceComposerClient::overrideHdrTypes(token, hdrTypesVector);
     if (error != NO_ERROR) {
@@ -81,8 +79,10 @@ static int nativeSetHdrConversionMode(JNIEnv* env, jclass clazz, jint hdrConvers
         case gui::IHdrConversionConstants::HdrConversionModeAuto: {
             jint* autoHdrOutputTypesArray = env->GetIntArrayElements(autoHdrOutputTypes, 0);
             std::vector<int> autoHdrOutputTypesVector(autoHdrOutputTypesLength);
-            for (int i = 0; i < autoHdrOutputTypesLength; i++) {
-                autoHdrOutputTypesVector[i] = autoHdrOutputTypesArray[i];
+            if (autoHdrOutputTypesLength > 0) {
+                yasvara_display_copy_i32_neon(autoHdrOutputTypesVector.data(),
+                                              autoHdrOutputTypesArray,
+                                              static_cast<size_t>(autoHdrOutputTypesLength));
             }
             env->ReleaseIntArrayElements(autoHdrOutputTypes, autoHdrOutputTypesArray, JNI_ABORT);
             hdrConversionStrategy.set<gui::HdrConversionStrategy::Tag::autoAllowedHdrTypes>(
@@ -108,25 +108,30 @@ static jintArray nativeGetSupportedHdrOutputTypes(JNIEnv* env, jclass clazz) {
     std::vector<gui::HdrConversionCapability> hdrConversionCapabilities;
     SurfaceComposerClient::getHdrConversionCapabilities(&hdrConversionCapabilities);
 
-    // Extract unique HDR output types.
-    std::set<int> hdrOutputTypes;
-    for (const auto& hdrConversionCapability : hdrConversionCapabilities) {
-        // Filter out the value for SDR which is 0.
-        if (hdrConversionCapability.outputType > 0) {
-            hdrOutputTypes.insert(hdrConversionCapability.outputType);
-        }
+    const size_t capCount = hdrConversionCapabilities.size();
+    std::vector<int32_t> rawTypes(capCount);
+    for (size_t i = 0; i < capCount; ++i) {
+        rawTypes[i] = hdrConversionCapabilities[i].outputType;
     }
-    jintArray array = env->NewIntArray(hdrOutputTypes.size());
+    int32_t stackUnique[32];
+    std::vector<int32_t> heapUnique;
+    int32_t* uniqueOut = stackUnique;
+    size_t outCap = 32;
+    if (capCount > outCap) {
+        heapUnique.resize(capCount);
+        uniqueOut = heapUnique.data();
+        outCap = capCount;
+    }
+    const size_t uniqueCount = yasvara_display_collect_unique_hdr_types(
+            rawTypes.data(), nullptr, capCount, false, uniqueOut, outCap);
+    jintArray array = env->NewIntArray(static_cast<jsize>(uniqueCount));
     if (array == nullptr) {
         jniThrowException(env, "java/lang/OutOfMemoryError", nullptr);
         return nullptr;
     }
-    jint* arrayValues = env->GetIntArrayElements(array, 0);
-    size_t index = 0;
-    for (auto hdrOutputType : hdrOutputTypes) {
-        arrayValues[index++] = static_cast<jint>(hdrOutputType);
+    if (uniqueCount > 0) {
+        env->SetIntArrayRegion(array, 0, static_cast<jsize>(uniqueCount), uniqueOut);
     }
-    env->ReleaseIntArrayElements(array, arrayValues, 0);
     return array;
 }
 
@@ -134,24 +139,33 @@ static jintArray nativeGetHdrOutputTypesWithLatency(JNIEnv* env, jclass clazz) {
     std::vector<gui::HdrConversionCapability> hdrConversionCapabilities;
     SurfaceComposerClient::getHdrConversionCapabilities(&hdrConversionCapabilities);
 
-    // Extract unique HDR output types with latency.
-    std::set<int> hdrOutputTypes;
-    for (const auto& hdrConversionCapability : hdrConversionCapabilities) {
-        if (hdrConversionCapability.outputType > 0 && hdrConversionCapability.addsLatency) {
-            hdrOutputTypes.insert(hdrConversionCapability.outputType);
-        }
+    const size_t capCount = hdrConversionCapabilities.size();
+    std::vector<int32_t> rawTypes(capCount);
+    std::vector<uint8_t> rawLatency(capCount);
+    for (size_t i = 0; i < capCount; ++i) {
+        rawTypes[i] = hdrConversionCapabilities[i].outputType;
+        rawLatency[i] = hdrConversionCapabilities[i].addsLatency ? 1 : 0;
     }
-    jintArray array = env->NewIntArray(hdrOutputTypes.size());
+    int32_t stackUnique[32];
+    std::vector<int32_t> heapUnique;
+    int32_t* uniqueOut = stackUnique;
+    size_t outCap = 32;
+    if (capCount > outCap) {
+        heapUnique.resize(capCount);
+        uniqueOut = heapUnique.data();
+        outCap = capCount;
+    }
+    const size_t uniqueCount = yasvara_display_collect_unique_hdr_types(
+            rawTypes.data(), reinterpret_cast<const bool*>(rawLatency.data()), capCount, true,
+            uniqueOut, outCap);
+    jintArray array = env->NewIntArray(static_cast<jsize>(uniqueCount));
     if (array == nullptr) {
         jniThrowException(env, "java/lang/OutOfMemoryError", nullptr);
         return nullptr;
     }
-    jint* arrayValues = env->GetIntArrayElements(array, 0);
-    size_t index = 0;
-    for (auto hdrOutputType : hdrOutputTypes) {
-        arrayValues[index++] = static_cast<jint>(hdrOutputType);
+    if (uniqueCount > 0) {
+        env->SetIntArrayRegion(array, 0, static_cast<jsize>(uniqueCount), uniqueOut);
     }
-    env->ReleaseIntArrayElements(array, arrayValues, 0);
     return array;
 }
 
@@ -172,8 +186,10 @@ static jlongArray nativeGetPhysicalDisplayIds(JNIEnv* env, jclass clazz) {
         return nullptr;
     }
 
-    for (size_t i = 0; i < displayIds.size(); ++i) {
-        values[i] = static_cast<jlong>(displayIds[i].value);
+    if (!displayIds.empty()) {
+        yasvara_display_copy_u64_to_i64(values.get(),
+                                        reinterpret_cast<const uint64_t*>(displayIds.data()),
+                                        displayIds.size());
     }
 
     return values.getJavaArray();

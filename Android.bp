@@ -565,6 +565,10 @@ java_library {
 
 java_library {
     name: "framework-minus-apex",
+    // Disable DEX v41 multi-dex container on framework.jar so legacy native
+    // packers/anti-tamper libs (e.g. DexProtector) that assume begin_ == data_begin_
+    // do not read out-of-bounds on Android 17.
+    no_dex_container: true,
     defaults: [
         "framework-minus-apex-with-libs-defaults",
         "framework-non-updatable-lint-defaults",

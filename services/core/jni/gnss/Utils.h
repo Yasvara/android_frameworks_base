@@ -29,6 +29,7 @@
 #include <nativehelper/JNIHelp.h>
 #include "android_runtime/AndroidRuntime.h"
 #include "android_runtime/Log.h"
+#include <atomic>
 #include "jni.h"
 
 namespace android {
@@ -91,6 +92,9 @@ public:
     // Helper function to call setter on a Java object.
     static void callJavaMethod(JNIEnv* env, jclass clazz, jobject object, const char* method_name,
                                T value);
+    static void callJavaMethodCached(JNIEnv* env, jclass clazz, jobject object,
+                                     std::atomic<jmethodID>* cache, const char* method_name,
+                                     T value);
 
 private:
     static const char* const signature_;
@@ -131,16 +135,31 @@ void JavaMethodHelper<T>::callJavaMethod(JNIEnv* env, jclass clazz, jobject obje
     env->CallVoidMethod(object, method, value);
 }
 
+template <class T>
+void JavaMethodHelper<T>::callJavaMethodCached(JNIEnv* env, jclass clazz, jobject object,
+                                               std::atomic<jmethodID>* cache,
+                                               const char* method_name, T value) {
+    jmethodID method = cache->load(std::memory_order_relaxed);
+    if (__builtin_expect(method == nullptr, 0)) {
+        method = env->GetMethodID(clazz, method_name, signature_);
+        cache->store(method, std::memory_order_relaxed);
+    }
+    env->CallVoidMethod(object, method, value);
+}
+
 class JavaObject {
 public:
     JavaObject(JNIEnv* env, jclass clazz, jmethodID defaultCtor);
     JavaObject(JNIEnv* env, jclass clazz, jmethodID stringCtor, const char* sz_arg_1);
+    JavaObject(JNIEnv* env, jclass clazz, jmethodID stringCtor, jstring jarg_1);
     JavaObject(JNIEnv* env, jclass clazz, jobject object);
 
     virtual ~JavaObject() = default;
 
     template <class T>
     void callSetter(const char* method_name, T value);
+    template <class T>
+    void callSetterCached(std::atomic<jmethodID>* cache, const char* method_name, T value);
     template <class T>
     void callSetter(const char* method_name, T* value, size_t size);
     jobject get() { return object_; }
@@ -156,7 +175,16 @@ void JavaObject::callSetter(const char* method_name, T value) {
     JavaMethodHelper<T>::callJavaMethod(env_, clazz_, object_, method_name, value);
 }
 
-#define SET(setter, value) object.callSetter("set" #setter, (value))
+template <class T>
+void JavaObject::callSetterCached(std::atomic<jmethodID>* cache, const char* method_name, T value) {
+    JavaMethodHelper<T>::callJavaMethodCached(env_, clazz_, object_, cache, method_name, value);
+}
+
+#define SET(setter, value)                                                 \
+    do {                                                                   \
+        static std::atomic<jmethodID> sCachedSetterMid{nullptr};           \
+        object.callSetterCached(&sCachedSetterMid, "set" #setter, (value)); \
+    } while (0)
 
 class ScopedJniThreadAttach {
 public:
@@ -200,7 +228,8 @@ private:
 
 struct ScopedJniString {
     ScopedJniString(JNIEnv* env, jstring javaString) : mEnv(env), mJavaString(javaString) {
-        mNativeString = mEnv->GetStringUTFChars(mJavaString, nullptr);
+        mNativeString = (mJavaString != nullptr) ? mEnv->GetStringUTFChars(mJavaString, nullptr)
+                                                 : nullptr;
     }
 
     ~ScopedJniString() {

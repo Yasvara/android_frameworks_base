@@ -2189,10 +2189,18 @@ public class AppProfiler {
     }
 
     long getCpuTimeForPid(int pid) {
+        final long nativeMs = YasvaraProcStats.nativeGetCpuTimeForPid(pid);
+        if (nativeMs >= 0) {
+            return nativeMs;
+        }
         return mProcessCpuTracker.getCpuTimeForPid(pid);
     }
 
     long getCpuDelayTimeForPid(int pid) {
+        final long nativeMs = YasvaraProcStats.nativeGetCpuDelayTimeForPid(pid);
+        if (nativeMs >= 0) {
+            return nativeMs;
+        }
         return mProcessCpuTracker.getCpuDelayTimeForPid(pid);
     }
 

@@ -5326,6 +5326,10 @@ public class AppOpsService extends IAppOpsService.Stub {
         if (SamarHooks.restrictsOp(code, uid)) {
             return true;
         }
+        if (com.android.server.yasvara.privacy.YasvaraPrivacyPolicy.isOpIgnored(
+                packageName, code)) {
+            return true;
+        }
         if (!ArrayUtils.contains(OPS_RESTRICTED_ON_SUSPEND, code)) {
             return false;
         }

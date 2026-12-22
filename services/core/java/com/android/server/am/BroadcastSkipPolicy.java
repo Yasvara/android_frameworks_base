@@ -104,6 +104,10 @@ public class BroadcastSkipPolicy {
                 info.activityInfo.name);
         final int receiverUid = info.activityInfo.getUid();
 
+        if (com.android.server.yasvara.privacy.YasvaraPrivacyPolicy.isBroadcastDropped(
+                r.intent.getAction())) {
+            return "YasvaraPrivacy: broadcast " + r.intent.getAction() + " is dropped";
+        }
         if (com.android.server.yasvara.lelap.LelapPolicy.pushBlocked(
                 component.getPackageName(), r.intent.getAction())) {
             return "Lelap: push to " + component.getPackageName() + " is cut";

@@ -41,7 +41,7 @@ void GnssBatching_class_init_once(JNIEnv* env, jclass clazz) {
 
 Status GnssBatchingCallbackAidl::gnssLocationBatchCb(
         const std::vector<android::hardware::gnss::GnssLocation>& locations) {
-    GnssBatchingCallbackUtil::gnssLocationBatchCbImpl(hidl_vec<GnssLocationAidl>(locations));
+    GnssBatchingCallbackUtil::gnssLocationBatchCbImpl(locations);
     return Status::ok();
 }
 

@@ -39,6 +39,7 @@
 #include <unordered_set>
 
 #include "dataloader.h"
+#include "yasvara_pm_dataloader.h"
 
 // #define VERBOSE_READ_LOGS
 
@@ -63,10 +64,7 @@ using MagicType = uint32_t;
 static constexpr int BUFFER_SIZE = 256 * 1024;
 static constexpr int BLOCKS_COUNT = BUFFER_SIZE / INCFS_DATA_FILE_BLOCK_SIZE;
 
-static constexpr int COMMAND_SIZE = 4 + 2 + 2 + 4; // bytes
-static constexpr int HEADER_SIZE = 2 + 1 + 1 + 4 + 2; // bytes
 static constexpr std::string_view OKAY = "OKAY"sv;
-static constexpr MagicType INCR = 0x52434e49; // BE INCR
 
 static constexpr auto PollTimeoutMs = 5000;
 static constexpr auto TraceTagCheckInterval = 1s;
@@ -100,36 +98,15 @@ const JniIds& jniIds(JNIEnv* env) {
     return ids;
 }
 
-struct BlockHeader {
-    FileIdx fileIdx = -1;
-    BlockType blockType = -1;
-    CompressionType compressionType = -1;
-    BlockIdx blockIdx = -1;
-    BlockSize blockSize = -1;
-} __attribute__((packed));
-
-static_assert(sizeof(BlockHeader) == HEADER_SIZE);
-
 static constexpr RequestType EXIT = 0;
 static constexpr RequestType BLOCK_MISSING = 1;
 static constexpr RequestType PREFETCH = 2;
 
-struct RequestCommand {
-    MagicType magic;
-    RequestType requestType;
-    FileIdx fileIdx;
-    BlockIdx blockIdx;
-} __attribute__((packed));
-
-static_assert(COMMAND_SIZE == sizeof(RequestCommand));
-
 static bool sendRequest(int fd, RequestType requestType, FileIdx fileIdx = -1,
                         BlockIdx blockIdx = -1) {
-    const RequestCommand command{.magic = INCR,
-                                 .requestType = static_cast<int16_t>(be16toh(requestType)),
-                                 .fileIdx = static_cast<int16_t>(be16toh(fileIdx)),
-                                 .blockIdx = static_cast<int32_t>(be32toh(blockIdx))};
-    return android::base::WriteFully(fd, &command, sizeof(command));
+    uint8_t command[YASVARA_PM_COMMAND_SIZE];
+    yasvara_pm_encode_request_command(requestType, fileIdx, blockIdx, command);
+    return android::base::WriteFully(fd, command, sizeof(command));
 }
 
 static bool readChunk(int fd, std::vector<uint8_t>& data) {
@@ -145,7 +122,6 @@ static bool readChunk(int fd, std::vector<uint8_t>& data) {
     return android::base::ReadFully(fd, data.data(), data.size());
 }
 
-BlockHeader readHeader(std::span<uint8_t>& data);
 
 static inline int32_t readLEInt32(borrowed_fd fd) {
     int32_t result;
@@ -175,19 +151,7 @@ static inline int32_t skipIdSigHeaders(borrowed_fd fd) {
 }
 
 static inline IncFsSize verityTreeSizeForFile(IncFsSize fileSize) {
-    constexpr int SHA256_DIGEST_SIZE = 32;
-    constexpr int digest_size = SHA256_DIGEST_SIZE;
-    constexpr int hash_per_block = INCFS_DATA_FILE_BLOCK_SIZE / digest_size;
-
-    IncFsSize total_tree_block_count = 0;
-
-    auto block_count = 1 + (fileSize - 1) / INCFS_DATA_FILE_BLOCK_SIZE;
-    auto hash_block_count = block_count;
-    while (hash_block_count > 1) {
-        hash_block_count = (hash_block_count + hash_per_block - 1) / hash_per_block;
-        total_tree_block_count += hash_block_count;
-    }
-    return total_tree_block_count * INCFS_DATA_FILE_BLOCK_SIZE;
+    return static_cast<IncFsSize>(yasvara_pm_verity_tree_size(static_cast<int64_t>(fileSize)));
 }
 
 enum MetadataMode : int8_t {
@@ -360,7 +324,10 @@ static OnTraceChanged& onTraceChanged() {
 
 class PMSCDataLoader : public android::dataloader::DataLoader {
 public:
-    PMSCDataLoader(JavaVM* jvm) : mJvm(jvm) { CHECK(mJvm); }
+    PMSCDataLoader(JavaVM* jvm) : mJvm(jvm) {
+        CHECK(mJvm);
+        yasvara_pm_file_set_init(&mRequestedFiles);
+    }
     ~PMSCDataLoader() {
         onTraceChanged().unregisterCallback(this);
         if (mReceiverThread.joinable()) {
@@ -624,7 +591,7 @@ private:
             ALOGE("Failed to receive OKAY. Abort. Error %d", errno);
             return false;
         }
-        if (std::string_view(okay_buf, OKAY.size()) != OKAY) {
+        if (!yasvara_pm_is_okay_handshake(reinterpret_cast<const uint8_t*>(okay_buf))) {
             ALOGE("Received '%.*s', expecting '%.*s'", (int)OKAY.size(), okay_buf, (int)OKAY.size(),
                   OKAY.data());
             return false;
@@ -672,9 +639,9 @@ private:
                       android::incfs::toString(fileId).c_str());
                 continue;
             }
-            if (mRequestedFiles.insert(fileIdx).second &&
+            if (yasvara_pm_file_set_insert(&mRequestedFiles, fileIdx) &&
                 !sendRequest(mOutFd, PREFETCH, fileIdx, blockIdx)) {
-                mRequestedFiles.erase(fileIdx);
+                yasvara_pm_file_set_erase(&mRequestedFiles, fileIdx);
             }
             sendRequest(mOutFd, BLOCK_MISSING, fileIdx, blockIdx);
         }
@@ -813,9 +780,13 @@ private:
             }
             auto remainingData = std::span(data);
             while (!remainingData.empty()) {
-                auto header = readHeader(remainingData);
-                if (header.fileIdx == -1 && header.blockType == 0 && header.compressionType == 0 &&
-                    header.blockIdx == 0 && header.blockSize == 0) {
+                YasvaraPmBlockHeader header{};
+                const int32_t hdrStatus = yasvara_pm_decode_block_header(
+                        remainingData.data(), remainingData.size(), &header);
+                if (remainingData.size() >= YASVARA_PM_HEADER_SIZE) {
+                    remainingData = remainingData.subspan(YASVARA_PM_HEADER_SIZE);
+                }
+                if (hdrStatus == YASVARA_PM_HDR_STOP) {
                     ALOGI("Stop command received. Sending exit command (remaining bytes: %d).",
                           int(remainingData.size()));
 
@@ -823,17 +794,17 @@ private:
                     mStopReceiving = true;
                     break;
                 }
-                if (header.fileIdx < 0 || header.blockSize <= 0 || header.blockType < 0 ||
-                    header.compressionType < 0 || header.blockIdx < 0) {
+                if (hdrStatus != YASVARA_PM_HDR_OK ||
+                    remainingData.size() < static_cast<size_t>(header.block_size)) {
                     ALOGE("Invalid header received. Abort.");
                     mStopReceiving = true;
                     break;
                 }
 
-                const FileIdx fileIdx = header.fileIdx;
+                const FileIdx fileIdx = header.file_idx;
                 const android::dataloader::FileId fileId = convertFileIndexToFileId(mode, fileIdx);
                 if (!android::incfs::isValidFileId(fileId)) {
-                    ALOGE("Unknown data destination for file ID %d. Ignore.", header.fileIdx);
+                    ALOGE("Unknown data destination for file ID %d. Ignore.", header.file_idx);
                     continue;
                 }
 
@@ -841,7 +812,7 @@ private:
                 if (writeFd < 0) {
                     writeFd.reset(this->mIfs->openForSpecialOps(fileId).release());
                     if (writeFd < 0) {
-                        ALOGE("Failed to open file %d for writing (%d). Abort.", header.fileIdx,
+                        ALOGE("Failed to open file %d for writing (%d). Abort.", header.file_idx,
                               -writeFd);
                         break;
                     }
@@ -849,14 +820,14 @@ private:
 
                 const auto inst = IncFsDataBlock{
                         .fileFd = writeFd,
-                        .pageIndex = static_cast<IncFsBlockIndex>(header.blockIdx),
-                        .compression = static_cast<IncFsCompressionKind>(header.compressionType),
-                        .kind = static_cast<IncFsBlockKind>(header.blockType),
-                        .dataSize = static_cast<uint16_t>(header.blockSize),
+                        .pageIndex = static_cast<IncFsBlockIndex>(header.block_idx),
+                        .compression = static_cast<IncFsCompressionKind>(header.compression_type),
+                        .kind = static_cast<IncFsBlockKind>(header.block_type),
+                        .dataSize = static_cast<uint16_t>(header.block_size),
                         .data = (const char*)remainingData.data(),
                 };
                 instructions.push_back(inst);
-                remainingData = remainingData.subspan(header.blockSize);
+                remainingData = remainingData.subspan(header.block_size);
             }
             writeInstructions(instructions);
         }
@@ -878,30 +849,13 @@ private:
     }
 
     FileIdx convertFileIdToFileIndex(android::dataloader::FileId fileId) {
-        // FileId has format '\2FileIdx'.
-        const char* meta = (const char*)&fileId;
-
-        int8_t mode = *meta;
-        if (mode != DATA_ONLY_STREAMING && mode != STREAMING) {
-            return -1;
-        }
-
-        int fileIdx;
-        auto res = std::from_chars(meta + 1, meta + sizeof(fileId), fileIdx);
-        if (res.ec != std::errc{} || fileIdx < std::numeric_limits<FileIdx>::min() ||
-            fileIdx > std::numeric_limits<FileIdx>::max()) {
-            return -1;
-        }
-
-        return FileIdx(fileIdx);
+        return yasvara_pm_file_id_to_index(reinterpret_cast<const uint8_t*>(&fileId));
     }
 
     android::dataloader::FileId convertFileIndexToFileId(MetadataMode mode, FileIdx fileIdx) {
         IncFsFileId fileId = {};
-        char* meta = (char*)&fileId;
-        *meta = mode;
-        if (auto [p, ec] = std::to_chars(meta + 1, meta + sizeof(fileId), fileIdx);
-            ec != std::errc()) {
+        if (!yasvara_pm_file_index_to_id(static_cast<int8_t>(mode), fileIdx,
+                                         reinterpret_cast<uint8_t*>(&fileId))) {
             return {};
         }
         return fileId;
@@ -934,8 +888,8 @@ private:
     std::atomic<bool> mReadLogsEnabled = false;
     std::chrono::milliseconds mWaitOnEofInterval{WaitOnEofMinInterval};
     int64_t mLastSerialNo{-1};
-    /** Tracks which files have been requested */
-    std::unordered_set<FileIdx> mRequestedFiles;
+    /** Tracks which files have been requested (NEON i16x8 inline set) */
+    YasvaraPmFileIdxSet mRequestedFiles{};
 };
 
 OnTraceChanged::OnTraceChanged() {
@@ -955,22 +909,6 @@ OnTraceChanged::OnTraceChanged() {
     });
 }
 
-BlockHeader readHeader(std::span<uint8_t>& data) {
-    BlockHeader header;
-    if (data.size() < sizeof(header)) {
-        return header;
-    }
-
-    header.fileIdx = static_cast<FileIdx>(be16toh(*reinterpret_cast<const uint16_t*>(&data[0])));
-    header.blockType = static_cast<BlockType>(data[2]);
-    header.compressionType = static_cast<CompressionType>(data[3]);
-    header.blockIdx = static_cast<BlockIdx>(be32toh(*reinterpret_cast<const uint32_t*>(&data[4])));
-    header.blockSize =
-            static_cast<BlockSize>(be16toh(*reinterpret_cast<const uint16_t*>(&data[8])));
-    data = data.subspan(sizeof(header));
-
-    return header;
-}
 
 static void nativeInitialize(JNIEnv* env, jclass klass) {
     jniIds(env);

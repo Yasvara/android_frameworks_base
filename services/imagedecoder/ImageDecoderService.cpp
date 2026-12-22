@@ -45,7 +45,9 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <cstring>
 #include <utils/MimeType.h>
+#include <yasvara_imagedecoder_core.h>
 
 using namespace aidl::android::graphics;
 using namespace android;
@@ -81,17 +83,21 @@ static std::optional<NinePatchInfo> extractNinePatchInfo(const NinePatchPeeker* 
     };
 
     if (peeker->mHasInsets) {
+        int32_t optical[4];
+        int32_t outline[4];
+        yasvara_imgdec_copy_rect4_neon(peeker->mOpticalInsets, optical);
+        yasvara_imgdec_copy_rect4_neon(peeker->mOutlineInsets, outline);
         info.opticalInsets = {
-            .left = peeker->mOpticalInsets[0],
-            .top = peeker->mOpticalInsets[1],
-            .right = peeker->mOpticalInsets[2],
-            .bottom = peeker->mOpticalInsets[3]
+            .left = optical[0],
+            .top = optical[1],
+            .right = optical[2],
+            .bottom = optical[3]
         };
         info.outlineInsets = {
-            .left = peeker->mOutlineInsets[0],
-            .top = peeker->mOutlineInsets[1],
-            .right = peeker->mOutlineInsets[2],
-            .bottom = peeker->mOutlineInsets[3]
+            .left = outline[0],
+            .top = outline[1],
+            .right = outline[2],
+            .bottom = outline[3]
         };
         info.outlineRadius = peeker->mOutlineRadius;
         info.outlineAlpha = static_cast<int32_t>(peeker->mOutlineAlpha);
@@ -163,21 +169,17 @@ public:
         }
 
         SkCodec::Result result = decoder->decode(nativeBitmap->pixels(), nativeBitmap->rowBytes());
-        int onPartialImageError = 0;
-        switch (result) {
-            case SkCodec::kSuccess:
-                break;
-            case SkCodec::kIncompleteInput:
-                onPartialImageError = static_cast<int32_t>(DecodeException::kSourceIncomplete);
-                break;
-            case SkCodec::kErrorInInput:
-                onPartialImageError = static_cast<int32_t>(DecodeException::kSourceMalformedData);
-                break;
-            default:
-                SkString msg;
-                msg.printf("getPixels failed with error %s", SkCodec::ResultToString(result));
-                return ndk::ScopedAStatus::fromServiceSpecificErrorWithMessage(
-                        static_cast<int32_t>(SandboxError::kInputOutput), msg.c_str());
+        int onPartialImageError = yasvara_imgdec_map_codec_result(
+                static_cast<int32_t>(result), static_cast<int32_t>(SkCodec::kSuccess),
+                static_cast<int32_t>(SkCodec::kIncompleteInput),
+                static_cast<int32_t>(SkCodec::kErrorInInput),
+                static_cast<int32_t>(DecodeException::kSourceIncomplete),
+                static_cast<int32_t>(DecodeException::kSourceMalformedData));
+        if (onPartialImageError < 0) {
+            SkString msg;
+            msg.printf("getPixels failed with error %s", SkCodec::ResultToString(result));
+            return ndk::ScopedAStatus::fromServiceSpecificErrorWithMessage(
+                    static_cast<int32_t>(SandboxError::kInputOutput), msg.c_str());
         }
 
         aidlReturn->onPartialImageError = onPartialImageError;
@@ -308,8 +310,10 @@ public:
         const auto format = codec->getEncodedFormat();
         const char* mimeType = getMimeType(format);
         if (mimeType) {
-            aidlReturn->mimeType = std::string(mimeType);
-            if (std::string(mimeType) == "image/heif" || std::string(mimeType) == "image/avif") {
+            const size_t mimeLen = std::strlen(mimeType);
+            aidlReturn->mimeType.assign(mimeType, mimeLen);
+            if (yasvara_imgdec_is_heif_or_avif_mime(
+                    reinterpret_cast<const uint8_t*>(mimeType), mimeLen)) {
                 // fall back to MediaCodec decoder
                 // (file is closed in SkStream destructor)
                 ALOGI("createDecoder detected heif/avif image, falling back to mediacodec decoder");
@@ -360,14 +364,14 @@ private:
             const ndk::ScopedFileDescriptor& pfd, int64_t offset, int64_t length,
             ndk::ScopedAStatus& outError) {
         int descriptor = pfd.get();
-        if (descriptor < 0) {
+        const int32_t pfdCheck = yasvara_imgdec_validate_pfd_params(descriptor, offset, length);
+        if (pfdCheck == 1) {
             outError = ndk::ScopedAStatus::fromServiceSpecificErrorWithMessage(
                     static_cast<int32_t>(SandboxError::kSourceMalformedData),
                     "Invalid file descriptor");
             return nullptr;
         }
-
-        if (offset < 0) {
+        if (pfdCheck == 2) {
             outError = ndk::ScopedAStatus::fromServiceSpecificErrorWithMessage(
                     static_cast<int32_t>(SandboxError::kSourceMalformedData),
                     "Invalid negative offset");

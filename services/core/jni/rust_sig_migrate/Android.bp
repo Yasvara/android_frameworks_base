@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: The Yasvara Project
+// SPDX-License-Identifier: Apache-2.0
+
+rust_ffi_static {
+    name: "libyasvara_sig_migrate",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "yasvara_sig_migrate",
+    srcs: ["src/lib.rs"],
+    edition: "2021",
+    export_include_dirs: ["include"],
+    no_stdlibs: false,
+    rustlibs: [],
+    flags: [
+        "-D",
+        "warnings",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "codegen-units=1",
+    ],
+    apex_available: [
+        "//apex_available:platform",
+    ],
+}
+
+rust_test_host {
+    name: "libyasvara_sig_migrate_test",
+    crate_name: "yasvara_sig_migrate_test",
+    srcs: ["src/lib.rs"],
+    edition: "2021",
+    test_suites: ["general-tests"],
+    flags: [
+        "-D",
+        "warnings",
+    ],
+}

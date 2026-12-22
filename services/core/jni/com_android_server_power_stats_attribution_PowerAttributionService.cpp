@@ -29,6 +29,12 @@
 #include <vector>
 
 #include "jni.h"
+#include "yasvara_power_bpf.h"
+
+static_assert(sizeof(YasvaraWattsonKey) == sizeof(struct process_key),
+              "YasvaraWattsonKey ABI mismatch");
+static_assert(sizeof(YasvaraWattsonAttrib) == sizeof(struct process_attribution),
+              "YasvaraWattsonAttrib ABI mismatch");
 
 namespace android {
 static const char* SOC_MAP_PATH = "/sys/fs/bpf/wattson/map_wattson_global_soc_map";
@@ -36,7 +42,6 @@ static const char* ATTRIB_MAP_PATH = "/sys/fs/bpf/wattson/map_wattson_process_at
 
 static bpf::BpfMap<uint32_t, struct global_soc_state> gSocMap;
 static android::base::unique_fd gProcessAttributionMapFd;
-static constexpr int KEY_PID_SHIFT = 32;
 
 static jboolean nativeInit(JNIEnv* env, jobject) {
     gSocMap.init(SOC_MAP_PATH);
@@ -82,23 +87,14 @@ static jlongArray nativePollEnergy(JNIEnv* env, jobject) {
         // batch_count items and end of the map was reached during the syscall
         if (res == 0 || err == ENOENT) {
             count += batch_count;
-            for (uint32_t b = 0; b < batch_count; b++) {
-                uint64_t total_energy = 0;
-                uint64_t total_duration = 0;
-                for (int i = 0; i < MAX_CPUS; i++) {
-                    total_energy += values[b][i].energy;
-                    total_duration += values[b][i].duration;
-                }
-
-                uint64_t start_time_ms = keys[b].start_time / 1000000;
-                jlong packed_key = ((jlong)keys[b].tgid << KEY_PID_SHIFT) |
-                        (jlong)(start_time_ms & UINT32_MAX);
-
-                // Flatten data into tuple of: (key, energy, duration)
-                flattened.push_back(packed_key);
-                flattened.push_back((jlong)total_energy);
-                flattened.push_back((jlong)total_duration);
-            }
+            const size_t base = flattened.size();
+            flattened.resize(base + static_cast<size_t>(batch_count) * 3);
+            const size_t written = yasvara_wattson_reduce_batch(
+                    reinterpret_cast<const YasvaraWattsonKey*>(keys),
+                    reinterpret_cast<const YasvaraWattsonAttrib*>(&values[0][0]),
+                    batch_count, MAX_CPUS,
+                    reinterpret_cast<int64_t*>(flattened.data() + base));
+            flattened.resize(base + written);
             in_batch = out_batch;
             in_ptr = &in_batch;
         } else {
@@ -138,26 +134,9 @@ static void nativeSetTopology(JNIEnv* env, jobject, jintArray jCpuToPolicy) {
         soc = read_res.value();
     }
 
-    std::vector<uint32_t> unique_policies;
-    for (int i = 0; i < numCpus; i++) {
-        uint32_t policy = (uint32_t)cpuToPolicy[i];
-        if (std::find(unique_policies.begin(), unique_policies.end(), policy) ==
-            unique_policies.end()) {
-            unique_policies.push_back(policy);
-        }
-    }
-    std::sort(unique_policies.begin(), unique_policies.end());
-
-    for (int i = 0; i < numCpus; i++) {
-        uint32_t raw_policy = (uint32_t)cpuToPolicy[i];
-        auto it = std::find(unique_policies.begin(), unique_policies.end(), raw_policy);
-        uint32_t contiguous_idx = std::distance(unique_policies.begin(), it);
-        if (contiguous_idx >= MAX_POLICIES) {
-            contiguous_idx = MAX_POLICIES - 1;
-        }
-
-        soc.cpu_to_policy[i] = contiguous_idx;
-    }
+    yasvara_wattson_compress_topology(
+            reinterpret_cast<const int32_t*>(cpuToPolicy.get()),
+            static_cast<size_t>(numCpus), MAX_POLICIES, soc.cpu_to_policy);
     soc.initialized = 1;
 
     auto res = gSocMap.writeValue(zero, soc, BPF_ANY);

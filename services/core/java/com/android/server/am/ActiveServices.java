@@ -248,6 +248,7 @@ import android.stats.devicepolicy.DevicePolicyEnums;
 import android.text.TextUtils;
 import android.util.ArrayMap;
 import android.util.ArraySet;
+import com.android.server.yasvara.privacy.YasvaraPrivacyPolicy;
 import android.util.EventLog;
 import android.util.Pair;
 import android.util.PrintWriterPrinter;
@@ -469,6 +470,9 @@ public final class ActiveServices {
      * the client's IServiceConnection.
      */
     final ArrayMap<IBinder, ArrayList<ConnectionRecord>> mServiceConnections = new ArrayMap<>();
+
+    @GuardedBy("mAm")
+    private final ArraySet<IBinder> mYasvaraNoOpConnections = new ArraySet<>();
 
     /**
      * List of services that we have been asked to start,
@@ -4540,6 +4544,39 @@ public final class ActiveServices {
         final boolean matchQuarantined =
                 (flags & Context.BIND_MATCH_QUARANTINED_COMPONENTS) != 0;
 
+        if (service != null && YasvaraPrivacyPolicy.isClearcutNoOpAction(service.getAction())) {
+            final IBinder sinkBinder = YasvaraPrivacyPolicy.getClearcutNoOpBroker();
+            if (sinkBinder != null) {
+                final IBinder connBinder = connection.asBinder();
+                final ComponentName syntheticComponent = service.getComponent() != null
+                        ? service.getComponent()
+                        : new ComponentName("com.google.android.gms",
+                                "com.google.android.gms.clearcut.service.ClearcutLoggerIntentService");
+                if (mYasvaraNoOpConnections.add(connBinder)) {
+                    try {
+                        connBinder.linkToDeath(new IBinder.DeathRecipient() {
+                            @Override
+                            public void binderDied() {
+                                synchronized (mAm) {
+                                    mYasvaraNoOpConnections.remove(connBinder);
+                                }
+                            }
+                        }, 0);
+                    } catch (RemoteException e) {
+                        mYasvaraNoOpConnections.remove(connBinder);
+                        return 0;
+                    }
+                }
+                mAm.mHandler.post(() -> {
+                    try {
+                        connection.connected(syntheticComponent, sinkBinder, null, false);
+                    } catch (RemoteException ignored) {
+                    }
+                });
+                return 1;
+            }
+        }
+
         ProcessRecord attributedApp = null;
         if (sdkSandboxClientAppUid > 0) {
             attributedApp = mAm.getRecordForAppLOSP(sdkSandboxClientApplicationThread);
@@ -5075,6 +5112,9 @@ public final class ActiveServices {
     boolean unbindServiceLocked(IServiceConnection connection, int callingUid, int callingPid) {
         IBinder binder = connection.asBinder();
         if (DEBUG_SERVICE) Slog.v(TAG_SERVICE, "unbindService: conn=" + binder);
+        if (mYasvaraNoOpConnections.remove(binder)) {
+            return true;
+        }
         ArrayList<ConnectionRecord> clist = mServiceConnections.get(binder);
         if (clist == null) {
             Slog.w(TAG, "Unbind failed: could not find connection for "

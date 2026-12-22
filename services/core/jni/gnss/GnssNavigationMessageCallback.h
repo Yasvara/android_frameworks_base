@@ -97,13 +97,11 @@ void GnssNavigationMessageCallbackUtil::gnssNavigationMessageCbImpl(const T& mes
     JNIEnv* env = getJniEnv();
 
     size_t dataLength = message.data.size();
-
-    std::vector<uint8_t> navigationData = message.data;
-    uint8_t* data = &(navigationData[0]);
-    if (dataLength == 0 || data == nullptr) {
-        ALOGE("Invalid Navigation Message found: data=%p, length=%zd", data, dataLength);
+    if (dataLength == 0) {
+        ALOGE("Invalid Navigation Message found: data=nullptr, length=0");
         return;
     }
+    uint8_t* data = const_cast<uint8_t*>(message.data.data());
 
     JavaObject object(env, class_gnssNavigationMessage, method_gnssNavigationMessageCtor);
     SET(Type, static_cast<int32_t>(message.type));

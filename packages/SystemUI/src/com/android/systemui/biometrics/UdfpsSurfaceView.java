@@ -140,7 +140,10 @@ public class UdfpsSurfaceView extends SurfaceView implements SurfaceHolder.Callb
         }
         Canvas canvas = null;
         try {
-            canvas = mHolder.lockHardwareCanvas();
+            canvas = mHolder.lockCanvas();
+            if (canvas == null) {
+                return;
+            }
             mUdfpsIconPressed.setBounds(
                     Math.round(sensorRect.left),
                     Math.round(sensorRect.top),

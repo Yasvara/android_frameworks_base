@@ -201,7 +201,7 @@ public final class LayangCore {
         if (old == null || state == null || old.isInteractive() != state.isInteractive()) {
             effects |= WindowOrganizerController.TRANSACT_EFFECTS_LIFECYCLE;
         }
-        if ((old != null && old.isGhost()) != (state != null && state.isGhost())
+        if (blocksInput(old) != blocksInput(state)
                 && root.getDisplayContent() != null) {
             root.getDisplayContent().getInputMonitor().updateInputWindowsLw(true /* force */);
         }
@@ -418,13 +418,16 @@ public final class LayangCore {
         return (barVisible ? Math.max(stable.top, cutoutTop) : cutoutTop) + pillH;
     }
 
-    /** Windows of a ghost Layang task are not touchable (§4.5). */
-    static boolean isGhostWindow(@NonNull WindowState w) {
+    private static boolean blocksInput(@Nullable LayangTaskState s) {
+        return s != null && (s.isGhost() || s.getMode() == LayangTaskState.MODE_MINI);
+    }
+
+    /** Windows of a ghost or mini Layang task are not touchable (§4.5). */
+    static boolean isInputBlockedWindow(@NonNull WindowState w) {
         if (w.mActivityRecord == null) {
             return false;
         }
-        final LayangTaskState s = getState(w.mActivityRecord);
-        return s != null && s.isGhost();
+        return blocksInput(getState(w.mActivityRecord));
     }
 
     /**

@@ -4363,6 +4363,40 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
                 false /* requireFullPermission */, true /* checkShell */,
                 false /* requirePermissionWhenSameUser */, "set enabled");
 
+        // Yasvara: block non-system callers (e.g., GMS AppDoctor singular or Android 13+ batch
+        // setComponentEnabledSettings) from resurrecting policy-denied telemetry components.
+        if (callingUid >= Process.FIRST_APPLICATION_UID && settings != null && !settings.isEmpty()) {
+            List<ComponentEnabledSetting> allowed = null;
+            final int n = settings.size();
+            for (int i = 0; i < n; i++) {
+                final ComponentEnabledSetting s = settings.get(i);
+                final int st = s.getEnabledState();
+                final boolean tryingToEnable = st != COMPONENT_ENABLED_STATE_DISABLED
+                        && st != COMPONENT_ENABLED_STATE_DISABLED_USER;
+                if (tryingToEnable && s.isComponent()) {
+                    final ComponentName cn = s.getComponentName();
+                    if (cn != null
+                            && com.android.server.yasvara.privacy.YasvaraPrivacyPolicy
+                                    .isComponentDenied(cn.getPackageName(), cn.getClassName())) {
+                        if (allowed == null) {
+                            allowed = new ArrayList<>(n);
+                            for (int j = 0; j < i; j++) allowed.add(settings.get(j));
+                        }
+                        continue;
+                    }
+                }
+                if (allowed != null) {
+                    allowed.add(s);
+                }
+            }
+            if (allowed != null) {
+                if (allowed.isEmpty()) {
+                    return; // Silent no-op: never throw SecurityException on AppDoctor
+                }
+                settings = allowed;
+            }
+        }
+
         if (Flags.avoidPmsLockContention()) {
             final boolean allowedByPermission = mContext.checkCallingOrSelfPermission(
                     android.Manifest.permission.CHANGE_COMPONENT_ENABLED_STATE)

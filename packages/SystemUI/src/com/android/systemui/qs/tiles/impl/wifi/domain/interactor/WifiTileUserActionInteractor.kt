@@ -31,6 +31,7 @@ import com.android.systemui.qs.tiles.dialog.InternetDialogManager
 import com.android.systemui.qs.tiles.impl.satellite.domain.interactor.SatelliteDialogInteractor
 import com.android.systemui.qs.tiles.impl.wifi.domain.model.WifiTileModel
 import com.android.systemui.statusbar.connectivity.AccessPointController
+import com.android.systemui.statusbar.pipeline.shared.ui.model.WifiToggleState
 import com.android.systemui.statusbar.pipeline.wifi.data.repository.WifiRepository
 import javax.inject.Inject
 import kotlin.coroutines.CoroutineContext
@@ -95,7 +96,14 @@ constructor(
                 return@coroutineScope
             }
 
-            if (!wifiRepository.isWifiEnabled.value) {
+            val isEffectivelyEnabled =
+                when (wifiRepository.wifiToggleState.value) {
+                    WifiToggleState.Scanning -> true
+                    WifiToggleState.Pausing -> false
+                    WifiToggleState.Normal -> wifiRepository.isWifiEnabled.value
+                }
+
+            if (!isEffectivelyEnabled) {
                 clickJob =
                     satelliteDialogInteractor.mayStartSatelliteWarningDialog(
                         context,

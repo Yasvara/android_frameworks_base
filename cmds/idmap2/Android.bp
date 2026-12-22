@@ -255,20 +255,13 @@ cc_test {
     },
 }
 
-cc_binary {
-    name: "idmap2",
-    defaults: [
-        "idmap2_defaults",
-    ],
+cc_library_static {
+    name: "libidmap2_ffi",
     host_supported: true,
     srcs: [
-        "idmap2/CommandUtils.cpp",
-        "idmap2/Create.cpp",
-        "idmap2/CreateMultiple.cpp",
-        "idmap2/Dump.cpp",
-        "idmap2/Lookup.cpp",
-        "idmap2/Main.cpp",
+        "rust/ffi/idmap2_ffi.cpp",
     ],
+    export_include_dirs: ["rust/ffi"],
     static_libs: [
         "libidmap2_protos",
     ],
@@ -314,39 +307,156 @@ cc_binary {
             ],
         },
     },
-
 }
 
-cc_binary {
-    name: "idmap2d",
-    defaults: [
-        "idmap2_defaults",
-    ],
-    host_supported: false,
+aidl_interface {
+    name: "idmap2_aidl_interface",
+    unstable: true,
     srcs: [
-        "idmap2d/Idmap2Service.cpp",
-        "idmap2d/Main.cpp",
+        ":idmap2_aidl",
+        ":idmap2_core_aidl",
     ],
-    shared_libs: [
+    backend: {
+        cpp: {
+            enabled: false,
+        },
+        java: {
+            enabled: false,
+        },
+        ndk: {
+            enabled: false,
+        },
+        rust: {
+            enabled: true,
+        },
+    },
+}
+
+rust_library_rlib {
+    name: "libidmap2_rs",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "idmap2_rs",
+    edition: "2021",
+    host_supported: true,
+    srcs: ["rust/src/lib.rs"],
+    features: [
+        "yasvara_hw",
+    ],
+    rustlibs: [
+        "liblibc",
+        "libyasvara_hw",
+    ],
+    static_libs: [
+        "libidmap2_ffi",
+        "libidmap2_protos",
+    ],
+    target: {
+        android: {
+            rustlibs: [
+                "idmap2_aidl_interface-rust",
+                "libandroid_logger",
+                "libbinder_rs",
+                "liblog_rust",
+            ],
+            shared_libs: [
+                "libaconfig_storage_read_api_cc",
+                "libandroidfw",
+                "libbase",
+                "libc++",
+                "libcutils",
+                "libidmap2",
+                "liblog",
+                "libpng",
+                "libprotobuf-cpp-lite",
+                "libutils",
+                "libz",
+                "libziparchive",
+                "server_configurable_flags",
+            ],
+            static_libs: [
+                "android.content.res.flags-aconfig-cc",
+                "libidmap2_policies",
+            ],
+        },
+        host: {
+            static_libs: [
+                "android.content.res.flags-aconfig-cc-host",
+                "libaconfig_storage_read_api_cc",
+                "libandroidfw",
+                "libbase",
+                "libcutils",
+                "libidmap2",
+                "libidmap2_policies",
+                "liblog",
+                "libpng",
+                "libprotobuf-cpp-lite",
+                "libutils",
+                "libziparchive",
+                "server_configurable_flags",
+            ],
+            shared_libs: [
+                "libc++",
+                "libz",
+            ],
+        },
+    },
+}
+
+rust_binary {
+    name: "idmap2",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "idmap2",
+    edition: "2021",
+    host_supported: false,
+    srcs: ["rust/src/bin/idmap2.rs"],
+    rustlibs: [
+        "libidmap2_rs",
+    ],
+}
+
+rust_binary {
+    name: "idmap2d",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "idmap2d",
+    edition: "2021",
+    host_supported: false,
+    srcs: ["rust/src/bin/idmap2d.rs"],
+    rustlibs: [
+        "libidmap2_rs",
+    ],
+    init_rc: ["idmap2d/idmap2d.rc"],
+}
+
+rust_test_host {
+    name: "libidmap2_rs_test",
+    crate_name: "idmap2_rs_test",
+    edition: "2021",
+    srcs: ["rust/src/lib.rs"],
+    rustlibs: [
+        "liblibc",
+    ],
+    static_libs: [
+        "libidmap2_ffi",
+        "libidmap2_protos",
+        "android.content.res.flags-aconfig-cc-host",
         "libaconfig_storage_read_api_cc",
         "libandroidfw",
         "libbase",
-        "libbinder",
         "libcutils",
         "libidmap2",
+        "libidmap2_policies",
         "liblog",
+        "libpng",
         "libprotobuf-cpp-lite",
         "libutils",
         "libziparchive",
         "server_configurable_flags",
     ],
-    static_libs: [
-        "android.content.res.flags-aconfig-cc",
-        "libidmap2_policies",
-        "libidmap2_protos",
-        "libidmap2daidl",
+    shared_libs: [
+        "libc++",
+        "libz",
     ],
-    init_rc: ["idmap2d/idmap2d.rc"],
+    test_suites: ["general-tests"],
 }
 
 cc_library_static {

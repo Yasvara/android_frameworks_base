@@ -70,6 +70,7 @@ int register_android_server_sensor_SensorService(JavaVM* vm, JNIEnv* env);
 int register_android_server_companion_virtual_VirtualDeviceImpl(JNIEnv* env);
 int register_com_android_server_attention_InteractionProviderServiceInternal(JNIEnv* env);
 int register_com_android_server_wm_TaskFpsCallbackController(JNIEnv* env);
+int register_com_android_server_wm_SnapshotPersistNative(JNIEnv* env);
 int register_android_server_yasvara_framefx_FramefxBroker(JNIEnv* env);
 int register_com_android_server_display_DisplayControl(JNIEnv* env);
 int register_com_android_server_SystemClockTime(JNIEnv* env);
@@ -79,6 +80,10 @@ int register_android_server_am_PhantomProcessList(JNIEnv* env);
 int register_android_server_utils_LongMethodTracer(JNIEnv* env);
 int register_android_server_wm_FocusNavigator(JNIEnv* env);
 int register_com_android_internal_os_BpfMapReader(JNIEnv* env);
+int register_com_android_server_am_YasvaraProcStats(JNIEnv* env);
+int register_com_android_server_am_psc_OomAdjusterNative(JNIEnv* env);
+int register_com_android_server_am_YasvaraBroadcastHeap(JNIEnv* env);
+int register_com_android_server_pm_YasvaraSigMigrate(JNIEnv* env);
 
 // Note: Consider adding new JNI entrypoints for optional services to
 // LazyJniRegistrar instead, and relying on lazy registration.
@@ -145,6 +150,7 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void* /* reserved */)
     register_android_server_companion_virtual_VirtualDeviceImpl(env);
     register_com_android_server_attention_InteractionProviderServiceInternal(env);
     register_com_android_server_wm_TaskFpsCallbackController(env);
+    register_com_android_server_wm_SnapshotPersistNative(env);
     register_android_server_yasvara_framefx_FramefxBroker(env);
     register_com_android_server_display_DisplayControl(env);
     register_com_android_server_SystemClockTime(env);
@@ -154,5 +160,9 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void* /* reserved */)
     register_android_server_utils_LongMethodTracer(env);
     register_android_server_wm_FocusNavigator(env);
     register_com_android_internal_os_BpfMapReader(env);
+    register_com_android_server_am_YasvaraProcStats(env);
+    register_com_android_server_am_psc_OomAdjusterNative(env);
+    register_com_android_server_am_YasvaraBroadcastHeap(env);
+    register_com_android_server_pm_YasvaraSigMigrate(env);
     return JNI_VERSION_1_4;
 }

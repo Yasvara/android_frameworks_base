@@ -51,11 +51,12 @@ data class ThumbnailData(
             var thumbnail: Bitmap? = null
             try {
                 thumbnail = snapshot.wrapToBitmap()
-                snapshot.closeBuffer()
             } catch (ex: IllegalArgumentException) {
                 // TODO(b/157562905): Workaround for a crash when we get a snapshot without this
                 // state
                 Log.e(TAG, "Unexpected snapshot without USAGE_GPU_SAMPLED_IMAGE", ex)
+            } finally {
+                snapshot.closeBuffer()
             }
             if (snapshot.densityDpi > 0 && thumbnail?.density != snapshot.densityDpi) {
                 Log.d(

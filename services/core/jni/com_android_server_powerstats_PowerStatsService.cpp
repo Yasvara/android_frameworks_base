@@ -22,6 +22,8 @@
 #include <nativehelper/JNIHelp.h>
 
 #include <log/log.h>
+#include <vector>
+#include "yasvara_power_bpf.h"
 
 using android::hardware::hidl_vec;
 using android::hardware::Return;
@@ -137,13 +139,16 @@ static jobjectArray nativeGetPowerEntityInfo(JNIEnv *env, jclass clazz) {
     }
 
     jobjectArray powerEntityArray = nullptr;
+    std::vector<int32_t> entityIds;
     Return<void> ret = gPowerStatsHalV1_0_ptr->getPowerEntityInfo(
-            [&env, &powerEntityArray](auto infos, auto status) {
+            [&env, &powerEntityArray, &entityIds](auto infos, auto status) {
                 if (status != Status::SUCCESS) {
                     ALOGE("Error getting power entity info");
                 } else {
                     powerEntityArray = env->NewObjectArray(infos.size(), class_PE, nullptr);
+                    entityIds.resize(infos.size());
                     for (int i = 0; i < infos.size(); i++) {
+                        entityIds[i] = static_cast<int32_t>(infos[i].powerEntityId);
                         jstring name = env->NewStringUTF(infos[i].powerEntityName.c_str());
                         jobject powerEntity = env->NewObject(class_PE, method_PE_init);
                         env->SetIntField(powerEntity, field_PE_id, infos[i].powerEntityId);
@@ -159,7 +164,7 @@ static jobjectArray nativeGetPowerEntityInfo(JNIEnv *env, jclass clazz) {
     }
 
     ret = gPowerStatsHalV1_0_ptr
-                  ->getPowerEntityStateInfo({}, [&env, &powerEntityArray](auto infos, auto status) {
+                  ->getPowerEntityStateInfo({}, [&env, &powerEntityArray, &entityIds](auto infos, auto status) {
                       if (status != Status::SUCCESS) {
                           ALOGE("Error getting power entity state info");
                       } else {
@@ -178,16 +183,14 @@ static jobjectArray nativeGetPowerEntityInfo(JNIEnv *env, jclass clazz) {
                                   env->DeleteLocalRef(state);
                               }
 
-                              for (int j = 0; j < env->GetArrayLength(powerEntityArray); j++) {
+                              const int32_t matchIdx = yasvara_power_stats_find_entity_idx(
+                                      entityIds.data(), entityIds.size(),
+                                      static_cast<int32_t>(infos[i].powerEntityId));
+                              if (matchIdx >= 0 && powerEntityArray != nullptr) {
                                   jobject powerEntity =
-                                          env->GetObjectArrayElement(powerEntityArray, j);
-                                  if (env->GetIntField(powerEntity, field_PE_id) ==
-                                      infos[i].powerEntityId) {
-                                      env->SetObjectField(powerEntity, field_PE_states, stateArray);
-                                      env->SetObjectArrayElement(powerEntityArray, j, powerEntity);
-                                      env->DeleteLocalRef(powerEntity);
-                                      break;
-                                  }
+                                          env->GetObjectArrayElement(powerEntityArray, matchIdx);
+                                  env->SetObjectField(powerEntity, field_PE_states, stateArray);
+                                  env->SetObjectArrayElement(powerEntityArray, matchIdx, powerEntity);
                                   env->DeleteLocalRef(powerEntity);
                               }
                               env->DeleteLocalRef(stateArray);
@@ -213,9 +216,9 @@ static jobjectArray nativeGetStateResidency(JNIEnv *env, jclass clazz, jintArray
     hidl_vec<uint32_t> powerEntityIdVector(powerEntityIdCount);
 
     jint *powerEntityIdElements = env->GetIntArrayElements(powerEntityIds, 0);
-    for (int i = 0; i < powerEntityIdCount; i++) {
-        powerEntityIdVector[i] = powerEntityIdElements[i];
-    }
+    (void)yasvara_power_stats_copy_u32_ids(
+            reinterpret_cast<const int32_t *>(powerEntityIdElements),
+            powerEntityIdCount, powerEntityIdVector.data());
     env->ReleaseIntArrayElements(powerEntityIds, powerEntityIdElements, JNI_ABORT);
 
     jobjectArray stateResidencyResultArray = nullptr;
@@ -305,9 +308,9 @@ static jobjectArray nativeReadEnergyMeters(JNIEnv *env, jclass clazz, jintArray 
     hidl_vec<uint32_t> channelIdVector(channelIdCount);
 
     jint *channelIdElements = env->GetIntArrayElements(channelIds, 0);
-    for (int i = 0; i < channelIdCount; i++) {
-        channelIdVector[i] = channelIdElements[i];
-    }
+    (void)yasvara_power_stats_copy_u32_ids(
+            reinterpret_cast<const int32_t *>(channelIdElements),
+            channelIdCount, channelIdVector.data());
     env->ReleaseIntArrayElements(channelIds, channelIdElements, JNI_ABORT);
 
     jobjectArray energyMeasurementArray = nullptr;

@@ -171,6 +171,10 @@ class InstallViewModel(application: Application, val repository: InstallReposito
         repository.initiateInstall()
     }
 
+    fun setAllowDifferentSignature(allow: Boolean, cleanReinstall: Boolean) {
+        repository.setAllowDifferentSignature(allow, cleanReinstall)
+    }
+
     fun abortStaging() {
         repository.abortStaging()
     }

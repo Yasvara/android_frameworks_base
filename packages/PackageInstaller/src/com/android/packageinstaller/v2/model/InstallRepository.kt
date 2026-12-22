@@ -99,6 +99,8 @@ class InstallRepository(private val context: Context) : EventResultPersister.Eve
     private var isTrustedSource = false
     private var isAppUpdating = false
     private var isInstallingRegisteredAppStore = false
+    private var allowDifferentSignature = false
+    private var cleanReinstallOnSigMismatch = false
     private val _stagingResult = MutableLiveData<InstallStage>()
     val stagingResult: LiveData<InstallStage>
         get() = _stagingResult
@@ -895,10 +897,26 @@ class InstallRepository(private val context: Context) : EventResultPersister.Eve
                     packageInstaller.getRegisteredAppStoreInfo(it) }
             } else null
 
+        val sigMismatch = if (isAppUpdating) {
+            YasvaraSignatureDiff.inspect(context, newPackageInfo)
+        } else {
+            null
+        }
+        val sourceApkFile = if (packageUri.scheme == ContentResolver.SCHEME_FILE) {
+            packageUri.path?.let { File(it) }
+        } else {
+            null
+        }
+        val apkDiff = YasvaraApkDiff.inspect(context, newPackageInfo, sourceApkFile, isAppUpdating)
+        allowDifferentSignature = false
+        cleanReinstallOnSigMismatch = false
+
         return InstallUserActionRequired(USER_ACTION_REASON_INSTALL_CONFIRMATION, appSnippet,
             isAppUpdating, existingUpdateOwner, requestedUpdateOwner,
             null, null, registeredAppStoreInfo, isInstallingRegisteredAppStore,
-            packageName = newPackageInfo?.packageName)
+            packageName = newPackageInfo?.packageName,
+            signatureMismatch = sigMismatch,
+            apkDiff = apkDiff)
     }
 
     /**
@@ -1197,6 +1215,11 @@ class InstallRepository(private val context: Context) : EventResultPersister.Eve
         }
     }
 
+    fun setAllowDifferentSignature(allow: Boolean, cleanReinstall: Boolean) {
+        allowDifferentSignature = allow
+        cleanReinstallOnSigMismatch = cleanReinstall
+    }
+
     /**
      * Kick off the installation. Register a broadcast listener to get the result of the
      * installation and commit the staged session here. If the installation was session based,
@@ -1270,7 +1293,58 @@ class InstallRepository(private val context: Context) : EventResultPersister.Eve
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         )
         try {
+            if (cleanReinstallOnSigMismatch && newPackageInfo?.packageName != null) {
+                val targetPkg = newPackageInfo!!.packageName
+                val uninstallAction = "com.android.packageinstaller.YASVARA_CLEAN_REINSTALL_$installId"
+                val receiver = object : android.content.BroadcastReceiver() {
+                    override fun onReceive(ctx: Context, resIntent: Intent) {
+                        try {
+                            context.unregisterReceiver(this)
+                        } catch (_: IllegalArgumentException) {}
+                        val status = resIntent.getIntExtra(
+                            PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE
+                        )
+                        if (status == PackageInstaller.STATUS_SUCCESS) {
+                            try {
+                                val session = packageInstaller.openSession(stagedSessionId)
+                                session.commit(pendingIntent.intentSender)
+                            } catch (e: Exception) {
+                                Log.e(LOG_TAG, "Reinstall commit failed after uninstall", e)
+                                packageInstaller.abandonSession(stagedSessionId)
+                                setStageBasedOnResult(
+                                    PackageInstaller.STATUS_FAILURE,
+                                    PackageManager.INSTALL_FAILED_INTERNAL_ERROR,
+                                    e.message
+                                )
+                            }
+                        } else {
+                            val msg = resIntent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                            packageInstaller.abandonSession(stagedSessionId)
+                            setStageBasedOnResult(
+                                PackageInstaller.STATUS_FAILURE,
+                                PackageManager.INSTALL_FAILED_REPLACE_COULDNT_DELETE,
+                                msg ?: "Could not uninstall existing package $targetPkg"
+                            )
+                        }
+                    }
+                }
+                context.registerReceiver(
+                    receiver,
+                    android.content.IntentFilter(uninstallAction),
+                    Context.RECEIVER_NOT_EXPORTED
+                )
+                val uninstallIntent = Intent(uninstallAction).setPackage(context.packageName)
+                val uninstallPi = PendingIntent.getBroadcast(
+                    context, installId, uninstallIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                )
+                packageInstaller.uninstall(targetPkg, uninstallPi.intentSender)
+                return
+            }
             val session = packageInstaller.openSession(stagedSessionId)
+            if (allowDifferentSignature) {
+                YasvaraSignatureDiff.setAllowDifferentSignature(session, true)
+            }
             session.commit(pendingIntent.intentSender)
         } catch (e: Exception) {
             Log.e(LOG_TAG, "Session $stagedSessionId could not be opened.", e)

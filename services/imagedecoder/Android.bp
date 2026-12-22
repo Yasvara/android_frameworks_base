@@ -55,6 +55,7 @@ cc_library_shared {
         "libhwui_static",
         "libskia",
         "libskia_renderengine",
+        "libyasvara_imagedecoder_core",
     ],
 
     ldflags: [

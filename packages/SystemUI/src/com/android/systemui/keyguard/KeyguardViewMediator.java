@@ -3211,6 +3211,11 @@ public class KeyguardViewMediator implements CoreStartable,
         if (soundId == 0
                 || (SceneContainerFlag.isEnabled()
                         && com.android.systemui.Flags.playKeyguardSoundsInFlexiglass())) return;
+        if (soundId == mLockSoundId
+                && com.android.systemui.yasvara.effects.YasSystemEffectsPolicy
+                        .suppressesStockLockSound()) {
+            return;
+        }
         int lockscreenSoundsEnabled = mSystemSettings.getIntForUser(LOCKSCREEN_SOUNDS_ENABLED, 1,
                 mSelectedUserInteractor.getSelectedUserId());
         if (lockscreenSoundsEnabled == 1) {

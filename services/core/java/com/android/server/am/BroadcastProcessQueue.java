@@ -149,6 +149,11 @@ class BroadcastProcessQueue {
     private @Nullable BroadcastRecord mActive;
 
     /**
+     * SPEC-0064: Slot ID in {@link YasvaraBroadcastHeap}, or {@code -1} if unassigned.
+     */
+    int mYasvaraHeapId = -1;
+
+    /**
      * Receiver actively being dispatched to in this process. This is an index
      * into the {@link BroadcastRecord#receivers} list of {@link #mActive}.
      */

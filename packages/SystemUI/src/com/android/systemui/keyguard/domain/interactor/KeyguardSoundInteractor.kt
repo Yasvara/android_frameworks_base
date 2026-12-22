@@ -44,6 +44,9 @@ constructor(
     }
 
     suspend fun playLockSound() {
+        if (com.android.systemui.yasvara.effects.YasSystemEffectsPolicy.suppressesStockLockSound()) {
+            return
+        }
         playSound { it.lockSoundId }
     }
 

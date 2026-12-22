@@ -25,6 +25,7 @@
 #include <core_jni_helpers.h>
 #include <nativehelper/JNIHelp.h>
 #include <utils/Log.h>
+#include "yasvara_media_hal.h"
 
 namespace android {
 namespace server {
@@ -239,9 +240,7 @@ void ThrowParcelableRuntimeException(JNIEnv *env, const std::string& msg) {
 static JavaRef<jintArray> ArrayFromHal(JNIEnv *env, const hidl_vec<uint32_t>& vec) {
     auto jArr = make_javaref(env, env->NewIntArray(vec.size()));
     auto jArrElements = env->GetIntArrayElements(jArr.get(), nullptr);
-    for (size_t i = 0; i < vec.size(); i++) {
-        jArrElements[i] = vec[i];
-    }
+    yasvara_radio_copy_u32_to_i32(jArrElements, vec.data(), vec.size());
     env->ReleaseIntArrayElements(jArr.get(), jArrElements, 0);
     return jArr;
 }
@@ -249,9 +248,7 @@ static JavaRef<jintArray> ArrayFromHal(JNIEnv *env, const hidl_vec<uint32_t>& ve
 static JavaRef<jlongArray> ArrayFromHal(JNIEnv *env, const hidl_vec<uint64_t>& vec) {
     auto jArr = make_javaref(env, env->NewLongArray(vec.size()));
     auto jArrElements = env->GetLongArrayElements(jArr.get(), nullptr);
-    for (size_t i = 0; i < vec.size(); i++) {
-        jArrElements[i] = vec[i];
-    }
+    yasvara_radio_copy_u64_to_i64(jArrElements, vec.data(), vec.size());
     env->ReleaseLongArrayElements(jArr.get(), jArrElements, 0);
     return jArr;
 }
@@ -339,35 +336,12 @@ hidl_vec<VendorKeyValue> VendorInfoToHal(JNIEnv *env, jobject jInfo) {
 }
 
 static Rds RdsForRegion(bool rds, Region region) {
-    if (!rds) return Rds::NONE;
-
-    switch(region) {
-        case Region::ITU_1:
-        case Region::OIRT:
-        case Region::JAPAN:
-        case Region::KOREA:
-            return Rds::WORLD;
-        case Region::ITU_2:
-            return Rds::US;
-        default:
-            ALOGE("Unexpected region: %d", static_cast<int>(region));
-            return Rds::NONE;
-    }
+    return static_cast<Rds>(yasvara_radio_rds_for_region(rds, static_cast<int32_t>(region)));
 }
 
 static Deemphasis DeemphasisForRegion(Region region) {
-    switch(region) {
-        case Region::KOREA:
-        case Region::ITU_2:
-            return Deemphasis::D75;
-        case Region::ITU_1:
-        case Region::OIRT:
-        case Region::JAPAN:
-            return Deemphasis::D50;
-        default:
-            ALOGE("Unexpected region: %d", static_cast<int>(region));
-            return Deemphasis::D50;
-    }
+    return static_cast<Deemphasis>(
+            yasvara_radio_deemphasis_for_region(static_cast<int32_t>(region)));
 }
 
 static JavaRef<jobject> ModulePropertiesFromHal(JNIEnv *env, const V1_0::Properties &prop10,
@@ -618,9 +592,8 @@ static JavaRef<jobject> ProgramInfoFromHal(JNIEnv *env, const V1_0::ProgramInfo 
     auto jVendorInfo = info11 ? VendorInfoFromHal(env, info11->vendorInfo) : nullptr;
     auto jSelector = ProgramSelectorFromHal(env, selector);
 
-    jint flags = info11 ? info11->flags : 0;
-    if (info10.tuned) flags |= static_cast<jint>(ProgramInfoFlagsExt::TUNED);
-    if (info10.stereo) flags |= static_cast<jint>(ProgramInfoFlagsExt::STEREO);
+    jint flags = yasvara_radio_program_info_flags(
+            info11 ? info11->flags : 0, info10.tuned, info10.stereo);
     // info10.digital is dropped, because it has no equivalent in the new APIs
 
     return make_javaref(env, env->NewObject(gjni.ProgramInfo.clazz, gjni.ProgramInfo.cstor,

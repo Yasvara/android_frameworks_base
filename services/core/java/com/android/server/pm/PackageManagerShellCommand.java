@@ -3825,6 +3825,10 @@ class PackageManagerShellCommand extends ShellCommand {
                     sessionParams.installFlags |=
                             PackageManager.INSTALL_BYPASS_LOW_TARGET_SDK_BLOCK;
                     break;
+                case "--allow-different-signature":
+                    sessionParams.installFlags |=
+                            PackageManager.INSTALL_ALLOW_DIFFERENT_SIGNATURE;
+                    break;
                 case "--allow-persistent":
                     sessionParams.installFlags |=
                             PackageManager.INSTALL_PERSISTENT_APP;

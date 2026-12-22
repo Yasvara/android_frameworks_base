@@ -20,6 +20,8 @@
 #include <jni.h>
 #include <memevents/memevents.h>
 
+#include "rust_mem_pressure/include/yasvara_mem_pressure.h"
+
 namespace android {
 
 using namespace ::android::bpf::memevents;
@@ -77,13 +79,23 @@ static jobjectArray android_server_am_OomConnection_waitOom(JNIEnv* env, jobject
         return nullptr;
     }
 
-    for (int i = 0; i < oom_events.size(); i++) {
-        const mem_event_t mem_event = oom_events[i];
-        if (mem_event.type != MEM_EVENT_OOM_KILL) {
+    // SPEC-0067: AArch64 NEON batch validation of incoming BPF memevent types.
+    if (!oom_events.empty()) {
+        std::vector<uint32_t> eventTypes;
+        eventTypes.reserve(oom_events.size());
+        for (const auto& ev : oom_events) {
+            eventTypes.push_back(static_cast<uint32_t>(ev.type));
+        }
+        if (!yasvara_oom_validate_event_types(
+                eventTypes.data(), eventTypes.size(), static_cast<uint32_t>(MEM_EVENT_OOM_KILL))) {
             memevent_listener.deregisterAllEvents();
             jniThrowRuntimeException(env, "Received invalid memory event");
             return java_oom_array;
         }
+    }
+
+    for (size_t i = 0; i < oom_events.size(); i++) {
+        const mem_event_t mem_event = oom_events[i];
 
         const auto oom_kill = mem_event.event_data.oom_kill;
 

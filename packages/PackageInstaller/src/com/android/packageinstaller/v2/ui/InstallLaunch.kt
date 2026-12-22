@@ -411,6 +411,10 @@ class InstallLaunch : FragmentActivity(), InstallActionListener {
         installViewModel!!.onRetryVerificationUserResponse()
     }
 
+    override fun onAllowDifferentSignatureChanged(allow: Boolean, cleanReinstall: Boolean) {
+        installViewModel!!.setAllowDifferentSignature(allow, cleanReinstall)
+    }
+
     override fun sendUnknownAppsIntent(sourcePackageName: String, shouldRegisterListener: Boolean) {
         if (localLogv) {
             Log.d(LOG_TAG, "Launching unknown-apps settings intent for $sourcePackageName")

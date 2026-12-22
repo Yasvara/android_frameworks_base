@@ -149,7 +149,7 @@ jstring GnssDebugUtil::parseDebugData(JNIEnv* env, std::stringstream& internalSt
                   << "ephSource: 0=Demod, 1=Supl, 2=Server, 3=Unk; "
                   << "ephHealth: 0=Good, 1=Bad, 2=Unk" << std::endl;
     for (size_t i = 0; i < data.satelliteDataArray.size(); i++) {
-        T_SatelliteData satelliteData = getSatelliteData(data.satelliteDataArray, i);
+        const T_SatelliteData& satelliteData = getSatelliteData(data.satelliteDataArray, i);
         internalState << "constell: "
                       << GnssDebugUtil::getConstellationType(data.satelliteDataArray, i)
                       << ", svid: " << std::setw(3) << satelliteData.svid

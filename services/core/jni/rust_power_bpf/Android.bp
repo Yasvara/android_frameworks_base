@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: The Yasvara Project
+// SPDX-License-Identifier: Apache-2.0
+
+package {
+    default_applicable_licenses: ["frameworks_base_license"],
+}
+
+rust_ffi_static {
+    name: "libyasvara_power_bpf",
+    crate_name: "yasvara_power_bpf",
+    srcs: ["src/lib.rs"],
+    edition: "2021",
+    no_stdlibs: true,
+    prefer_rlib: true,
+    stdlibs: [
+        "libcore.rust_sysroot",
+        "libcompiler_builtins.rust_sysroot",
+    ],
+    export_include_dirs: ["include"],
+    flags: [
+        "-C", "opt-level=3",
+        "-D", "warnings",
+    ],
+}
+
+rust_test_host {
+    name: "libyasvara_power_bpf_test",
+    crate_name: "yasvara_power_bpf",
+    srcs: ["src/lib.rs"],
+    edition: "2021",
+    flags: [
+        "-D", "warnings",
+    ],
+}

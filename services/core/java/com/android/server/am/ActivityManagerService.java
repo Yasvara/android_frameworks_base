@@ -8297,6 +8297,74 @@ public class ActivityManagerService extends IActivityManager.Stub
         }
     }
 
+    @GuardedBy("this")
+    boolean isPersistentPackageDisabledLocked(ProcessRecord app) {
+        if (app == null || app.info == null || app.info.packageName == null) {
+            return false;
+        }
+        try {
+            final int enabled = AppGlobals.getPackageManager().getApplicationEnabledSetting(
+                    app.info.packageName, app.userId);
+            return enabled != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                    && enabled != PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Stops a persistent package that has been disabled so it does not respawn in a loop. */
+    public void stopDisabledPersistentPackage(String packageName, int userId) {
+        if (packageName == null) return;
+        synchronized (mGlobalLock) {
+            try {
+                final int enabled = AppGlobals.getPackageManager()
+                        .getApplicationEnabledSetting(packageName, userId);
+                if (enabled == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                        || enabled == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+                    return;
+                }
+            } catch (Exception e) {
+                return;
+            }
+            final int uid = getPackageManagerInternal().getPackageUid(packageName,
+                    MATCH_DEBUG_TRIAGED_MISSING | MATCH_ANY_USER, userId);
+            if (uid < 0) return;
+            final int appId = UserHandle.getAppId(uid);
+            synchronized (mProcLock) {
+                mProcessList.killPackageProcessesLSP(packageName, appId, userId,
+                        INVALID_ADJ, false /* callerWillRestart */, false /* allowRestart */,
+                        true /* doit */, true /* evenPersistent */, true /* setRemoved */,
+                        false /* uninstalling */, ApplicationExitInfo.REASON_USER_REQUESTED,
+                        ApplicationExitInfo.SUBREASON_UNKNOWN, "disabled persistent package");
+            }
+        }
+    }
+
+    /** Starts a previously disabled persistent package after it has been re-enabled. */
+    public void startPersistentPackage(String packageName) {
+        if (packageName == null || mFactoryTest == FactoryTest.FACTORY_TEST_LOW_LEVEL) return;
+        synchronized (mGlobalLock) {
+            try {
+                final ApplicationInfo app = AppGlobals.getPackageManager().getApplicationInfo(
+                        packageName,
+                        STOCK_PM_FLAGS | PackageManager.MATCH_DIRECT_BOOT_AWARE
+                                | PackageManager.MATCH_DIRECT_BOOT_UNAWARE,
+                        UserHandle.USER_SYSTEM);
+                if (app != null && app.enabled
+                        && (app.flags & PERSISTENT_MASK) == PERSISTENT_MASK) {
+                    final ProcessRecord proc = addAppLocked(
+                            app, null, false, null /* ABI override */,
+                            ZYGOTE_POLICY_FLAG_EMPTY);
+                    if (proc != null) {
+                        proc.mProfile.addHostingComponentType(
+                                HOSTING_COMPONENT_TYPE_PERSISTENT);
+                    }
+                }
+            } catch (RemoteException ex) {
+            }
+        }
+    }
+
     // =========================================================
     // CONTENT PROVIDERS
     // =========================================================
@@ -15032,13 +15100,14 @@ public class ActivityManagerService extends IActivityManager.Stub
             return false;
         }
 
-        if (!app.isPersistent() || app.isolated) {
+        if (!app.isPersistent() || app.isolated || isPersistentPackageDisabledLocked(app)) {
             if (DEBUG_PROCESSES || DEBUG_CLEANUP) Slog.v(TAG_CLEANUP,
                     "Removing non-persistent process during cleanup: " + app);
             if (!replacingPid) {
                 mProcessList.removeProcessNameLocked(app.processName, app.uid, app);
             }
             mAtmInternal.clearHeavyWeightProcessIfEquals(app.getWindowProcessController());
+            mPersistentStartingProcesses.remove(app);
         } else if (!app.isRemoved()) {
             // This app is persistent, so we need to keep its record around.
             // If it is not already on the pending app list, add it there
@@ -17569,7 +17638,7 @@ public class ActivityManagerService extends IActivityManager.Stub
                         false /* fromBinderDied */);
                 mProcessList.mRemovedProcesses.remove(i);
 
-                if (app.isPersistent()) {
+                if (app.isPersistent() && !isPersistentPackageDisabledLocked(app)) {
                     addAppLocked(app.info, null, false, null /* ABI override */,
                             ZYGOTE_POLICY_FLAG_BATCH_LAUNCH);
                     app.mProfile.addHostingComponentType(HOSTING_COMPONENT_TYPE_PERSISTENT);

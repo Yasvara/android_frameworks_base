@@ -16,6 +16,10 @@
 
 #include <math.h>
 
+#ifdef __ANDROID__
+#include <hwui_hotpath_rs.h>
+#endif
+
 #include "Blur.h"
 #include "MathUtils.h"
 
@@ -93,6 +97,9 @@ void Blur::generateGaussianWeights(float* weights, float radius) {
 
 void Blur::horizontal(float* weights, int32_t radius, const uint8_t* source, uint8_t* dest,
                       int32_t width, int32_t height) {
+#ifdef __ANDROID__
+    hwui_rs_blur_horizontal(weights, radius, source, dest, width, height);
+#else
     float blurredPixel = 0.0f;
     float currentPixel = 0.0f;
 
@@ -132,10 +139,14 @@ void Blur::horizontal(float* weights, int32_t radius, const uint8_t* source, uin
             output++;
         }
     }
+#endif
 }
 
 void Blur::vertical(float* weights, int32_t radius, const uint8_t* source, uint8_t* dest,
                     int32_t width, int32_t height) {
+#ifdef __ANDROID__
+    hwui_rs_blur_vertical(weights, radius, source, dest, width, height);
+#else
     float blurredPixel = 0.0f;
     float currentPixel = 0.0f;
 
@@ -176,6 +187,7 @@ void Blur::vertical(float* weights, int32_t radius, const uint8_t* source, uint8
             output++;
         }
     }
+#endif
 }
 
 }  // namespace uirenderer

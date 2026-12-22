@@ -31,6 +31,8 @@
 
 #include <tinyalsa/asoundlib.h>
 
+#include "yasvara_usb_hint.h"
+
 #define DRIVER_NAME "/dev/usb_accessory"
 
 #define USB_IN_JACK_SUFFIX "Input Jack"
@@ -44,7 +46,7 @@ static struct mixer_ctl* find_mixer_with_suffix(struct mixer* card_mixer, const 
     struct mixer_ctl* ctl;
     while ((ctl = mixer_get_ctl(card_mixer, id++)) != NULL) {
         const char* name = mixer_ctl_get_name(ctl);
-        if (android::base::EndsWith(name, suffix)) {
+        if (yasvara_usb_alsa_ends_with(name, suffix)) {
           return ctl;
         }
     }

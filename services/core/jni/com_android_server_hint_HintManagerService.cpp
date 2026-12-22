@@ -33,6 +33,7 @@
 #include <unordered_map>
 
 #include "jni.h"
+#include "yasvara_usb_hint.h"
 
 namespace hal = aidl::android::hardware::power;
 
@@ -174,7 +175,8 @@ static jlong nativeCreateHintSession(JNIEnv* env, jclass /* clazz */, jint tgid,
         ALOGW("nativeCreateHintSession: GetIntArrayElements returns nullptr.");
         return 0;
     }
-    std::vector<int32_t> threadIds(tidArray.get(), tidArray.get() + tidArray.size());
+    std::vector<int32_t> threadIds(tidArray.size());
+    (void)yasvara_hint_copy_tids_and_hash(threadIds.data(), tidArray.get(), tidArray.size());
     return createHintSession(env, tgid, uid, threadIds, durationNanos);
 }
 
@@ -186,7 +188,8 @@ static jlong nativeCreateHintSessionWithConfig(JNIEnv* env, jclass /* clazz */, 
         ALOGW("nativeCreateHintSessionWithConfig: GetIntArrayElements returns nullptr.");
         return 0;
     }
-    std::vector<int32_t> threadIds(tidArray.get(), tidArray.get() + tidArray.size());
+    std::vector<int32_t> threadIds(tidArray.size());
+    (void)yasvara_hint_copy_tids_and_hash(threadIds.data(), tidArray.get(), tidArray.size());
     hal::SessionConfig config;
     jlong out = createHintSessionWithConfig(env, tgid, uid, std::move(threadIds), durationNanos,
                                             sessionTag, config);
@@ -221,10 +224,20 @@ static void nativeReportActualWorkDuration(JNIEnv* env, jclass /* clazz */, jlon
     ScopedLongArrayRO arrayActualDurations(env, actualDurations);
     ScopedLongArrayRO arrayTimeStamps(env, timeStamps);
 
-    std::vector<hal::WorkDuration> actualList(arrayActualDurations.size());
-    for (size_t i = 0; i < arrayActualDurations.size(); i++) {
-        actualList[i].timeStampNanos = arrayTimeStamps[i];
-        actualList[i].durationNanos = arrayActualDurations[i];
+    const size_t count = arrayActualDurations.size();
+    YasvaraWorkDurationPair stackPairs[64];
+    std::vector<YasvaraWorkDurationPair> heapPairs;
+    YasvaraWorkDurationPair* pairs = stackPairs;
+    if (count > 64) {
+        heapPairs.resize(count);
+        pairs = heapPairs.data();
+    }
+    yasvara_hint_zip_work_durations(pairs, arrayActualDurations.get(), arrayTimeStamps.get(), count);
+
+    std::vector<hal::WorkDuration> actualList(count);
+    for (size_t i = 0; i < count; i++) {
+        actualList[i].timeStampNanos = pairs[i].timestamp_nanos;
+        actualList[i].durationNanos = pairs[i].duration_nanos;
     }
     reportActualWorkDuration(session_ptr, actualList);
 }
@@ -236,7 +249,8 @@ static void nativeSendHint(JNIEnv* env, jclass /* clazz */, jlong session_ptr, j
 static void nativeSetThreads(JNIEnv* env, jclass /* clazz */, jlong session_ptr, jintArray tids) {
     ScopedIntArrayRO tidArray(env, tids);
 
-    std::vector<int32_t> threadIds(tidArray.get(), tidArray.get() + tidArray.size());
+    std::vector<int32_t> threadIds(tidArray.size());
+    (void)yasvara_hint_copy_tids_and_hash(threadIds.data(), tidArray.get(), tidArray.size());
     setThreads(session_ptr, threadIds);
 }
 

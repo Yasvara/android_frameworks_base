@@ -24,7 +24,9 @@
 #include <android/os/IVold.h>
 #include <binder/AppOpsManager.h>
 #include <utils/String16.h>
+#include <yasvara_incremental_core.h>
 
+#include <cstddef>
 #include <filesystem>
 #include <thread>
 
@@ -201,14 +203,16 @@ public:
         if (res) {
             return {res, res};
         }
-        const auto totalBlocksCount = ranges.second.internalRawRanges().endIndex;
-        int filledBlockCount = 0;
-        for (const auto& dataRange : ranges.second.dataRanges()) {
-            filledBlockCount += dataRange.size();
-        }
-        for (const auto& hashRange : ranges.second.hashRanges()) {
-            filledBlockCount += hashRange.size();
-        }
+        const auto rawRanges = ranges.second.internalRawRanges();
+        const auto totalBlocksCount = rawRanges.endIndex;
+        static_assert(sizeof(IncFsBlockRange) == 2 * sizeof(int32_t));
+        static_assert(offsetof(IncFsBlockRange, begin) == 0);
+        static_assert(offsetof(IncFsBlockRange, end) == sizeof(int32_t));
+        const int64_t filledData = yasvara_incfs_sum_block_ranges_neon(
+                reinterpret_cast<const int32_t*>(rawRanges.dataRanges), rawRanges.dataRangesCount);
+        const int64_t filledHash = yasvara_incfs_sum_block_ranges_neon(
+                reinterpret_cast<const int32_t*>(rawRanges.hashRanges), rawRanges.hashRangesCount);
+        const int filledBlockCount = static_cast<int>(filledData + filledHash);
         return {filledBlockCount, totalBlocksCount};
     }
     incfs::LoadingState isFileFullyLoaded(const Control& control,

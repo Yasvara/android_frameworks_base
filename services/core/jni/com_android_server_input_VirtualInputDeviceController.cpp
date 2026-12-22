@@ -25,6 +25,7 @@
 #include <nativehelper/ScopedUtfChars.h>
 
 #include <string>
+#include "yasvara_sensor_vinput.h"
 
 using android::base::unique_fd;
 
@@ -142,30 +143,13 @@ static bool nativeWriteGamepadKeyEvent(JNIEnv* env, jobject thiz, jlong ptr, jin
 static bool nativeWriteGamepadMotionEvent(JNIEnv* env, jobject thiz, jlong ptr, jfloat x, jfloat y,
                                           jfloat z, jfloat rz, jfloat hatX, jfloat hatY,
                                           jfloat ltrigger, jfloat rtrigger, jlong eventTimeNanos) {
+    const float rawAxes[8] = {x, y, z, rz, hatX, hatY, ltrigger, rtrigger};
+    int32_t validAxes[8];
+    float validVals[8];
+    const size_t validCount = yasvara_vinput_filter_gamepad_axes(rawAxes, validAxes, validVals);
     std::map<int, float> axisValues;
-    if (!isnan(x)) {
-        axisValues[AMOTION_EVENT_AXIS_X] = x;
-    }
-    if (!isnan(y)) {
-        axisValues[AMOTION_EVENT_AXIS_Y] = y;
-    }
-    if (!isnan(z)) {
-        axisValues[AMOTION_EVENT_AXIS_Z] = z;
-    }
-    if (!isnan(rz)) {
-        axisValues[AMOTION_EVENT_AXIS_RZ] = rz;
-    }
-    if (!isnan(hatX)) {
-        axisValues[AMOTION_EVENT_AXIS_HAT_X] = hatX;
-    }
-    if (!isnan(hatY)) {
-        axisValues[AMOTION_EVENT_AXIS_HAT_Y] = hatY;
-    }
-    if (!isnan(ltrigger)) {
-        axisValues[AMOTION_EVENT_AXIS_LTRIGGER] = ltrigger;
-    }
-    if (!isnan(rtrigger)) {
-        axisValues[AMOTION_EVENT_AXIS_RTRIGGER] = rtrigger;
+    for (size_t i = 0; i < validCount; ++i) {
+        axisValues.emplace(validAxes[i], validVals[i]);
     }
 
     VirtualGamepad* virtualGamepad = reinterpret_cast<VirtualGamepad*>(ptr);

@@ -29,13 +29,10 @@
 
 #include <iterator>
 
+#include "rust_mem_pressure/include/yasvara_mem_pressure.h"
+
 namespace android {
 namespace {
-
-// Binder status bit flags.
-static const int SYNC_RECEIVED_WHILE_FROZEN = 1;
-static const int ASYNC_RECEIVED_WHILE_FROZEN = 2;
-static const int TXNS_PENDING_WHILE_FROZEN = 4;
 
 jint freezeBinder(JNIEnv* env, jobject, jint pid, jboolean freeze, jint timeout_ms) {
     jint retVal = IPCThreadState::freeze(pid, freeze, timeout_ms);
@@ -55,16 +52,8 @@ jint getBinderFreezeInfo(JNIEnv *env, jobject, jint pid) {
         jniThrowException(env, "java/lang/RuntimeException", strerror(error));
     }
 
-    jint retVal = 0;
-
-    // bit 0 of sync_recv goes to bit 0 of retVal
-    retVal |= syncReceived & SYNC_RECEIVED_WHILE_FROZEN;
-    // bit 0 of async_recv goes to bit 1 of retVal
-    retVal |= (asyncReceived << 1) & ASYNC_RECEIVED_WHILE_FROZEN;
-    // bit 1 of sync_recv goes to bit 2 of retVal
-    retVal |= (syncReceived << 1) & TXNS_PENDING_WHILE_FROZEN;
-
-    return retVal;
+    // SPEC-0067: Pure Rust binder freeze-info bit-packer.
+    return static_cast<jint>(yasvara_freezer_pack_binder_info(syncReceived, asyncReceived));
 }
 
 bool isFreezerSupported(JNIEnv *env, jclass) {
@@ -84,7 +73,7 @@ bool isFreezerSupported(JNIEnv *env, jclass) {
         ALOGI("Failed to read freezer state: %s", strerror(errno));
         return false;
     }
-    if (state != '1' && state != '0') {
+    if (!yasvara_freezer_validate_state_byte(static_cast<uint8_t>(state))) {
         ALOGE("Unexpected value in cgroup.freeze: %d", state);
         return false;
     }

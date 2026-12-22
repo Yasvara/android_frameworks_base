@@ -19,6 +19,8 @@
 
 #include "GnssAntennaInfoCallback.h"
 
+#include <yasvara_gnss_core.h>
+
 #include "Utils.h"
 
 namespace android::gnss {
@@ -110,25 +112,40 @@ Return<void> GnssAntennaInfoCallback_V2_1::gnssAntennaInfoCb(
 template <template <class...> class T_vector, class T_info>
 jobjectArray GnssAntennaInfoCallbackUtil::translate2dDoubleArray(JNIEnv* env,
                                                                  const T_vector<T_info>& array) {
-    jsize numRows = array.size();
-    if (numRows == 0) {
-        // Empty array
+    if (array.size() == 0 || array.size() > static_cast<size_t>(INT32_MAX)) {
         return NULL;
     }
-    jsize numCols = array[0].row.size();
-    if (numCols <= 1) {
+    const jsize numRows = static_cast<jsize>(array.size());
+    const size_t rawCols = array[0].row.size();
+    if (rawCols > static_cast<size_t>(INT32_MAX)) {
+        return NULL;
+    }
+    const jsize numCols = static_cast<jsize>(rawCols);
+    if (!yasvara_gnss_validate_antenna_grid(numRows, numCols)) {
         // phi angle separation is computed as 180.0 / (numColumns - 1), so can't be < 2.
         return NULL;
+    }
+    for (jsize i = 1; i < numRows; ++i) {
+        if (array[i].row.size() != rawCols) {
+            return NULL;
+        }
     }
 
     // Allocate array of double arrays
     jobjectArray returnArray = env->NewObjectArray(numRows, class_doubleArray, NULL);
+    if (returnArray == NULL) {
+        return NULL;
+    }
 
     // Create each double array
-    for (uint8_t i = 0; i < numRows; i++) {
+    for (jsize i = 0; i < numRows; ++i) {
         jdoubleArray doubleArray = env->NewDoubleArray(numCols);
+        if (doubleArray == NULL) {
+            env->DeleteLocalRef(returnArray);
+            return NULL;
+        }
         env->SetDoubleArrayRegion(doubleArray, (jsize)0, numCols, array[i].row.data());
-        env->SetObjectArrayElement(returnArray, (jsize)i, doubleArray);
+        env->SetObjectArrayElement(returnArray, i, doubleArray);
         env->DeleteLocalRef(doubleArray);
     }
     return returnArray;
@@ -140,7 +157,7 @@ jobject GnssAntennaInfoCallbackUtil::translateAllGnssAntennaInfos(
     jobject arrayList = env->NewObject(class_arrayList,
                                        method_arrayListCtor); // Create new ArrayList instance
 
-    for (auto gnssAntennaInfo : gnssAntennaInfos) {
+    for (const auto& gnssAntennaInfo : gnssAntennaInfos) {
         jobject gnssAntennaInfoObject = translateSingleGnssAntennaInfo(env, gnssAntennaInfo);
 
         env->CallBooleanMethod(arrayList, method_arrayListAdd,

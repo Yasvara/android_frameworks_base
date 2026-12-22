@@ -18,6 +18,10 @@
 
 #include <log/log.h>
 
+#ifdef __ANDROID__
+#include <hwui_hotpath_rs.h>
+#endif
+
 #include "RenderNode.h"
 #include "utils/MathUtils.h"
 
@@ -119,6 +123,16 @@ void DamageAccumulator::popTransform() {
     }
 }
 
+static inline void joinSkRect(SkRect* dst, const SkRect& src) {
+#ifdef __ANDROID__
+    static_assert(sizeof(SkRect) == 4 * sizeof(float));
+    hwui_rs_damage_join_rect(reinterpret_cast<float*>(dst),
+                             reinterpret_cast<const float*>(&src));
+#else
+    dst->join(src);
+#endif
+}
+
 static inline void mapRect(const Matrix4* matrix, const SkRect& in, SkRect* out) {
     if (in.isEmpty()) return;
     Rect temp(in);
@@ -130,7 +144,7 @@ static inline void mapRect(const Matrix4* matrix, const SkRect& in, SkRect* out)
         // calculations. Just give up and expand to DIRTY_MIN/DIRTY_MAX
         temp.set(DIRTY_MIN, DIRTY_MIN, DIRTY_MAX, DIRTY_MAX);
     }
-    out->join({RECT_ARGS(temp)});
+    joinSkRect(out, SkRect::MakeLTRB(RECT_ARGS(temp)));
 }
 
 void DamageAccumulator::applyMatrix4Transform(DirtyStack* frame) {

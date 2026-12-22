@@ -55,28 +55,50 @@ cc_defaults {
 // bootanimation executable
 // =========================================================
 
-cc_binary {
-    name: "bootanimation",
-    defaults: ["bootanimation_defaults"],
-
-    header_libs: ["jni_headers"],
-
-    shared_libs: [
-        "libOpenSLES",
-        "libbootanimation_preapex",
-    ],
-
-    srcs: [
-        "BootAnimationUtil.cpp",
-
-        "bootanimation_main.cpp",
-        "audioplay.cpp",
-    ],
-
-    init_rc: ["bootanim.rc"],
-
+cc_library_static {
+    name: "libbootanim_surface_shim",
+    srcs: ["rust/src/surface_shim.cpp"],
     cflags: [
-        "-Wno-deprecated-declarations",
+        "-Wall",
+        "-Werror",
+    ],
+    shared_libs: [
+        "libbase",
+        "libbinder",
+        "libgui",
+        "liblog",
+        "libui",
+        "libutils",
+    ],
+}
+
+rust_binary {
+    name: "bootanimation",
+    defaults: ["yasvara_hw_rust_defaults"],
+    prefer_rlib: true,
+    crate_name: "bootanimation",
+    edition: "2021",
+    srcs: ["rust/src/main.rs"],
+    init_rc: ["bootanim.rc"],
+    rustlibs: [
+        "libyasvara_liveboot_rlib",
+    ],
+    static_libs: [
+        "libbootanim_surface_shim",
+    ],
+    shared_libs: [
+        "libEGL",
+        "libGLESv2",
+        "libOpenSLES",
+        "libbase",
+        "libbinder",
+        "libc++",
+        "libgui",
+        "libjnigraphics_preapex",
+        "liblog",
+        "libui",
+        "libutils",
+        "libz",
     ],
 }
 

@@ -382,4 +382,22 @@
     <string name="yasvara_paused_message">You paused updates for this app. Install this one update and keep the rest paused?</string>
     <string name="yasvara_paused_update_once">Update once</string>
     <string name="yasvara_paused_keep">Keep paused</string>
+
+    <!-- Yasvara: per-installation different-signature migration UI -->
+    <string name="yasvara_sig_mismatch_title">Different signing certificate</string>
+    <string name="yasvara_sig_mismatch_warning">This APK is signed with a different certificate than the installed app. Enabling this option clears app Keystore keys and revokes signature-level permissions so the new signer cannot inherit prior security privileges.</string>
+    <string name="yasvara_sig_mismatch_blocked_warning">In-place migration is blocked for this package. You can cleanly uninstall the existing app and reinstall this APK, which will erase existing app data.</string>
+    <string name="yasvara_sig_mismatch_pkg_version"><xliff:g id="pkg">%1$s</xliff:g>\n<xliff:g id="old_ver">%2$s</xliff:g> (<xliff:g id="old_code">%3$d</xliff:g>) → <xliff:g id="new_ver">%4$s</xliff:g> (<xliff:g id="new_code">%5$d</xliff:g>)</string>
+    <string name="yasvara_sig_mismatch_old_cert">Installed SHA-256</string>
+    <string name="yasvara_sig_mismatch_new_cert">Incoming SHA-256</string>
+    <string name="yasvara_sig_mismatch_toggle">Install with different signature</string>
+    <string name="yasvara_sig_mismatch_reinstall_toggle">Uninstall existing app &amp; reinstall (data will be lost)</string>
+    <string name="yasvara_sig_mismatch_install_anyway">Install anyway</string>
+    <string name="yasvara_sig_mismatch_reinstall_btn">Uninstall &amp; reinstall</string>
+
+    <!-- Yasvara: AppManager-style progressive disclosure package diff -->
+    <string name="yasvara_diff_title_update">What\u2019s changed</string>
+    <string name="yasvara_diff_title_install">Package details</string>
+    <string name="yasvara_diff_expand">Show</string>
+    <string name="yasvara_diff_collapse">Hide</string>
 </resources>

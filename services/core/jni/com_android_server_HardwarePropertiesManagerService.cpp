@@ -26,6 +26,7 @@
 
 #include "core_jni_helpers.h"
 #include "jni.h"
+#include "yasvara_power_bpf.h"
 
 namespace android {
 
@@ -89,8 +90,10 @@ static void onThermalAidlBinderDied(void *cookie) {
 
 // ----------------------------------------------------------------------------
 
-float finalizeTemperature(float temperature) {
-    return isnan(temperature) ? gUndefinedTemperature : temperature;
+static void finalizeTemperaturesInPlace(float* values, size_t length) {
+    if (length > 0) {
+        yasvara_hwprops_finalize_temps(values, length, gUndefinedTemperature, values);
+    }
 }
 
 // The caller must be holding gThermalHalMutex.
@@ -219,9 +222,10 @@ static jfloatArray getDeviceTemperaturesAidl(JNIEnv *env, int type, int source) 
         values = new jfloat[list.size()];
         for (const auto &temp : list) {
             if (static_cast<int>(temp.type) == type) {
-                values[length++] = finalizeTemperature(temp.value);
+                values[length++] = temp.value;
             }
         }
+        finalizeTemperaturesInPlace(values, length);
     } else if (source == TEMPERATURE_THROTTLING_BELOW_VR_MIN) {
         values = new jfloat[1];
         values[length++] = gUndefinedTemperature;
@@ -241,18 +245,17 @@ static jfloatArray getDeviceTemperaturesAidl(JNIEnv *env, int type, int source) 
             if (static_cast<int>(t.type) == type) {
                 switch (source) {
                     case TEMPERATURE_THROTTLING:
-                        values[length++] =
-                                finalizeTemperature(t.hotThrottlingThresholds[static_cast<int>(
-                                        ThrottlingSeverity::SEVERE)]);
+                        values[length++] = t.hotThrottlingThresholds[static_cast<int>(
+                                ThrottlingSeverity::SEVERE)];
                         break;
                     case TEMPERATURE_SHUTDOWN:
-                        values[length++] =
-                                finalizeTemperature(t.hotThrottlingThresholds[static_cast<int>(
-                                        ThrottlingSeverity::SHUTDOWN)]);
+                        values[length++] = t.hotThrottlingThresholds[static_cast<int>(
+                                ThrottlingSeverity::SHUTDOWN)];
                         break;
                 }
             }
         }
+        finalizeTemperaturesInPlace(values, length);
     }
     jfloatArray deviceTemps = env->NewFloatArray(length);
     env->SetFloatArrayRegion(deviceTemps, 0, length, values);
@@ -283,20 +286,21 @@ static jfloatArray getDeviceTemperaturesHidl(JNIEnv *env, int type, int source) 
         if (static_cast<int>(list[i].type) == type) {
             switch (source) {
                 case TEMPERATURE_CURRENT:
-                    values[length++] = finalizeTemperature(list[i].currentValue);
+                    values[length++] = list[i].currentValue;
                     break;
                 case TEMPERATURE_THROTTLING:
-                    values[length++] = finalizeTemperature(list[i].throttlingThreshold);
+                    values[length++] = list[i].throttlingThreshold;
                     break;
                 case TEMPERATURE_SHUTDOWN:
-                    values[length++] = finalizeTemperature(list[i].shutdownThreshold);
+                    values[length++] = list[i].shutdownThreshold;
                     break;
                 case TEMPERATURE_THROTTLING_BELOW_VR_MIN:
-                    values[length++] = finalizeTemperature(list[i].vrThrottlingThreshold);
+                    values[length++] = list[i].vrThrottlingThreshold;
                     break;
             }
         }
     }
+    finalizeTemperaturesInPlace(values, length);
     jfloatArray deviceTemps = env->NewFloatArray(length);
     env->SetFloatArrayRegion(deviceTemps, 0, length, values);
     return deviceTemps;

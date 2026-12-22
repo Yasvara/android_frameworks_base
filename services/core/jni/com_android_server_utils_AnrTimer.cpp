@@ -49,6 +49,8 @@
 #include <utils/Timers.h>
 #include <utils/Trace.h>
 
+#include "rust_anr_timer/include/yasvara_anr_timer.h"
+
 using ::android::base::StringPrintf;
 
 
@@ -543,10 +545,10 @@ class AnrTimerService::ProcessStats {
             ALOGE("proc file too big: %s", path);
             return false;
         }
-        buffer[len] = 0;
-        unsigned long t1;
-        unsigned long t2;
-        if (sscanf(buffer, "%lu %lu", &t1, &t2) != 2) {
+        int64_t t1 = 0;
+        int64_t t2 = 0;
+        if (!yasvara_anr_parse_schedstat_pair(
+                reinterpret_cast<const uint8_t*>(buffer), static_cast<size_t>(len), &t1, &t2)) {
             return false;
         }
         cpu_time = t1;
@@ -801,24 +803,32 @@ std::atomic<AnrTimerService::timer_id_t> AnrTimerService::Timer::idGen(1);
  */
 class AnrTimerService::Ticker {
   private:
-    struct Entry {
-        const nsecs_t scheduled;
-        const timer_id_t id;
-        AnrTimerService* service;
-
-        Entry(nsecs_t scheduled, timer_id_t id, AnrTimerService* service) :
-                scheduled(scheduled), id(id), service(service) {};
-
-        bool operator<(const Entry& r) const {
-            return scheduled == r.scheduled ? id < r.id : scheduled < r.scheduled;
-        }
-    };
+    static constexpr uint32_t kMaxTimers = 4096;
+    static constexpr uint32_t kTableCap = 8192;
 
   public:
 
     // Construct the ticker.  This creates the timerfd file descriptor and starts the monitor
     // thread.  The monitor thread is given a unique name.
     Ticker(std::unique_ptr<Clock> clock) : clock_(std::move(clock)), id_(idGen_.fetch_add(1)) {
+        YasvaraAnrHeapConfig cfg{
+                .max_timers = kMaxTimers,
+                .table_cap = kTableCap,
+        };
+        const size_t bytes = yasvara_anr_heap_bytes(&cfg);
+        void* raw = nullptr;
+        if (bytes == 0 || posix_memalign(&raw, 64, bytes) != 0 || raw == nullptr) {
+            ALOGE("failed to allocate yasvara_anr_timer arena (%zu bytes)", bytes);
+            return;
+        }
+        if (yasvara_anr_heap_init(static_cast<uint8_t*>(raw), bytes, &cfg) != 0) {
+            ALOGE("failed to initialize yasvara_anr_timer arena");
+            free(raw);
+            return;
+        }
+        arena_ = static_cast<uint8_t*>(raw);
+        arenaLen_ = bytes;
+
         if (pthread_create(&watcher_, 0, run, this) != 0) {
             ALOGE("failed to start thread: %s", strerror(errno));
             watcher_ = 0;
@@ -836,8 +846,15 @@ class AnrTimerService::Ticker {
 
     ~Ticker() {
         clock_->stop();
-        pthread_join(watcher_, nullptr);
-        watcher_ = 0;
+        if (watcher_ != 0) {
+            pthread_join(watcher_, nullptr);
+            watcher_ = 0;
+        }
+        if (arena_ != nullptr) {
+            free(arena_);
+            arena_ = nullptr;
+            arenaLen_ = 0;
+        }
     }
 
     // Return the current time, based on this Ticker's clock.
@@ -848,35 +865,30 @@ class AnrTimerService::Ticker {
     // Insert a timer.  Unless canceled, the timer will expire at the scheduled time.  If it
     // expires, the service will be notified with the id.
     void insert(nsecs_t scheduled, timer_id_t id, AnrTimerService *service) {
-        Entry e(scheduled, id, service);
         AutoMutex _l(lock_);
+        if (arena_ == nullptr) return;
         timer_id_t front = headTimerId();
-        running_.insert(e);
+        yasvara_anr_heap_insert(arena_, arenaLen_, scheduled, id,
+                                reinterpret_cast<uint64_t>(service));
         if (front != headTimerId()) restartLocked();
-        maxRunning_ = std::max(maxRunning_, running_.size());
+        const size_t cur = static_cast<size_t>(yasvara_anr_heap_len(arena_, arenaLen_));
+        maxRunning_ = std::max(maxRunning_, cur);
     }
 
-    // Remove a timer.  The timer is identified by its scheduled timeout and id.  Technically,
-    // the id is sufficient (because timer IDs are unique) but using the timeout is more
-    // efficient.
-    void remove(nsecs_t scheduled, timer_id_t id) {
-        Entry key(scheduled, id, 0);
+    // Remove a timer.
+    void remove(nsecs_t /* scheduled */, timer_id_t id) {
         AutoMutex _l(lock_);
-        auto found = running_.find(key);
-        if (found != running_.end()) running_.erase(found);
-        if (running_.empty()) drained_++;
+        if (arena_ == nullptr) return;
+        yasvara_anr_heap_remove(arena_, arenaLen_, id);
+        if (yasvara_anr_heap_len(arena_, arenaLen_) == 0) drained_++;
     }
 
-    // Remove every timer associated with the service.
+    // Remove every timer associated with the service using AArch64 NEON scan.
     void remove(const AnrTimerService* service) {
         AutoMutex _l(lock_);
-        for (auto i = running_.begin(); i != running_.end(); ) {
-            if (i->service == service) {
-                i = running_.erase(i);
-            } else {
-                i++;
-            }
-        }
+        if (arena_ == nullptr) return;
+        yasvara_anr_heap_remove_by_service(arena_, arenaLen_,
+                                           reinterpret_cast<uint64_t>(service));
     }
 
     // The unique ID of this particular ticker. Used for debug and logging.
@@ -887,7 +899,7 @@ class AnrTimerService::Ticker {
     // Return the number of timers still running.
     size_t running() const {
         AutoMutex _l(lock_);
-        return running_.size();
+        return arena_ != nullptr ? static_cast<size_t>(yasvara_anr_heap_len(arena_, arenaLen_)) : 0;
     }
 
     // Return the high-water mark of timers running.
@@ -906,7 +918,11 @@ class AnrTimerService::Ticker {
 
     // Return the head of the running list.  The lock must be held by the caller.
     timer_id_t headTimerId() {
-        return running_.empty() ? NOTIMER : running_.cbegin()->id;
+        YasvaraAnrEntry top{};
+        if (arena_ != nullptr && yasvara_anr_heap_peek_min(arena_, arenaLen_, &top)) {
+            return top.timer_id;
+        }
+        return NOTIMER;
     }
 
     // A simple wrapper that meets the requirements of pthread_create.
@@ -916,49 +932,40 @@ class AnrTimerService::Ticker {
     }
 
     // Loop (almost) forever.  Whenever the timer expires, expire as many entries as
-    // possible.  The loop terminates when the read fails; this generally means that the
-    // enclosing Ticker is being deleted and the thread has been canceled.  The thread must
-    // exit.
+    // possible using a stack-allocated batch buffer (zero heap allocations).
     void monitor() {
+        constexpr uint32_t kBatchCap = 64;
+        YasvaraAnrEntry ready[kBatchCap];
         while (clock_->waitForTimer()) {
-            // Move expired timers into the local ready list.  This is done inside
-            // the lock.  Then, outside the lock, expire them.
             nsecs_t current = now();
-            std::vector<Entry> ready;
-            {
-                AutoMutex _l(lock_);
-                while (!running_.empty()) {
-                    Entry timer = *(running_.begin());
-                    if (timer.scheduled <= current) {
-                        ready.push_back(timer);
-                        running_.erase(running_.cbegin());
-                    } else {
-                        break;
+            for (;;) {
+                uint32_t count = 0;
+                {
+                    AutoMutex _l(lock_);
+                    if (arena_ != nullptr) {
+                        count = yasvara_anr_heap_pop_expired(
+                                arena_, arenaLen_, current, ready, kBatchCap);
+                    }
+                    if (count < kBatchCap) {
+                        restartLocked();
                     }
                 }
-                restartLocked();
-            }
-
-            // Call the notifiers outside the lock.  Calling the notifiers with the lock held
-            // can lead to deadlock, if the Java-side handler also takes a lock.  Note that the
-            // timerfd is already running.
-            for (auto i = ready.begin(); i != ready.end(); i++) {
-                Entry e = *i;
-                e.service->expire(e.id);
+                for (uint32_t i = 0; i < count; ++i) {
+                    auto* svc = reinterpret_cast<AnrTimerService*>(ready[i].service_ptr);
+                    svc->expire(ready[i].timer_id);
+                }
+                if (count < kBatchCap) {
+                    break;
+                }
             }
         }
-        // If the read fails, exit immediately without touching any further memory. The Ticker
-        // is being closed.
     }
 
-    // Restart the ticker.  The caller must be holding the lock.  This method updates the
-    // timerFd_ to expire at the time of the first Entry in the running list.  This method does
-    // not check to see if the currently programmed expiration time is different from the
-    // scheduled expiration time of the first entry.
+    // Restart the ticker.  The caller must be holding the lock.
     void restartLocked() {
-        if (!running_.empty()) {
-            const Entry x = *(running_.cbegin());
-            nsecs_t delay = x.scheduled - now();
+        YasvaraAnrEntry top{};
+        if (arena_ != nullptr && yasvara_anr_heap_peek_min(arena_, arenaLen_, &top)) {
+            nsecs_t delay = top.scheduled_ns - now();
             // Force a minimum timeout of 10ns.
             if (delay < 10) delay = 10;
             clock_->setTimer(delay);
@@ -972,9 +979,7 @@ class AnrTimerService::Ticker {
     // The usual lock.
     mutable Mutex lock_;
 
-    // True if the object was initialized properly.  Android does not support throwing C++
-    // exceptions, so clients should check this flag after constructing the object.  This is
-    // effectively const after the instance has been created.
+    // True if the object was initialized properly.
     bool ready_ = false;
 
     // The clock that is the basis for this ticker.
@@ -992,9 +997,9 @@ class AnrTimerService::Ticker {
     // The highwater mark of timers that are running.
     size_t maxRunning_ = 0;
 
-    // The list of timers that are scheduled.  This set is sorted by timeout and then by timer
-    // ID.  A set is sufficient (as opposed to a multiset) because timer IDs are unique.
-    std::set<Entry> running_;
+    // SPEC-0065: 64B-aligned Rust indexed binary min-heap + ARMv8 CRC32C timer_id map.
+    uint8_t* arena_ = nullptr;
+    size_t arenaLen_ = 0;
 
     // A unique ID assigned to this instance.
     const size_t id_;

@@ -2394,6 +2394,19 @@ public class PackageInstaller {
         }
 
         /**
+         * Yasvara: enables or disables per-installation different-signature migration for this
+         * unsealed session. Requires {@link android.Manifest.permission#INSTALL_PACKAGES}.
+         */
+        @Hide
+        public void setAllowDifferentSignature(boolean allow) {
+            try {
+                mSession.setAllowDifferentSignature(allow);
+            } catch (RemoteException e) {
+                throw e.rethrowFromSystemServer();
+            }
+        }
+
+        /**
          * Attempt to commit a session that has been {@link #transfer(String) transferred}.
          *
          * <p>If the device reboots before the session has been finalized, you may commit the

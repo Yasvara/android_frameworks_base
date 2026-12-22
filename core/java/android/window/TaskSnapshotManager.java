@@ -135,6 +135,11 @@ public class TaskSnapshotManager {
             t = ISnapshotManagerSingleton.get().getTaskSnapshot(taskId,
                     captureTime, retrieveResolution);
         } catch (RemoteException r) {
+            synchronized (mLock) {
+                if (st != null) {
+                    st.decreaseReference();
+                }
+            }
             Log.e(TAG, "getTaskSnapshot fail: " + r);
             throw r;
         } finally {

@@ -589,6 +589,13 @@ public class PackageInfoUtils {
         info.privateFlags |= appInfoPrivateFlags(info.privateFlags, pkgSetting);
         info.privateFlagsExt |= appInfoPrivateFlagsExt(info.privateFlagsExt, pkgSetting);
 
+        if ((flags & PackageManager.GET_META_DATA) != 0
+                && com.android.server.yasvara.privacy.YasvaraPrivacyPolicy
+                        .shouldInjectMetadata(info.packageName)) {
+            info.metaData = com.android.server.yasvara.privacy.YasvaraPrivacyPolicy
+                    .applyMetadataInjections(info.packageName, info.metaData);
+        }
+
         return info;
     }
 

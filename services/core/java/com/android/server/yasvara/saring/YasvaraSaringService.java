@@ -19,6 +19,7 @@ import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.SystemClock;
+import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.util.ArrayMap;
 import android.util.ArraySet;
@@ -422,7 +423,19 @@ public final class YasvaraSaringService extends IYasvaraSaring.Stub {
         policy.putInt("AdsSettingForIntrusiveAdsSites", 2);
         policy.putInt("DefaultNotificationsSetting", 2);
         policy.putInt("DefaultAutomaticDownloadsSetting", 2);
+        policy.putInt("DefaultSensorsSetting", 2);
         policy.putInt("SafeBrowsingProtectionLevel", 1);
+        policy.putBoolean("BlockThirdPartyCookies", true);
+        policy.putBoolean("ExternalProtocolDialogShowAlwaysOpenCheckbox", false);
+        // Prevent ad scripts from hijacking browser tabs into Play Store / e-commerce apps.
+        policy.putStringArray("URLBlocklist", new String[] {
+                "intent://*",
+                "market://*",
+                "shopee://*",
+                "shopeeid://*",
+                "lazada://*",
+                "tokopedia://*",
+        });
         // Owner controls SafeSearch; browser search engine itself is never overridden.
         policy.putBoolean("ForceGoogleSafeSearch", strictSafeSearch);
         policy.putInt("ForceYouTubeRestrict", strictSafeSearch ? 2 : 0);
@@ -434,6 +447,19 @@ public final class YasvaraSaringService extends IYasvaraSaring.Stub {
         policy.putBoolean("DomainReliabilityAllowed", false);
         policy.putBoolean("FeedbackSurveysEnabled", false);
         policy.putBoolean("UserFeedbackAllowed", false);
+        // Route managed browsers through local saring_proxy for TLS HTML scriptlet anti-popup
+        // injection only when the daemon has bound and published its loopback address.
+        final String proxyAddr = SystemProperties.get("sys.yasvara.saring_proxy.addr", "");
+        if (SystemProperties.getBoolean("persist.yasvara.saring.proxy", true)
+                && !proxyAddr.isEmpty()) {
+            policy.putString("ProxyMode", "fixed_servers");
+            policy.putString("ProxyServer", proxyAddr);
+            policy.putString("ProxyBypassList",
+                    "localhost;127.0.0.1;[::1];10.0.0.0/8;172.16.0.0/12;192.168.0.0/16;"
+                            + "*.googlevideo.com;*.ytimg.com;*.ggpht.com;"
+                            + "*.googleapis.com;*.gstatic.com;accounts.google.com;"
+                            + "play.google.com;*.gvt1.com;*.gvt2.com");
+        }
         for (String pkg : browsers) setRestrictions(pkg, on ? policy : null);
     }
 

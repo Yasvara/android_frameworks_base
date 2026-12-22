@@ -49,7 +49,7 @@ Return<void> MeasurementCorrectionsCallbackHidl::setCapabilitiesCb(uint32_t capa
 // Implementation of MeasurementCorrectionsCallbackUtil class.
 
 void MeasurementCorrectionsCallbackUtil::setCapabilitiesCb(uint32_t capabilities) {
-    ALOGD("%s: %du\n", __func__, capabilities);
+    ALOGD("%s: %u\n", __func__, capabilities);
     JNIEnv* env = getJniEnv();
     env->CallVoidMethod(mCallbacksObj, method_setSubHalMeasurementCorrectionsCapabilities,
                         capabilities);

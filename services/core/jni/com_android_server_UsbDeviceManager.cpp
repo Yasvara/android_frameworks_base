@@ -34,6 +34,7 @@
 #include "android_runtime/AndroidRuntime.h"
 #include "jni.h"
 #include "utils/Log.h"
+#include "yasvara_usb_hint.h"
 
 #define DRIVER_NAME "/dev/usb_accessory"
 #define EPOLL_MAX_EVENTS 4
@@ -61,29 +62,23 @@ class NativeGadgetMonitorThread {
     int mPipefd[2];
     std::thread mThread;
     jobject mCallbackObj;
-    std::string mGadgetState;
+    uint8_t mGadgetState;
 
     void handleStateUpdate(const char *state) {
         JNIEnv *env = AndroidRuntime::getJNIEnv();
-        std::string gadgetState;
-
-        if (!std::strcmp(state, "not attached\n")) {
-            gadgetState = "DISCONNECTED";
-        } else if (!std::strcmp(state, "attached\n") || !std::strcmp(state, "powered\n") ||
-                   !std::strcmp(state, "default\n") || !std::strcmp(state, "addressed\n")) {
-            gadgetState = "CONNECTED";
-        } else if (!std::strcmp(state, "configured\n")) {
-            gadgetState = "CONFIGURED";
-        } else if (!std::strcmp(state, "suspended\n")) {
+        const uint8_t parsed = yasvara_usb_parse_gadget_state(state, USB_STATE_MAX_LEN);
+        if (parsed == YASVARA_USB_STATE_SUSPENDED) {
             return;
-        } else {
+        }
+        const char *gadgetStateName = yasvara_usb_gadget_state_name(parsed);
+        if (gadgetStateName == nullptr) {
             ALOGE("Unknown gadget state %s", state);
             return;
         }
 
-        if (mGadgetState.compare(gadgetState)) {
-            mGadgetState = gadgetState;
-            jstring obj = env->NewStringUTF(gadgetState.c_str());
+        if (mGadgetState != parsed) {
+            mGadgetState = parsed;
+            jstring obj = env->NewStringUTF(gadgetStateName);
             env->CallVoidMethod(mCallbackObj, gUpdateGadgetStateMethod, obj);
         }
     }
@@ -163,7 +158,7 @@ class NativeGadgetMonitorThread {
 
 public:
     explicit NativeGadgetMonitorThread(jobject obj, android::base::unique_fd monitorFd)
-          : mMonitorFd(std::move(monitorFd)), mGadgetState("") {
+          : mMonitorFd(std::move(monitorFd)), mGadgetState(YASVARA_USB_STATE_UNKNOWN) {
         mCallbackObj = AndroidRuntime::getJNIEnv()->NewGlobalRef(obj);
         pipe(mPipefd);
         mThread = std::thread(&NativeGadgetMonitorThread::monitorLoop, this);
@@ -249,12 +244,10 @@ static jboolean android_server_UsbDeviceManager_isStartRequested(JNIEnv* /* env 
 
 static jobject android_server_UsbDeviceManager_openControl(JNIEnv *env, jobject /* thiz */, jstring jFunction) {
     ScopedUtfChars function(env, jFunction);
-    bool ptp = false;
+    const uint8_t fnKind = yasvara_usb_classify_control_fn(function.c_str(), function.size());
+    const bool ptp = (fnKind == YASVARA_USB_FN_PTP);
     int fd = -1;
-    if (!strcmp(function.c_str(), "ptp")) {
-        ptp = true;
-    }
-    if (!strcmp(function.c_str(), "mtp") || ptp) {
+    if (fnKind == YASVARA_USB_FN_MTP || ptp) {
         fd = TEMP_FAILURE_RETRY(open(ptp ? FFS_PTP_EP0 : FFS_MTP_EP0, O_RDWR));
         if (fd < 0) {
             ALOGE("could not open control for %s %s", function.c_str(), strerror(errno));

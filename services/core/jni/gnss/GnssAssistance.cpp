@@ -1194,7 +1194,7 @@ void GnssAssistanceUtil::setIonexAssistance(JNIEnv* env, jobject ionexAssistance
         env->DeleteLocalRef(rmsMapArray);
     }
 
-    ionexAssistanceOpt = ionexAssistance;
+    ionexAssistanceOpt = std::move(ionexAssistance);
     env->DeleteLocalRef(tecMapSnapshotObj);
 }
 
@@ -1234,7 +1234,7 @@ void GnssAssistanceUtil::setQzssAssistance(JNIEnv* env, jobject qzssAssistanceOb
     setAuxiliaryInformations(env, qzssAuxiliaryInformationObj,
                              qzssAssistance.auxiliaryInformations);
 
-    qzssAssistanceOpt = qzssAssistance;
+    qzssAssistanceOpt = std::move(qzssAssistance);
     env->DeleteLocalRef(qzssAlmanacObj);
     env->DeleteLocalRef(qzssIonosphericModelObj);
     env->DeleteLocalRef(qzssUtcModelObj);
@@ -1277,7 +1277,7 @@ void GnssAssistanceUtil::setGlonassAssistance(
     setRealTimeIntegrityModels(env, realTimeIntegrityModelsObj,
                                glonassAssistance.realTimeIntegrityModels);
     setAuxiliaryInformations(env, auxiliaryInformationObj, glonassAssistance.auxiliaryInformations);
-    glonassAssistanceOpt = glonassAssistance;
+    glonassAssistanceOpt = std::move(glonassAssistance);
     env->DeleteLocalRef(glonassAlmanacObj);
     env->DeleteLocalRef(utcModelObj);
     env->DeleteLocalRef(timeModelsObj);
@@ -1347,7 +1347,9 @@ void GnssAssistanceUtil::setGlonassAlmanac(JNIEnv* env, jobject glonassAlmanacOb
         glonassSatelliteAlmanac.calendarDayNumber = static_cast<int32_t>(calendarDayNumber);
         env->DeleteLocalRef(glonassSatelliteAlmanacObj);
         glonassAlmanac.satelliteAlmanacs.push_back(glonassSatelliteAlmanac);
-        glonassAlmanacOpt = glonassAlmanac;
+    }
+    if (len > 0) {
+        glonassAlmanacOpt = std::move(glonassAlmanac);
     }
     env->DeleteLocalRef(satelliteAlmanacsObj);
 }
@@ -1504,7 +1506,7 @@ void GnssAssistanceUtil::setGalileoAssistance(
     setSatelliteCorrections(env, satelliteCorrectionsObj, galileoAssistance.satelliteCorrections);
     setAuxiliaryInformations(env, auxiliaryInformationsObj,
                              galileoAssistance.auxiliaryInformations);
-    galileoAssistanceOpt = galileoAssistance;
+    galileoAssistanceOpt = std::move(galileoAssistance);
     env->DeleteLocalRef(galileoAlmanacObj);
     env->DeleteLocalRef(ionosphericModelObj);
     env->DeleteLocalRef(utcModelObj);
@@ -1643,7 +1645,7 @@ void GnssAssistanceUtil::setGalileoSatelliteEphemeris(
                                                               .satelliteEphemerisTime);
         env->DeleteLocalRef(satelliteEphemerisTimeObj);
 
-        galileoSatelliteEphemerisList.push_back(galileoSatelliteEphemeris);
+        galileoSatelliteEphemerisList.push_back(std::move(galileoSatelliteEphemeris));
         env->DeleteLocalRef(galileoSatelliteEphemerisObj);
     }
 }
@@ -1684,7 +1686,7 @@ void GnssAssistanceUtil::setBeidouAssistance(JNIEnv* env, jobject beidouAssistan
                                beidouAssistance.realTimeIntegrityModels);
     setSatelliteCorrections(env, satelliteCorrectionsObj, beidouAssistance.satelliteCorrections);
     setAuxiliaryInformations(env, auxiliaryInformationsObj, beidouAssistance.auxiliaryInformations);
-    beidouAssistanceOpt = beidouAssistance;
+    beidouAssistanceOpt = std::move(beidouAssistance);
     env->DeleteLocalRef(beidouAlmanacObj);
     env->DeleteLocalRef(ionosphericModelObj);
     env->DeleteLocalRef(utcModelObj);
@@ -1813,7 +1815,7 @@ void GnssAssistanceUtil::setGpsAssistance(JNIEnv* env, jobject gpsAssistanceObj,
                                gpsAssistance.realTimeIntegrityModels);
     setSatelliteCorrections(env, satelliteCorrectionsObj, gpsAssistance.satelliteCorrections);
     setAuxiliaryInformations(env, auxiliaryInformationsObj, gpsAssistance.auxiliaryInformations);
-    gpsAssistanceOpt = gpsAssistance;
+    gpsAssistanceOpt = std::move(gpsAssistance);
     env->DeleteLocalRef(gnssAlmanacObj);
     env->DeleteLocalRef(ionosphericModelObj);
     env->DeleteLocalRef(utcModelObj);
@@ -2072,7 +2074,7 @@ void GnssAssistanceUtil::setSatelliteCorrections(
             env->DeleteLocalRef(gnssCorrectionComponentObj);
             gnssSatelliteCorrections.ionosphericCorrections.push_back(ionosphericCorrection);
         }
-        gnssSatelliteCorrectionsList.push_back(gnssSatelliteCorrections);
+        gnssSatelliteCorrectionsList.push_back(std::move(gnssSatelliteCorrections));
         env->DeleteLocalRef(ionosphericCorrectionsObj);
     }
 }
@@ -2125,7 +2127,7 @@ void GnssAssistanceUtil::setRealTimeIntegrityModels(
         realTimeIntegrityModel.publishDateSeconds = publishDateSeconds;
         realTimeIntegrityModel.advisoryNumber = android::String16(jniAdvisoryNumber.c_str());
         realTimeIntegrityModel.advisoryType = android::String16(jniAdvisoryType.c_str());
-        realTimeIntegrityModels.push_back(realTimeIntegrityModel);
+        realTimeIntegrityModels.push_back(std::move(realTimeIntegrityModel));
         env->DeleteLocalRef(badSignalTypesObj);
         env->DeleteLocalRef(realTimeIntegrityModelObj);
     }
@@ -2369,8 +2371,8 @@ void GnssAssistanceUtil::setGnssAlmanac(JNIEnv* env, jobject gnssAlmanacObj,
         list.at(i) = gnssSatelliteAlmanac;
         env->DeleteLocalRef(gnssSatelliteAlmanacObj);
     }
-    gnssAlmanac.satelliteAlmanacs = list;
-    gnssAlmanacOpt = gnssAlmanac;
+    gnssAlmanac.satelliteAlmanacs = std::move(list);
+    gnssAlmanacOpt = std::move(gnssAlmanac);
     env->DeleteLocalRef(satelliteAlmanacsListObj);
 }
 
@@ -2401,7 +2403,7 @@ void GnssAssistanceUtil::setAuxiliaryInformations(
             availableSignalTypes.at(i) = availableSignalType;
             env->DeleteLocalRef(availableSignalTypeObj);
         }
-        auxiliaryInformation.availableSignalTypes = availableSignalTypes;
+        auxiliaryInformation.availableSignalTypes = std::move(availableSignalTypes);
         env->DeleteLocalRef(availableSignalTypesObj);
 
         jint frequencyChannelNumber =
@@ -2413,7 +2415,7 @@ void GnssAssistanceUtil::setAuxiliaryInformations(
                 env->CallIntMethod(auxiliaryInformationObj, method_auxiliaryInformationGetSatType);
         auxiliaryInformation.satType = static_cast<BeidouB1CSatelliteOrbitType>(satType);
         env->DeleteLocalRef(auxiliaryInformationObj);
-        auxiliaryInformations.push_back(auxiliaryInformation);
+        auxiliaryInformations.push_back(std::move(auxiliaryInformation));
     }
 }
 

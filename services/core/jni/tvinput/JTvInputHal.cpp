@@ -17,6 +17,7 @@
 #include "JTvInputHal.h"
 
 #include <nativehelper/ScopedLocalRef.h>
+#include "yasvara_media_hal.h"
 
 namespace android {
 
@@ -88,13 +89,12 @@ int JTvInputHal::addOrUpdateStream(int deviceId, int streamId, const sp<Surface>
                   status.getServiceSpecificError());
             return UNKNOWN_ERROR;
         }
-        int configIndex = -1;
-        for (size_t i = 0; i < list.size(); ++i) {
-            if (list[i].streamId == streamId) {
-                configIndex = i;
-                break;
-            }
+        std::vector<int32_t> streamIds;
+        streamIds.reserve(list.size());
+        for (const auto& cfg : list) {
+            streamIds.push_back(cfg.streamId);
         }
+        int configIndex = yasvara_tv_find_stream_id(streamIds.data(), streamIds.size(), streamId);
         if (configIndex == -1) {
             ALOGE("Cannot find a config with given stream ID: %d", streamId);
             return BAD_VALUE;
@@ -180,23 +180,7 @@ const std::vector<AidlTvStreamConfig> JTvInputHal::getStreamConfigs(int deviceId
     return list;
 }
 
-static const std::map<std::pair<AidlAudioDeviceType, std::string>, audio_devices_t>
-        aidlToNativeAudioType = {
-    {{AidlAudioDeviceType::IN_DEVICE, AidlAudioDeviceDescription::CONNECTION_ANALOG},
-        AUDIO_DEVICE_IN_LINE},
-    {{AidlAudioDeviceType::IN_DEVICE, AidlAudioDeviceDescription::CONNECTION_HDMI},
-        AUDIO_DEVICE_IN_HDMI},
-    {{AidlAudioDeviceType::IN_DEVICE, AidlAudioDeviceDescription::CONNECTION_HDMI_ARC},
-        AUDIO_DEVICE_IN_HDMI_ARC},
-    {{AidlAudioDeviceType::IN_DEVICE, AidlAudioDeviceDescription::CONNECTION_HDMI_EARC},
-        AUDIO_DEVICE_IN_HDMI_EARC},
-    {{AidlAudioDeviceType::IN_DEVICE, AidlAudioDeviceDescription::CONNECTION_IP_V4},
-        AUDIO_DEVICE_IN_IP},
-    {{AidlAudioDeviceType::IN_DEVICE, AidlAudioDeviceDescription::CONNECTION_SPDIF},
-        AUDIO_DEVICE_IN_SPDIF},
-    {{AidlAudioDeviceType::IN_LOOPBACK, ""}, AUDIO_DEVICE_IN_LOOPBACK},
-    {{AidlAudioDeviceType::IN_TV_TUNER, ""}, AUDIO_DEVICE_IN_TV_TUNER},
-};
+// AIDL -> native audio_devices_t lookup handled by zero-alloc Rust yasvara_tv_aidl_to_native_audio_type.
 
 void JTvInputHal::onDeviceAvailable(const TvInputDeviceInfoWrapper& info) {
     {
@@ -217,60 +201,44 @@ void JTvInputHal::onDeviceAvailable(const TvInputDeviceInfoWrapper& info) {
     if (info.isHidl) {
         hidlSetUpAudioInfo(env, builder, info);
     } else {
-        auto it = aidlToNativeAudioType.find({info.aidlAudioDevice.type.type,
-                                    info.aidlAudioDevice.type.connection});
-        audio_devices_t nativeAudioType = AUDIO_DEVICE_NONE;
-        if (it != aidlToNativeAudioType.end()) {
-            nativeAudioType = it->second;
-        }
+        audio_devices_t nativeAudioType = static_cast<audio_devices_t>(
+                yasvara_tv_aidl_to_native_audio_type(
+                        static_cast<int32_t>(info.aidlAudioDevice.type.type),
+                        info.aidlAudioDevice.type.connection.data(),
+                        info.aidlAudioDevice.type.connection.size()));
         env->CallObjectMethod(builder, gTvInputHardwareInfoBuilderClassInfo.audioType,
             nativeAudioType);
         if (info.aidlAudioDevice.type.type != AidlAudioDeviceType::NONE) {
-            std::stringstream ss;
+            char addrBuf[128] = {0};
+            const char* addrPtr = addrBuf;
             switch (info.aidlAudioDevice.address.getTag()) {
                 case AidlAudioDeviceAddress::id:
-                    ss << info.aidlAudioDevice.address.get<AidlAudioDeviceAddress::id>();
+                    addrPtr = info.aidlAudioDevice.address.get<AidlAudioDeviceAddress::id>().c_str();
                     break;
                 case AidlAudioDeviceAddress::mac: {
-                    std::vector<uint8_t> addrList =
+                    const auto& addrList =
                             info.aidlAudioDevice.address.get<AidlAudioDeviceAddress::mac>();
-                    for (int i = 0; i < addrList.size(); i++) {
-                        if (i != 0) {
-                            ss << ':';
-                        }
-                        ss << std::uppercase << std::setfill('0') << std::setw(2) << std::hex
-                           << static_cast<int32_t>(addrList[i]);
-                    }
+                    yasvara_tv_format_mac(addrList.data(), addrList.size(), addrBuf, sizeof(addrBuf));
                 } break;
                 case AidlAudioDeviceAddress::ipv4: {
-                    std::vector<uint8_t> addrList =
+                    const auto& addrList =
                             info.aidlAudioDevice.address.get<AidlAudioDeviceAddress::ipv4>();
-                    for (int i = 0; i < addrList.size(); i++) {
-                        if (i != 0) {
-                            ss << '.';
-                        }
-                        ss << static_cast<int32_t>(addrList[i]);
-                    }
+                    yasvara_tv_format_ipv4(addrList.data(), addrList.size(), addrBuf, sizeof(addrBuf));
                 } break;
                 case AidlAudioDeviceAddress::ipv6: {
-                    std::vector<int32_t> addrList =
+                    const auto& addrList =
                             info.aidlAudioDevice.address.get<AidlAudioDeviceAddress::ipv6>();
-                    for (int i = 0; i < addrList.size(); i++) {
-                        if (i != 0) {
-                            ss << ':';
-                        }
-                        ss << std::uppercase << std::setfill('0') << std::setw(4) << std::hex
-                           << addrList[i];
-                    }
+                    yasvara_tv_format_ipv6(addrList.data(), addrList.size(), addrBuf, sizeof(addrBuf));
                 } break;
                 case AidlAudioDeviceAddress::alsa: {
-                    std::vector<int32_t> addrList =
+                    const auto& addrList =
                             info.aidlAudioDevice.address.get<AidlAudioDeviceAddress::alsa>();
-                    ss << "card=" << addrList[0] << ";device=" << addrList[1];
+                    if (addrList.size() >= 2) {
+                        yasvara_tv_format_alsa(addrList[0], addrList[1], addrBuf, sizeof(addrBuf));
+                    }
                 } break;
             }
-            std::string bufferStr = ss.str();
-            jstring audioAddress = env->NewStringUTF(bufferStr.c_str());
+            jstring audioAddress = env->NewStringUTF(addrPtr);
             env->CallObjectMethod(builder, gTvInputHardwareInfoBuilderClassInfo.audioAddress,
                                   audioAddress);
             env->DeleteLocalRef(audioAddress);

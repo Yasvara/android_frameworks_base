@@ -25,6 +25,8 @@
 #include <nativehelper/JNIHelp.h>
 #include <utils/Log.h>
 
+#include "rust_mem_pressure/include/yasvara_mem_pressure.h"
+
 namespace android {
 
 enum pressure_levels {
@@ -124,19 +126,20 @@ static jint android_server_am_LowMemDetector_waitForPressure(JNIEnv*, jobject) {
         return -1;
     }
 
-    // reset pressure_level and raise it based on received events
-    pressure_level = PRESSURE_NONE;
+    // SPEC-0067: AArch64 NEON batch evaluation of PSI epoll events.
+    uint32_t masks[PRESSURE_LEVEL_COUNT];
+    uint32_t levels[PRESSURE_LEVEL_COUNT];
     for (int i = 0; i < nevents; i++) {
-        if (events[i].events & (EPOLLERR | EPOLLHUP)) {
-            // should never happen unless psi got disabled in kernel
-            ALOGE("Memory pressure events are not available anymore");
-            return -1;
-        }
-        // record the highest reported level
-        if (events[i].data.u32 > pressure_level) {
-            pressure_level = events[i].data.u32;
-        }
+        masks[i] = events[i].events;
+        levels[i] = events[i].data.u32;
     }
+    const int32_t evaluated = yasvara_psi_eval_events(
+            masks, levels, static_cast<size_t>(nevents), EPOLLERR | EPOLLHUP);
+    if (evaluated < 0) {
+        ALOGE("Memory pressure events are not available anymore");
+        return -1;
+    }
+    pressure_level = static_cast<uint32_t>(evaluated);
 
     return pressure_level;
 }

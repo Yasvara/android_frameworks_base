@@ -139,6 +139,8 @@ public final class FramefxBroker extends Binder {
     private final Handler mHandler = BackgroundThread.getHandler();
     private final File mStateDir = new File(Environment.getDataSystemDirectory(), "framefx");
     private final Object mLock = new Object();
+    // Serializes disk persistence and marker writes outside mLock; never acquire mLock under mIoLock.
+    private final Object mIoLock = new Object();
     private final ArrayMap<String, Channel> mChannels = new ArrayMap<>();
     // On the handler.
     private final ArrayList<AlihSession> mAlihSessions = new ArrayList<>();
@@ -293,9 +295,15 @@ public final class FramefxBroker extends Binder {
                 if (Intent.ACTION_PACKAGE_FULLY_REMOVED.equals(intent.getAction())) {
                     forget(pkg);
                 } else {
+                    final SparseArray<byte[]> snapshot;
                     synchronized (mLock) {
                         final Channel channel = mChannels.get(pkg);
-                        if (channel != null) writeMarkers(channel);
+                        snapshot = channel != null ? cloneSections(channel.sections) : null;
+                    }
+                    if (snapshot != null) {
+                        synchronized (mIoLock) {
+                            writeMarkers(pkg, snapshot);
+                        }
                     }
                 }
             }
@@ -422,7 +430,7 @@ public final class FramefxBroker extends Binder {
             }
             pw.println(code == OK ? "ok" : "failed " + code);
         } else {
-            pw.println("usage: luwes <package> off|2|3|4 [extrapolate|interpolate] [hud|nohud]");
+            pw.println("usage: luwes <package> off|2|3|4|target:<fps> [extrapolate|interpolate|dynamic] [hud|nohud] [cap|nocap]");
             pw.println("       luwes <package> disarm");
             pw.println("       kelir <package> <section hex>|off");
             pw.println("       video-kelir <package> <section hex>|off");
@@ -438,9 +446,19 @@ public final class FramefxBroker extends Binder {
     @Nullable
     private static byte[] luwesSection(String[] args) {
         if ("disarm".equals(args[2])) return new byte[0];
-        final int multiplier;
+        int multiplier = 0;
+        int targetFps = 0;
+        int flags = 1; // HUD protection on by default
         if ("off".equals(args[2])) {
             multiplier = 0;
+        } else if (args[2].startsWith("target:")) {
+            try {
+                targetFps = Integer.parseInt(args[2].substring("target:".length()));
+            } catch (NumberFormatException e) {
+                return null;
+            }
+            if (targetFps < 30 || targetFps > 240) return null;
+            flags |= 4; // kLuwesPacingTarget
         } else {
             try {
                 multiplier = Integer.parseInt(args[2]);
@@ -450,19 +468,22 @@ public final class FramefxBroker extends Binder {
             if (multiplier < 2 || multiplier > 4) return null;
         }
         int mode = 0;
-        int flags = 1;
         for (int i = 3; i < args.length; i++) {
             switch (args[i]) {
                 case "extrapolate" -> mode = 0;
                 case "interpolate" -> mode = 1;
-                case "hud" -> flags = 1;
-                case "nohud" -> flags = 0;
+                case "dynamic" -> mode = 2;
+                case "hud" -> flags |= 1;
+                case "nohud" -> flags &= ~1;
+                case "cap" -> flags |= 8;
+                case "nocap" -> flags &= ~8;
                 default -> {
                     return null;
                 }
             }
         }
-        return new byte[] {1, (byte) multiplier, (byte) mode, (byte) flags, 0, 0, 0, 0};
+        if ((flags & 4) == 0) flags &= ~8; // capReal only valid in Target FPS mode
+        return new byte[] {1, (byte) multiplier, (byte) mode, (byte) flags, (byte) targetFps, 0, 0, 0};
     }
 
     /**
@@ -883,6 +904,8 @@ public final class FramefxBroker extends Binder {
                 || id > MAX_SECTION_ID || bytes == null) {
             return BAD_ARGUMENT;
         }
+        final int result;
+        final SparseArray<byte[]> snapshot;
         synchronized (mLock) {
             Channel channel = mChannels.get(pkg);
             if (bytes.length == 0 && channel == null) return OK;
@@ -900,15 +923,22 @@ public final class FramefxBroker extends Binder {
                 restore(channel, id, previous);
                 return BAD_ARGUMENT;
             }
-            final int result = commit(channel);
+            result = commitLocked(channel);
             if (result != OK) {
                 restore(channel, id, previous);
-            } else if (id == LEPAS_SECTION) {
+                return result;
+            }
+            snapshot = cloneSections(channel.sections);
+            if (id == LEPAS_SECTION) {
                 final int target = bytes.length >= 2 ? bytes[1] & 0xff : 0;
                 mHandler.post(() -> forceRefresh(pkg, target));
             }
-            return result;
         }
+        synchronized (mIoLock) {
+            persist(pkg, snapshot);
+            writeMarkers(pkg, snapshot);
+        }
+        return result;
     }
 
     private static void restore(Channel channel, int id, @Nullable byte[] previous) {
@@ -945,8 +975,16 @@ public final class FramefxBroker extends Binder {
         }
     }
 
-    /** Publishes the channel, persists it and arms or disarms the package. Holds mLock. */
-    private int commit(Channel channel) {
+    private static SparseArray<byte[]> cloneSections(SparseArray<byte[]> src) {
+        final SparseArray<byte[]> copy = new SparseArray<>(src.size());
+        for (int i = 0; i < src.size(); i++) {
+            copy.put(src.keyAt(i), src.valueAt(i).clone());
+        }
+        return copy;
+    }
+
+    /** Publishes the channel and removes it from memory if disarmed. Holds mLock. */
+    private int commitLocked(Channel channel) {
         final boolean armed = channel.sections.size() > 0;
         if (armed && channel.memory == null) {
             try {
@@ -963,8 +1001,6 @@ public final class FramefxBroker extends Binder {
             }
         }
         if (channel.map != null) nativePublish(channel.map, image(channel));
-        persist(channel);
-        writeMarkers(channel);
         if (!armed) {
             // Running processes keep their mapping and have just read an empty channel.
             mChannels.remove(channel.packageName);
@@ -1016,11 +1052,11 @@ public final class FramefxBroker extends Binder {
     }
 
     /** What the channel's sections arm, one marker per user the package is installed for. */
-    private void writeMarkers(Channel channel) {
+    private void writeMarkers(String packageName, SparseArray<byte[]> sections) {
         boolean armed = false;
         boolean video = false;
-        for (int i = 0; i < channel.sections.size(); i++) {
-            final int id = channel.sections.keyAt(i);
+        for (int i = 0; i < sections.size(); i++) {
+            final int id = sections.keyAt(i);
             if (id >= FIRST_VIDEO_SECTION && id <= LAST_VIDEO_SECTION) {
                 video = true;
             } else {
@@ -1031,7 +1067,7 @@ public final class FramefxBroker extends Binder {
         for (UserHandle user : mContext.getSystemService(UserManager.class).getUserHandles(true)) {
             final int uid;
             try {
-                uid = pm.getPackageUidAsUser(channel.packageName, user.getIdentifier());
+                uid = pm.getPackageUidAsUser(packageName, user.getIdentifier());
             } catch (PackageManager.NameNotFoundException e) {
                 continue;
             }
@@ -1053,26 +1089,31 @@ public final class FramefxBroker extends Binder {
     }
 
     private void forget(String pkg) {
+        final SparseArray<byte[]> empty = new SparseArray<>();
         synchronized (mLock) {
             final Channel channel = mChannels.get(pkg);
             if (channel == null) return;
             channel.sections.clear();
-            commit(channel);
+            commitLocked(channel);
+        }
+        synchronized (mIoLock) {
+            persist(pkg, empty);
+            writeMarkers(pkg, empty);
         }
     }
 
-    /** Persisted as repeated (u8 id, u16 length, bytes). Holds mLock. */
-    private void persist(Channel channel) {
-        final AtomicFile file = new AtomicFile(new File(mStateDir, channel.packageName));
-        if (channel.sections.size() == 0) {
+    /** Persisted as repeated (u8 id, u16 length, bytes). Call outside mLock. */
+    private void persist(String packageName, SparseArray<byte[]> sections) {
+        final AtomicFile file = new AtomicFile(new File(mStateDir, packageName));
+        if (sections.size() == 0) {
             file.delete();
             return;
         }
         mStateDir.mkdirs();
         final ByteArrayOutputStream out = new ByteArrayOutputStream();
-        for (int i = 0; i < channel.sections.size(); i++) {
-            final byte[] bytes = channel.sections.valueAt(i);
-            out.write(channel.sections.keyAt(i));
+        for (int i = 0; i < sections.size(); i++) {
+            final byte[] bytes = sections.valueAt(i);
+            out.write(sections.keyAt(i));
             out.write(bytes.length & 0xff);
             out.write(bytes.length >> 8);
             out.write(bytes, 0, bytes.length);
@@ -1084,12 +1125,14 @@ public final class FramefxBroker extends Binder {
             file.finishWrite(stream);
         } catch (IOException e) {
             file.failWrite(stream);
-            Slog.w(TAG, "persist " + channel.packageName + ": " + e);
+            Slog.w(TAG, "persist " + packageName + ": " + e);
         }
     }
 
     /** At boot: the persisted packages, and markers only for them. */
     private void load() {
+        final ArrayList<String> loadedPkgs = new ArrayList<>();
+        final ArrayList<SparseArray<byte[]>> loadedSnapshots = new ArrayList<>();
         synchronized (mLock) {
             if (!makeMarkerDir()) return;
             for (File dir : new File[] {MARKER_DIR, VIDEO_MARKER_DIR}) {
@@ -1112,9 +1155,19 @@ public final class FramefxBroker extends Binder {
                     channel.sections.put(sections.keyAt(i), sections.valueAt(i));
                 }
                 mChannels.put(pkg, channel);
-                if (commit(channel) != OK) mChannels.remove(pkg);
+                if (commitLocked(channel) != OK) {
+                    mChannels.remove(pkg);
+                } else {
+                    loadedPkgs.add(pkg);
+                    loadedSnapshots.add(cloneSections(channel.sections));
+                }
             }
             Slog.i(TAG, mChannels.size() + " packages armed");
+        }
+        synchronized (mIoLock) {
+            for (int i = 0; i < loadedPkgs.size(); i++) {
+                writeMarkers(loadedPkgs.get(i), loadedSnapshots.get(i));
+            }
         }
     }
 
@@ -1208,26 +1261,29 @@ public final class FramefxBroker extends Binder {
     private static String video(byte[] page) {
         final ByteBuffer b = ByteBuffer.wrap(page).order(ByteOrder.LITTLE_ENDIAN);
         final int at = 304;
+        final int flags = b.get(at + 42) & 0xff;
         return String.format("state=%d reason=%d source=%dx%d out=%dx%d fps=%.1f presented=%.1f"
                         + " gpu_us=%.1f frames=%d generated=%d dropped=%d delay_ms=%.1f upscaled=%d"
-                        + " applied=%d",
+                        + " superres=%d hw_of=%d applied=%d",
                 b.get(at), b.get(at + 1), b.getShort(at + 4) & 0xffff, b.getShort(at + 6) & 0xffff,
                 b.getShort(at + 8) & 0xffff, b.getShort(at + 10) & 0xffff, b.getFloat(at + 12),
                 b.getFloat(at + 32), (b.getInt(at + 16) & 0xffffffffL) / 1000.0,
                 b.getInt(at + 20) & 0xffffffffL, b.getInt(at + 36) & 0xffffffffL,
-                b.getInt(at + 24) & 0xffffffffL, (b.getShort(at + 40) & 0xffff) / 10.0, b.get(at + 42),
-                b.getInt(at + 28) & 0xffffffffL);
+                b.getInt(at + 24) & 0xffffffffL, (b.getShort(at + 40) & 0xffff) / 10.0, flags & 1,
+                (flags & 2) != 0 ? 1 : 0, (flags & 4) != 0 ? 1 : 0, b.getInt(at + 28) & 0xffffffffL);
     }
 
     /** The Luwes status block, readable. */
     private static String luwes(byte[] page) {
         final ByteBuffer b = ByteBuffer.wrap(page).order(ByteOrder.LITTLE_ENDIAN);
         final int at = 16;
+        final int flags = b.get(at + 28) & 0xff;
         return String.format("state=%d reason=%d api=%d source=%d %dx%d mult=%d gen=%d mode=%d"
-                        + " paced=%d real=%.1f presented=%.1f panel=%.1f generated=%d",
+                        + " paced=%d real=%.1f presented=%.1f panel=%.1f generated=%d scene=%d hw_of=%d",
                 b.get(at), b.get(at + 1), b.get(at + 2), b.get(at + 3),
                 b.getShort(at + 4) & 0xffff, b.getShort(at + 6) & 0xffff, b.get(at + 8),
                 b.get(at + 9), b.get(at + 10), b.get(at + 11), b.getFloat(at + 12),
-                b.getFloat(at + 16), b.getFloat(at + 20), b.getInt(at + 24) & 0xffffffffL);
+                b.getFloat(at + 16), b.getFloat(at + 20), b.getInt(at + 24) & 0xffffffffL,
+                flags & 1, (flags & 2) != 0 ? 1 : 0);
     }
 }

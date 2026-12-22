@@ -83,11 +83,14 @@ import com.android.packageinstaller.v2.model.InstallInstalling;
 import com.android.packageinstaller.v2.model.InstallStage;
 import com.android.packageinstaller.v2.model.InstallSuccess;
 import com.android.packageinstaller.v2.model.InstallUserActionRequired;
+import com.android.packageinstaller.v2.model.YasvaraApkDiff;
+import com.android.packageinstaller.v2.model.YasvaraSignatureDiff;
 import com.android.packageinstaller.v2.model.YasvaraUpdateReview;
 import com.android.packageinstaller.v2.model.InstallVerificationFailure;
 import com.android.packageinstaller.v2.ui.InstallActionListener;
 import com.android.packageinstaller.v2.ui.UiUtil;
 import com.android.packageinstaller.v2.viewmodel.InstallViewModel;
+import com.google.android.material.materialswitch.MaterialSwitch;
 
 import java.util.List;
 
@@ -110,6 +113,18 @@ public class InstallationFragment extends DialogFragment {
     private TextView mAppLabelTextViewWithDevName = null;
     private TextView mAppDevNameTextViewWithDevName = null;
     private TextView mCustomMessageTextView = null;
+    private View mYasvaraSigMismatchCard = null;
+    private TextView mYasvaraSigPkgInfo = null;
+    private TextView mYasvaraSigWarning = null;
+    private TextView mYasvaraSigOldFingerprint = null;
+    private TextView mYasvaraSigNewFingerprint = null;
+    private MaterialSwitch mYasvaraAllowDiffSigSwitch = null;
+    private View mYasvaraDiffCard = null;
+    private View mYasvaraDiffHeader = null;
+    private TextView mYasvaraDiffTitle = null;
+    private TextView mYasvaraDiffCompact = null;
+    private TextView mYasvaraDiffToggleLabel = null;
+    private TextView mYasvaraDiffDetails = null;
     private View mCustomViewPanel = null;
     private ProgressBar mProgressBar = null;
     private ProgressBar mIndeterminateProgressBar = null;
@@ -209,6 +224,22 @@ public class InstallationFragment extends DialogFragment {
         mProgressBarContainer = dialogView.findViewById(R.id.progress_bar_container);
         mCustomMessageTextView = dialogView.requireViewById(R.id.custom_message);
         mCustomMessageTextView.setTextDirection(View.TEXT_DIRECTION_LOCALE);
+        mYasvaraSigMismatchCard = dialogView.findViewById(R.id.yasvara_sig_mismatch_card);
+        if (mYasvaraSigMismatchCard != null) {
+            mYasvaraSigPkgInfo = dialogView.findViewById(R.id.yasvara_sig_mismatch_pkg_info);
+            mYasvaraSigWarning = dialogView.findViewById(R.id.yasvara_sig_mismatch_warning);
+            mYasvaraSigOldFingerprint = dialogView.findViewById(R.id.yasvara_sig_old_fingerprint);
+            mYasvaraSigNewFingerprint = dialogView.findViewById(R.id.yasvara_sig_new_fingerprint);
+            mYasvaraAllowDiffSigSwitch = dialogView.findViewById(R.id.yasvara_allow_diff_sig_switch);
+        }
+        mYasvaraDiffCard = dialogView.findViewById(R.id.yasvara_diff_card);
+        if (mYasvaraDiffCard != null) {
+            mYasvaraDiffHeader = dialogView.findViewById(R.id.yasvara_diff_header);
+            mYasvaraDiffTitle = dialogView.findViewById(R.id.yasvara_diff_title);
+            mYasvaraDiffCompact = dialogView.findViewById(R.id.yasvara_diff_compact);
+            mYasvaraDiffToggleLabel = dialogView.findViewById(R.id.yasvara_diff_toggle_label);
+            mYasvaraDiffDetails = dialogView.findViewById(R.id.yasvara_diff_details);
+        }
         mMoreDetailsClickableLayout = dialogView.requireViewById(
                 R.id.more_details_clickable_layout);
         mMoreDetailsExpandedLayout = dialogView.requireViewById(
@@ -449,6 +480,12 @@ public class InstallationFragment extends DialogFragment {
         startRecordingLatencyNextStage(PIA_INSTALL_STAGE_FAILED);
         mIndeterminateProgressBar.setVisibility(View.GONE);
         mProgressBar.setVisibility(View.GONE);
+        if (mYasvaraSigMismatchCard != null) {
+            mYasvaraSigMismatchCard.setVisibility(View.GONE);
+        }
+        if (mYasvaraDiffCard != null) {
+            mYasvaraDiffCard.setVisibility(View.GONE);
+        }
 
         mAppSnippet.setVisibility(View.VISIBLE);
         mCustomMessageTextView.setVisibility(View.VISIBLE);
@@ -474,7 +511,13 @@ public class InstallationFragment extends DialogFragment {
                 titleResId = R.string.title_install_failed_blocked;
             }
             case PackageInstaller.STATUS_FAILURE_CONFLICT -> {
-                mCustomMessageTextView.setText(R.string.message_install_failed_conflict);
+                String failMsg = installStage.getMessage();
+                if (failMsg != null && !failMsg.isEmpty()) {
+                    mCustomMessageTextView.setText(getString(R.string.message_install_failed_conflict)
+                            + "\n\n" + failMsg);
+                } else {
+                    mCustomMessageTextView.setText(R.string.message_install_failed_conflict);
+                }
                 titleResId = R.string.title_cant_install_app;
             }
             case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> {
@@ -1018,6 +1061,119 @@ public class InstallationFragment extends DialogFragment {
 
         // Set the button and the listener
         Button positiveButton = UiUtil.getAlertDialogPositiveButton(dialog);
+
+        // Yasvara: Material 3 per-installation different-signature warning & toggle card.
+        final YasvaraSignatureDiff.SignatureMismatchInfo sigMismatch =
+                installStage.getSignatureMismatch();
+        if (mYasvaraSigMismatchCard != null) {
+            if (sigMismatch != null) {
+                mYasvaraSigMismatchCard.setVisibility(View.VISIBLE);
+                if (mYasvaraSigPkgInfo != null) {
+                    mYasvaraSigPkgInfo.setText(getString(
+                            R.string.yasvara_sig_mismatch_pkg_version,
+                            sigMismatch.getPackageName(),
+                            sigMismatch.getInstalledVersionName(),
+                            sigMismatch.getInstalledVersionCode(),
+                            sigMismatch.getIncomingVersionName(),
+                            sigMismatch.getIncomingVersionCode()));
+                }
+                if (mYasvaraSigOldFingerprint != null) {
+                    mYasvaraSigOldFingerprint.setText(
+                            sigMismatch.getInstalledSubject() + "\n"
+                                    + sigMismatch.getInstalledFingerprintSha256());
+                }
+                if (mYasvaraSigNewFingerprint != null) {
+                    mYasvaraSigNewFingerprint.setText(
+                            sigMismatch.getIncomingSubject() + "\n"
+                                    + sigMismatch.getIncomingFingerprintSha256());
+                }
+                final boolean canInPlace = sigMismatch.getCanMigrateInPlace();
+                final boolean canCleanReinstall = !canInPlace && !sigMismatch.isSystemOrPrivileged();
+                if (mYasvaraSigWarning != null) {
+                    if (canInPlace) {
+                        mYasvaraSigWarning.setText(R.string.yasvara_sig_mismatch_warning);
+                    } else {
+                        final String reason = sigMismatch.getBlockReason();
+                        mYasvaraSigWarning.setText(reason != null
+                                ? reason
+                                : getString(R.string.yasvara_sig_mismatch_blocked_warning));
+                    }
+                }
+                if (mYasvaraAllowDiffSigSwitch != null) {
+                    mYasvaraAllowDiffSigSwitch.setOnCheckedChangeListener(null);
+                    mYasvaraAllowDiffSigSwitch.setChecked(false);
+                    mInstallActionListener.onAllowDifferentSignatureChanged(false, false);
+                    if (canInPlace || canCleanReinstall) {
+                        mYasvaraAllowDiffSigSwitch.setVisibility(View.VISIBLE);
+                        mYasvaraAllowDiffSigSwitch.setText(canInPlace
+                                ? R.string.yasvara_sig_mismatch_toggle
+                                : R.string.yasvara_sig_mismatch_reinstall_toggle);
+                        positiveBtnTextRes = canInPlace
+                                ? R.string.yasvara_sig_mismatch_install_anyway
+                                : R.string.yasvara_sig_mismatch_reinstall_btn;
+                        if (positiveButton != null) {
+                            positiveButton.setEnabled(false);
+                        }
+                        mYasvaraAllowDiffSigSwitch.setOnCheckedChangeListener((btn, isChecked) -> {
+                            mInstallActionListener.onAllowDifferentSignatureChanged(
+                                    isChecked && canInPlace,
+                                    isChecked && canCleanReinstall);
+                            if (positiveButton != null) {
+                                positiveButton.setEnabled(isChecked);
+                            }
+                        });
+                    } else {
+                        mYasvaraAllowDiffSigSwitch.setVisibility(View.GONE);
+                        if (positiveButton != null) {
+                            positiveButton.setEnabled(false);
+                        }
+                    }
+                }
+            } else {
+                mYasvaraSigMismatchCard.setVisibility(View.GONE);
+                mInstallActionListener.onAllowDifferentSignatureChanged(false, false);
+                if (positiveButton != null) {
+                    positiveButton.setEnabled(true);
+                }
+            }
+        }
+
+        // Yasvara: AppManager-style progressive-disclosure diff card (collapsed by default).
+        final YasvaraApkDiff.ApkChangeSummary apkDiff = installStage.getApkDiff();
+        if (mYasvaraDiffCard != null) {
+            if (apkDiff != null) {
+                mYasvaraDiffCard.setVisibility(View.VISIBLE);
+                if (mYasvaraDiffTitle != null) {
+                    mYasvaraDiffTitle.setText(apkDiff.isUpdate()
+                            ? R.string.yasvara_diff_title_update
+                            : R.string.yasvara_diff_title_install);
+                }
+                if (mYasvaraDiffCompact != null) {
+                    mYasvaraDiffCompact.setText(apkDiff.getCompactLine());
+                }
+                if (mYasvaraDiffDetails != null) {
+                    mYasvaraDiffDetails.setText(apkDiff.formattedDetails());
+                    mYasvaraDiffDetails.setVisibility(View.GONE);
+                }
+                if (mYasvaraDiffToggleLabel != null) {
+                    mYasvaraDiffToggleLabel.setText(R.string.yasvara_diff_expand);
+                }
+                if (mYasvaraDiffHeader != null && mYasvaraDiffDetails != null) {
+                    mYasvaraDiffHeader.setOnClickListener(v -> {
+                        boolean willExpand = mYasvaraDiffDetails.getVisibility() != View.VISIBLE;
+                        mYasvaraDiffDetails.setVisibility(willExpand ? View.VISIBLE : View.GONE);
+                        if (mYasvaraDiffToggleLabel != null) {
+                            mYasvaraDiffToggleLabel.setText(willExpand
+                                    ? R.string.yasvara_diff_collapse
+                                    : R.string.yasvara_diff_expand);
+                        }
+                    });
+                }
+            } else {
+                mYasvaraDiffCard.setVisibility(View.GONE);
+            }
+        }
+
         if (positiveButton != null) {
             positiveButton.setVisibility(View.VISIBLE);
             if (isUpdateOwnerShip) {
@@ -1032,6 +1188,9 @@ public class InstallationFragment extends DialogFragment {
                 // Set clickable of the button to false to avoid the user clicks it
                 // more than once quickly
                 view.setClickable(false);
+                if (mYasvaraSigMismatchCard != null) {
+                    mYasvaraSigMismatchCard.setVisibility(View.GONE);
+                }
                 mInstallActionListener.onPositiveResponse(
                         InstallUserActionRequired.USER_ACTION_REASON_INSTALL_CONFIRMATION);
             });
@@ -1347,7 +1506,13 @@ public class InstallationFragment extends DialogFragment {
                 titleResId = R.string.title_install_failed_blocked;
             }
             case PackageInstaller.STATUS_FAILURE_CONFLICT -> {
-                mCustomMessageTextView.setText(R.string.message_install_failed_conflict);
+                String failMsg = installStage.getMessage();
+                if (failMsg != null && !failMsg.isEmpty()) {
+                    mCustomMessageTextView.setText(getString(R.string.message_install_failed_conflict)
+                            + "\n\n" + failMsg);
+                } else {
+                    mCustomMessageTextView.setText(R.string.message_install_failed_conflict);
+                }
                 titleResId = R.string.title_cant_install_app;
             }
             case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> {

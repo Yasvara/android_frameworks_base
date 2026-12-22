@@ -322,7 +322,7 @@ jint GnssHal::readNmea(jbyteArray& nmeaArray, jint& buffer_size) {
         length = buffer_size;
     }
     memcpy(nmea, GnssCallbackHidl::sNmeaString, length);
-    env->ReleasePrimitiveArrayCritical(nmeaArray, nmea, JNI_ABORT);
+    env->ReleasePrimitiveArrayCritical(nmeaArray, nmea, 0);
     return (jint)length;
 }
 

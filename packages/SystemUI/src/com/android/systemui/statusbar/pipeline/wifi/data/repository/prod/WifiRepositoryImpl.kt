@@ -417,12 +417,33 @@ constructor(
     }
 
     override fun disableWifi() {
-        wifiManager.setWifiEnabled(false)
+        cancelOptimisticToggleTimeoutJobs()
+        _wifiToggleState.value = WifiToggleState.Pausing
+        scope.launch(bgDispatcher) {
+            wifiManager.setWifiEnabled(false)
+        }
+        pauseWifiTimeoutJob = scope.launch {
+            withTimeoutOrNull(WIFI_TOGGLE_OPTIMISTIC_PAUSE_TIMEOUT_MS) {
+                isWifiEnabled.first { !it }
+            }
+            _wifiToggleState.value = WifiToggleState.Normal
+        }
     }
 
     override fun enableWifi() {
-        wifiManager.setWifiEnabled(true)
-        scanForWifi()
+        cancelOptimisticToggleTimeoutJobs()
+        _wifiToggleState.value = WifiToggleState.Scanning
+        scope.launch(bgDispatcher) {
+            wifiManager.setWifiEnabled(true)
+            wifiManager.stopRestrictingAutoJoinToSubscriptionId()
+            wifiManager.startScan()
+        }
+        scanForWifiTimeoutJob = scope.launch {
+            withTimeoutOrNull(WIFI_TOGGLE_OPTIMISTIC_SCANNING_TIMEOUT_MS) {
+                connectivityRepository.defaultConnections.first { it.isWifiDefault() }
+            }
+            _wifiToggleState.value = WifiToggleState.Normal
+        }
     }
 
     private fun logOnWifiEntriesChanged(connectedEntry: WifiEntry?) {

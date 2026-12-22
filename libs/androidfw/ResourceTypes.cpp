@@ -43,6 +43,9 @@
 #include <utils/ByteOrder.h>
 #include <utils/Log.h>
 #include <utils/String16.h>
+#ifdef __ANDROID__
+#include <androidfw_hotpath_rs.h>
+#endif
 #include <utils/String8.h>
 #include <android-base/logging.h>
 #ifdef __ANDROID__
@@ -1107,12 +1110,11 @@ base::expected<size_t, NullOrIOError> ResStringPool::indexOfString(const char16_
         // temporary UTF-16 strings to be created as we search.
         if (mHeader->flags&ResStringPool_header::SORTED_FLAG) {
             // Do a binary search for the string...  this is a little tricky,
-            // because the strings are sorted with strzcmp16().  So to match
-            // the ordering, we need to convert strings in the pool to UTF-16.
-            // But we don't want to hit the cache, so instead we will have a
-            // local temporary allocation for the conversions.
+            // because the strings are sorted with strzcmp16().
+#ifndef __ANDROID__
             size_t convBufferLen = strLen + 4;
             std::vector<char16_t> convBuffer(convBufferLen);
+#endif
             ssize_t l = 0;
             ssize_t h = mHeader->stringCount-1;
 
@@ -1125,9 +1127,15 @@ base::expected<size_t, NullOrIOError> ResStringPool::indexOfString(const char16_
                     return base::unexpected(s.error());
                 }
                 if (s.has_value()) {
+#ifdef __ANDROID__
+                    c = androidfw_rs_cmp_utf8_utf16(reinterpret_cast<const uint8_t*>(s->data()),
+                                                    s->size(),
+                                                    reinterpret_cast<const uint16_t*>(str), strLen);
+#else
                     char16_t* end = utf8_to_utf16(reinterpret_cast<const uint8_t*>(s->data()),
                                                   s->size(), convBuffer.data(), convBufferLen);
                     c = strzcmp16(convBuffer.data(), end-convBuffer.data(), str, strLen);
+#endif
                 }
                 if (kDebugStringPoolNoisy) {
                     ALOGI("Looking at %s, cmp=%d, l/mid/h=%d/%d/%d\n",
@@ -1202,7 +1210,15 @@ base::expected<size_t, NullOrIOError> ResStringPool::indexOfString(const char16_
                 if (UNLIKELY(IsIOError(s))) {
                     return base::unexpected(s.error());
                 }
+#ifdef __ANDROID__
+                int c = s.has_value()
+                        ? androidfw_rs_strzcmp16(reinterpret_cast<const uint16_t*>(s->data()),
+                                                 s->size(), reinterpret_cast<const uint16_t*>(str),
+                                                 strLen)
+                        : -1;
+#else
                 int c = s.has_value() ? strzcmp16(s->data(), s->size(), str, strLen) : -1;
+#endif
                 if (kDebugStringPoolNoisy) {
                     ALOGI("Looking at %s, cmp=%d, l/mid/h=%d/%d/%d\n",
                           String8(s->data(), s->size()).c_str(), c, (int)l, (int)mid, (int)h);

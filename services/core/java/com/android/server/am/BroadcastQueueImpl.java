@@ -238,6 +238,13 @@ class BroadcastQueueImpl extends BroadcastQueue {
     private BroadcastProcessQueue mRunnableHead = null;
 
     /**
+     * SPEC-0064: Native indexed binary min-heap & AArch64 NEON urgent-queue scanner
+     * mirroring runnable queues for O(N/16) urgent dispatch jumps under burst load.
+     */
+    @GuardedBy("mService")
+    private final YasvaraBroadcastHeap mNativeRunnableHeap = new YasvaraBroadcastHeap(1024);
+
+    /**
      * Array of queues which are currently "running", which may have gaps that
      * are {@code null}.
      *
@@ -484,8 +491,10 @@ class BroadcastQueueImpl extends BroadcastQueue {
             } else {
                 mRunnableHead = insertIntoRunnableList(mRunnableHead, queue);
             }
+            mNativeRunnableHeap.upsert(queue);
         } else if (inQueue) {
             mRunnableHead = removeFromRunnableList(mRunnableHead, queue);
+            mNativeRunnableHeap.remove(queue);
         }
 
         // If app isn't running, and there's nothing in the queue, clean up
@@ -532,10 +541,11 @@ class BroadcastQueueImpl extends BroadcastQueue {
         mLocalHandler.removeMessages(MSG_UPDATE_RUNNING_LIST);
 
         boolean updateOomAdj = false;
+        boolean usedUrgentJump = false;
         BroadcastProcessQueue queue = mRunnableHead;
         while (queue != null && avail > 0) {
             BroadcastProcessQueue nextQueue = queue.runnableAtNext;
-            final long runnableAt = queue.getRunnableAt();
+            long runnableAt = queue.getRunnableAt();
 
             // When broadcasts are skipped or failed during list traversal, we
             // might encounter a queue that is no longer runnable; skip it
@@ -548,8 +558,21 @@ class BroadcastQueueImpl extends BroadcastQueue {
             // only consider delivering from queues whose ready broadcast is urgent
             if (getRunningSize() >= mConstants.MAX_RUNNING_PROCESS_QUEUES) {
                 if (!queue.isPendingUrgent()) {
-                    queue = nextQueue;
-                    continue;
+                    // SPEC-0064: O(N/16) AArch64 NEON urgent-flag scan skips non-urgent walks.
+                    final BroadcastProcessQueue urgent = mNativeRunnableHeap.findMinUrgent();
+                    if (urgent == null) {
+                        break;
+                    }
+                    if (!usedUrgentJump && urgent.isRunnable()
+                            && urgent.getRunnableAt() > runnableAt) {
+                        usedUrgentJump = true;
+                        queue = urgent;
+                        nextQueue = urgent.runnableAtNext;
+                        runnableAt = urgent.getRunnableAt();
+                    } else {
+                        queue = nextQueue;
+                        continue;
+                    }
                 }
             }
 
@@ -1682,6 +1705,7 @@ class BroadcastQueueImpl extends BroadcastQueue {
 
         // Remove ourselves from linked list of runnable things
         mRunnableHead = removeFromRunnableList(mRunnableHead, queue);
+        mNativeRunnableHeap.remove(queue);
 
         // Emit all trace events for this process into a consistent track
         queue.runningTraceTrackName = TAG + ".mRunning[" + queueIndex + "]";
@@ -2642,6 +2666,7 @@ class BroadcastQueueImpl extends BroadcastQueue {
                         mProcessQueues.remove(uid);
                     }
                 }
+                mNativeRunnableHeap.release(leaf);
                 return leaf;
             }
             prev = leaf;

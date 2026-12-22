@@ -1883,6 +1883,19 @@ public final class SystemServer implements Dumpable {
             }
             t.traceEnd();
 
+            // Yasvara: dynamic privacy policy engine (/system_ext/etc/yasvara/privacy_policy.json).
+            t.traceBegin("StartYasvaraPrivacyPolicy");
+            try {
+                com.android.server.yasvara.privacy.YasvaraPrivacyPolicy.reload();
+                ServiceManager.addService(
+                        com.android.server.yasvara.privacy.YasvaraPrivacyPolicy.SERVICE_NAME,
+                        com.android.server.yasvara.privacy.YasvaraPrivacyPolicy
+                                .createDumpService(context));
+            } catch (Throwable e) {
+                Slog.e("SystemServer", "Failed to start YasvaraPrivacyPolicy", e);
+            }
+            t.traceEnd();
+
             if (mPackageManager.hasSystemFeature(PackageManager.FEATURE_NEURAL_PROCESSING_UNIT)
                     && com.android.npumanager.Flags.npumanagerEnabled()) {
                 t.traceBegin("StartNpuManagerService");
@@ -3662,6 +3675,17 @@ public final class SystemServer implements Dumpable {
             t.traceEnd();
             t.traceBegin("YasvaraKaitSystemReady");
             com.android.server.yasvara.kait.YasvaraKait.systemReady();
+            t.traceEnd();
+
+            t.traceBegin("YasvaraPrivacyBootEnforce");
+            com.android.internal.os.BackgroundThread.getHandler().post(() -> {
+                try {
+                    com.android.server.yasvara.privacy.YasvaraPrivacyPolicy
+                            .enforceOnBoot(mSystemContext);
+                } catch (Throwable e) {
+                    Slog.e("SystemServer", "YasvaraPrivacyPolicy boot enforcement failed", e);
+                }
+            });
             t.traceEnd();
             t.traceBegin("StartObservingNativeCrashes");
             try {

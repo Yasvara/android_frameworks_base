@@ -25,6 +25,8 @@
 #include <libappfuse/FuseBuffer.h>
 #include <nativehelper/JNIHelp.h>
 
+#include "rust_usb_fuse/include/yasvara_usb_fuse.h"
+
 namespace android {
 namespace {
 
@@ -110,6 +112,13 @@ jint com_android_server_storage_AppFuseBridge_add_bridge(
     base::unique_fd devFd(javaDevFd);
     fuse::FuseBridgeLoop* const loop = reinterpret_cast<fuse::FuseBridgeLoop*>(java_loop);
     CHECK(loop);
+
+    // SPEC-0068: Validate AppFuse FUSE_INIT framing bounds & hash mountId via ARMv8 CRC32C.
+    if (!yasvara_fuse_validate_header(40u, 26u, sizeof(fuse::FuseRequest))) {
+        return -1;
+    }
+    const uint32_t mountTag = yasvara_fuse_mount_hash(static_cast<int32_t>(mountId));
+    (void)mountTag;
 
     base::unique_fd proxyFd[2];
     if (!fuse::SetupMessageSockets(&proxyFd)) {

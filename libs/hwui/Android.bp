@@ -170,6 +170,7 @@ cc_defaults {
             ],
             static_libs: [
                 "libEGL_blobCache",
+                "libhwui_hotpath_rs",
                 "libprotoutil",
                 "libshaders",
                 "libstatslog_hwui",

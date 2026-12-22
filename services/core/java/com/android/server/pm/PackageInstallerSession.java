@@ -6155,6 +6155,28 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
         return params.installFlags;
     }
 
+    @Override
+    public void setAllowDifferentSignature(boolean allow) {
+        mContext.enforceCallingOrSelfPermission(
+                Manifest.permission.INSTALL_PACKAGES,
+                "setAllowDifferentSignature requires INSTALL_PACKAGES");
+        assertCallerIsOwnerOrRoot();
+        mLock.lock();
+        try {
+            assertPreparedAndNotDestroyedLocked("setAllowDifferentSignature");
+            if (mSealed) {
+                throw new SecurityException("Cannot modify installFlags on a sealed session");
+            }
+            if (allow) {
+                params.installFlags |= PackageManager.INSTALL_ALLOW_DIFFERENT_SIGNATURE;
+            } else {
+                params.installFlags &= ~PackageManager.INSTALL_ALLOW_DIFFERENT_SIGNATURE;
+            }
+        } finally {
+            mLock.unlock();
+        }
+    }
+
     @android.annotation.EnforcePermission(android.Manifest.permission.USE_INSTALLER_V2)
     @Override
     public DataLoaderParamsParcel getDataLoaderParams() {

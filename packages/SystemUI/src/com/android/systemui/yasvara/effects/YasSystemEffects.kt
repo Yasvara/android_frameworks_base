@@ -28,6 +28,8 @@ import android.media.ToneGenerator
 import android.media.AudioManager
 import android.net.Uri
 import android.os.SystemProperties
+import android.os.UserHandle
+import android.provider.Settings
 import android.util.AttributeSet
 import android.util.Log
 import android.view.View
@@ -293,7 +295,7 @@ data class YasSoundSuiteConfig(
     val customWakePath: String = "",
 ) {
     val isCustomActive: Boolean
-        get() = preset != "aosp" || wakeEnabled || customWakePath.isNotBlank()
+        get() = wakeEnabled || (preset != "aosp" && (sleepEnabled || chargingEnabled))
 
     companion object {
         val DEFAULT = YasSoundSuiteConfig()
@@ -360,6 +362,7 @@ object YasSystemEffectsPolicy {
     val udfpsFingerDown = MutableStateFlow(false)
     val aod = MutableStateFlow(YasAodConfig.DEFAULT)
     val lockChargingStyle = MutableStateFlow("none")
+    val sounds = MutableStateFlow(YasSoundSuiteConfig.DEFAULT)
     val edgeLightingPulsing = MutableStateFlow(false)
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -389,6 +392,12 @@ object YasSystemEffectsPolicy {
     @JvmStatic
     val currentLockChargingStyle: String
         get() = lockChargingStyle.value
+
+    @JvmStatic
+    fun suppressesStockLockSound(): Boolean {
+        val cfg = sounds.value
+        return cfg.preset != "aosp" && cfg.sleepEnabled
+    }
 
     @JvmStatic
     fun setEdgeLightingPulsing(pulsing: Boolean) {
@@ -1580,6 +1589,7 @@ constructor(
         scope.launch {
             repository.sounds.collect { cfg ->
                 soundConfig = cfg
+                YasSystemEffectsPolicy.sounds.value = cfg
                 syncSoundReceiver(cfg.isCustomActive)
             }
         }
@@ -1610,26 +1620,33 @@ constructor(
     ) {
         scope.launch(bgDispatcher) {
             try {
-                if (isWake && cfg.customWakePath.isNotBlank()) {
-                    val file = File(cfg.customWakePath)
-                    if (file.exists() && file.canRead()) {
-                        val mp = MediaPlayer()
-                        mp.setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                .build()
+                val audioManager = context.getSystemService(AudioManager::class.java)
+                if (audioManager != null) {
+                    if (audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL) return@launch
+                    if (audioManager.isStreamMute(audioManager.uiSoundsStreamType)) return@launch
+                }
+                val cr = context.contentResolver
+                if (isCharge) {
+                    val enabled =
+                        Settings.Secure.getIntForUser(
+                            cr,
+                            Settings.Secure.CHARGING_SOUNDS_ENABLED,
+                            1,
+                            UserHandle.USER_CURRENT,
                         )
-                        mp.setDataSource(file.absolutePath)
-                        mp.setOnCompletionListener { it.release() }
-                        mp.setOnErrorListener { player, _, _ ->
-                            player.release()
-                            true
-                        }
-                        mp.prepare()
-                        mp.start()
-                        return@launch
-                    }
+                    if (enabled == 0) return@launch
+                } else if (!isWake) {
+                    val enabled =
+                        Settings.System.getIntForUser(
+                            cr,
+                            Settings.System.LOCKSCREEN_SOUNDS_ENABLED,
+                            1,
+                            UserHandle.USER_CURRENT,
+                        )
+                    if (enabled == 0) return@launch
+                }
+                if (isWake && cfg.customWakePath.isNotBlank()) {
+                    if (tryPlayCustomClip(cfg.customWakePath)) return@launch
                 }
                 val tone =
                     when {
@@ -1639,12 +1656,62 @@ constructor(
                         else -> ToneGenerator.TONE_PROP_NACK
                     }
                 val tg = ToneGenerator(AudioManager.STREAM_SYSTEM, 42)
-                tg.startTone(tone, 65)
-                android.os.Handler(android.os.Looper.getMainLooper())
-                    .postDelayed({ runCatching { tg.release() } }, 140L)
+                try {
+                    tg.startTone(tone, 65)
+                    android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed({ runCatching { tg.release() } }, 140L)
+                } catch (t: Throwable) {
+                    runCatching { tg.release() }
+                    throw t
+                }
             } catch (t: Throwable) {
                 Log.w("YasSoundSuite", "Sound cue skipped", t)
             }
+        }
+    }
+
+    private fun tryPlayCustomClip(source: String): Boolean {
+        val mp = MediaPlayer()
+        try {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            if (source.startsWith("content://")) {
+                val afd = context.contentResolver.openAssetFileDescriptor(Uri.parse(source), "r")
+                    ?: run {
+                        mp.release()
+                        return false
+                    }
+                afd.use {
+                    if (it.declaredLength < 0) {
+                        mp.setDataSource(it.fileDescriptor)
+                    } else {
+                        mp.setDataSource(it.fileDescriptor, it.startOffset, it.declaredLength)
+                    }
+                }
+            } else {
+                val file = File(source)
+                if (!file.exists() || !file.canRead()) {
+                    mp.release()
+                    return false
+                }
+                mp.setDataSource(file.absolutePath)
+            }
+            mp.setOnCompletionListener { it.release() }
+            mp.setOnErrorListener { player, _, _ ->
+                player.release()
+                true
+            }
+            mp.prepare()
+            mp.start()
+            return true
+        } catch (t: Throwable) {
+            runCatching { mp.release() }
+            Log.w("YasSoundSuite", "Custom clip playback failed", t)
+            return false
         }
     }
 }

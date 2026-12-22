@@ -33,6 +33,7 @@
 #include <mutex>
 
 #include "android_util_Binder.h"
+#include "yasvara_sensor_vinput.h"
 
 #define PROXIMITY_ACTIVE_CLASS \
     "com/android/server/sensors/SensorManagerInternal$ProximityActiveListener"
@@ -187,57 +188,10 @@ jboolean NativeSensorService::sendRuntimeSensorEvent(JNIEnv* env, jint handle, j
     jfloat* sensorValues = env->GetFloatArrayElements(values, nullptr);
     status_t err = OK;
 
-    switch (type) {
-        case SENSOR_TYPE_ACCELEROMETER:
-        case SENSOR_TYPE_MAGNETIC_FIELD:
-        case SENSOR_TYPE_ORIENTATION:
-        case SENSOR_TYPE_GYROSCOPE:
-        case SENSOR_TYPE_GRAVITY:
-        case SENSOR_TYPE_LINEAR_ACCELERATION: {
-            if (valuesLength != 3) {
-                ALOGD("Dropping sendRuntimeSensorEvent, wrong number of values.");
-                err = BAD_VALUE;
-            } else {
-                event.acceleration.x = sensorValues[0];
-                event.acceleration.y = sensorValues[1];
-                event.acceleration.z = sensorValues[2];
-            }
-            break;
-        }
-        case SENSOR_TYPE_DEVICE_ORIENTATION:
-        case SENSOR_TYPE_LIGHT:
-        case SENSOR_TYPE_PRESSURE:
-        case SENSOR_TYPE_TEMPERATURE:
-        case SENSOR_TYPE_PROXIMITY:
-        case SENSOR_TYPE_RELATIVE_HUMIDITY:
-        case SENSOR_TYPE_AMBIENT_TEMPERATURE:
-        case SENSOR_TYPE_SIGNIFICANT_MOTION:
-        case SENSOR_TYPE_STEP_DETECTOR:
-        case SENSOR_TYPE_TILT_DETECTOR:
-        case SENSOR_TYPE_WAKE_GESTURE:
-        case SENSOR_TYPE_GLANCE_GESTURE:
-        case SENSOR_TYPE_PICK_UP_GESTURE:
-        case SENSOR_TYPE_WRIST_TILT_GESTURE:
-        case SENSOR_TYPE_STATIONARY_DETECT:
-        case SENSOR_TYPE_MOTION_DETECT:
-        case SENSOR_TYPE_HEART_BEAT:
-        case SENSOR_TYPE_LOW_LATENCY_OFFBODY_DETECT: {
-            if (valuesLength != 1) {
-                ALOGD("Dropping sendRuntimeSensorEvent, wrong number of values.");
-                err = BAD_VALUE;
-            } else {
-                event.data[0] = sensorValues[0];
-            }
-            break;
-        }
-        default: {
-            if (valuesLength > 16) {
-                ALOGD("Dropping sendRuntimeSensorEvent, number of values exceeds the maximum.");
-                err = BAD_VALUE;
-            } else {
-                memcpy(event.data, sensorValues, valuesLength * sizeof(float));
-            }
-        }
+    if (!yasvara_sensor_validate_and_copy_event(type, sensorValues, valuesLength, event.data)) {
+        ALOGD("Dropping sendRuntimeSensorEvent, invalid number of values (%d) for type %d.",
+              valuesLength, type);
+        err = BAD_VALUE;
     }
 
     if (err == OK) {
@@ -275,7 +229,8 @@ jboolean NativeSensorService::sendRuntimeSensorAdditionalInfo(JNIEnv* env, jint 
         }
         if (valuesLength > 0) {
             jfloat* sensorValues = env->GetFloatArrayElements(values, nullptr);
-            memcpy(event.additional_info.data_float, sensorValues, valuesLength * sizeof(float));
+            (void)yasvara_sensor_copy_additional_info(
+                    sensorValues, valuesLength, event.additional_info.data_float);
             env->ReleaseFloatArrayElements(values, sensorValues, JNI_ABORT);
         }
     }

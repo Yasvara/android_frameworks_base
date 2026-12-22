@@ -592,6 +592,10 @@ public final class JobServiceContext implements ServiceConnection {
             job.startedAsExpeditedJob = job.shouldTreatAsExpeditedJob();
             job.startedAsUserInitiatedJob = job.shouldTreatAsUserInitiatedJob();
             job.startedWithForegroundFlag = startedWithForegroundFlag;
+            if (job.startedAsUserInitiatedJob) {
+                com.android.server.yasvara.lelap.LelapPolicy.noteUserInitiatedJob(
+                        job.getSourcePackageName(), true);
+            }
             return true;
         }
     }
@@ -1751,6 +1755,10 @@ public final class JobServiceContext implements ServiceConnection {
         }
         mNotificationCoordinator.removeNotificationAssociation(this,
                 reschedulingStopReason, completedJob);
+        if (completedJob.startedAsUserInitiatedJob) {
+            com.android.server.yasvara.lelap.LelapPolicy.noteUserInitiatedJob(
+                    completedJob.getSourcePackageName(), false);
+        }
         if (mWakeLock != null) {
             mWakeLock.release();
             mWakeLock = null;

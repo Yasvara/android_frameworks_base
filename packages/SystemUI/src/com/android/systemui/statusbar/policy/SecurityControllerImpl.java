@@ -556,12 +556,49 @@ public class SecurityControllerImpl implements SecurityController {
         }
     }
 
+    private static final String YASVARA_SARING_CA_CN = "CN=Yasvara Saring Local CA";
+    private static final String YASVARA_SARING_CA_O = "O=Yasvara OS";
+
+    private static boolean isYasvaraSaringCa(KeyChain.KeyChainConnection conn, String alias) {
+        if (alias == null) {
+            return false;
+        }
+        try {
+            byte[] encoded = conn.getService().getEncodedCaCertificate(alias, true);
+            if (encoded == null || encoded.length == 0) {
+                return false;
+            }
+            java.security.cert.CertificateFactory cf =
+                    java.security.cert.CertificateFactory.getInstance("X.509");
+            java.security.cert.X509Certificate cert =
+                    (java.security.cert.X509Certificate)
+                            cf.generateCertificate(new java.io.ByteArrayInputStream(encoded));
+            if (cert == null) {
+                return false;
+            }
+            String subject = cert.getSubjectX500Principal().getName();
+            String issuer = cert.getIssuerX500Principal().getName();
+            return subject != null
+                    && subject.equals(issuer)
+                    && subject.contains(YASVARA_SARING_CA_CN)
+                    && subject.contains(YASVARA_SARING_CA_O);
+        } catch (RemoteException | java.security.cert.CertificateException | RuntimeException e) {
+            return false;
+        }
+    }
+
     private void refreshCACerts(int userId) {
         mBgExecutor.execute(() -> {
             Pair<Integer, Boolean> idWithCert = null;
             try (KeyChain.KeyChainConnection conn = KeyChain.bindAsUser(mContext,
                     UserHandle.of(userId))) {
-                boolean hasCACerts = !(conn.getService().getUserCaAliases().getList().isEmpty());
+                boolean hasCACerts = false;
+                for (String alias : conn.getService().getUserCaAliases().getList()) {
+                    if (!isYasvaraSaringCa(conn, alias)) {
+                        hasCACerts = true;
+                        break;
+                    }
+                }
                 idWithCert = new Pair<Integer, Boolean>(userId, hasCACerts);
             } catch (RemoteException | InterruptedException | AssertionError
                      | IllegalStateException e) {

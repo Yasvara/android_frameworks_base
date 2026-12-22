@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "BpfMapReader.h"
+#include "yasvara_power_bpf.h"
 
 namespace android {
 
@@ -42,27 +43,16 @@ using bucket_t = std::remove_reference_t<decltype(accumulator_value::counts[0])>
 
 static bool parcelizeBpfMapBatch(const borrowed_fd& map_fd, uint32_t key_size, uint32_t value_size,
                                  Parcel* out_parcel, BpfMapKeyType keyType, uint32_t max_entries) {
-    if (keyType == BpfMapKeyType::INFER) {
-        if (max_entries == 1) {
-            keyType = BpfMapKeyType::NO_KEY;
-        } else if (key_size == 4) {
-            keyType = BpfMapKeyType::INT32;
-        } else if (key_size == 8) {
-            keyType = BpfMapKeyType::INT64;
-        } else {
-            keyType = BpfMapKeyType::STRING;
-        }
-    }
-
-    constexpr uint32_t kMaxMapElementSize = 65536;
-    if (key_size == 0 || key_size > kMaxMapElementSize || value_size == 0 ||
-        value_size > kMaxMapElementSize || (value_size % sizeof(bucket_t)) != 0) {
-        ALOGE("Invalid BPF map key/value size: key_size=%u, value_size=%u (must be non-zero <= %u "
-              "and value a multiple of %zu)",
-              key_size, value_size, kMaxMapElementSize, sizeof(bucket_t));
+    const YasvaraBpfMapSpec spec = yasvara_bpf_validate_and_infer_key(
+            key_size, value_size, static_cast<uint32_t>(sizeof(bucket_t)),
+            static_cast<int32_t>(keyType), max_entries);
+    if (!spec.valid) {
+        ALOGE("Invalid BPF map key/value size: key_size=%u, value_size=%u (bucket=%zu)",
+              key_size, value_size, sizeof(bucket_t));
         return false;
     }
-    uint32_t num_buckets = value_size / sizeof(bucket_t);
+    keyType = static_cast<BpfMapKeyType>(spec.resolved_key_type);
+    uint32_t num_buckets = spec.num_buckets;
 
     constexpr size_t kBatchSize = 64;
     std::vector<uint8_t> keys_buf(kBatchSize * static_cast<size_t>(key_size));
@@ -114,7 +104,7 @@ static bool parcelizeBpfMapBatch(const borrowed_fd& map_fd, uint32_t key_size, u
                 }
                 case BpfMapKeyType::STRING: {
                     const char* key_str = reinterpret_cast<const char*>(key_ptr);
-                    size_t len = strnlen(key_str, key_size);
+                    size_t len = yasvara_bpf_strnlen(key_ptr, key_size);
                     if (out_parcel->writeUtf8AsUtf16(std::string_view(key_str, len)) != OK)
                         return false;
                     break;

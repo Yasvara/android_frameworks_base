@@ -183,7 +183,7 @@ bool MeasurementCorrectionsUtil::translateMeasurementCorrections(
     hardware::hidl_vec<SingleSatCorrection_V1_0> list(len);
     MeasurementCorrectionsUtil::getSingleSatCorrectionList_1_0(env, singleSatCorrectionList, list);
     env->DeleteLocalRef(singleSatCorrectionList);
-    corrections.satCorrections = list;
+    corrections.satCorrections = std::move(list);
     return true;
 }
 
@@ -216,7 +216,7 @@ bool MeasurementCorrectionsUtil::translateMeasurementCorrections(
     corrections.hasEnvironmentBearing = static_cast<bool>(hasEnvironmentBearingCorr);
     corrections.environmentBearingDegrees = environmentBearingDegreesCorr;
     corrections.environmentBearingUncertaintyDegrees = environmentBearingUncertaintyDegreesCorr;
-    corrections.satCorrections = list;
+    corrections.satCorrections = std::move(list);
     return true;
 }
 
@@ -265,7 +265,7 @@ bool MeasurementCorrectionsUtil::translateMeasurementCorrections(
     corrections.hasEnvironmentBearing = static_cast<bool>(hasEnvironmentBearingCorr);
     corrections.environmentBearingDegrees = environmentBearingDegreesCorr;
     corrections.environmentBearingUncertaintyDegrees = environmentBearingUncertaintyDegreesCorr;
-    corrections.satCorrections = list;
+    corrections.satCorrections = std::move(list);
     return true;
 }
 
@@ -357,7 +357,7 @@ MeasurementCorrectionsUtil::getSingleSatCorrection_1_0_withoutConstellation(
     jfloat eplMeters = env->CallFloatMethod(singleSatCorrectionObj, method_correctionSatEpl);
     jfloat eplUncMeters = env->CallFloatMethod(singleSatCorrectionObj, method_correctionSatEplUnc);
 
-    ReflectingPlane_V1_0 reflectingPlane;
+    ReflectingPlane_V1_0 reflectingPlane{};
     if ((corrFlags & GnssSingleSatCorrectionFlags_V1_0::HAS_REFLECTING_PLANE) != 0) {
         jobject reflectingPlaneObj =
                 env->CallObjectMethod(singleSatCorrectionObj, method_correctionSatRefPlane);
@@ -404,7 +404,7 @@ SingleSatCorrection_Aidl MeasurementCorrectionsUtil::getSingleSatCorrection_Aidl
     singleSatCorrection.combinedExcessPathLengthMeters = eplMeters;
     singleSatCorrection.combinedExcessPathLengthUncertaintyMeters = eplUncMeters;
     singleSatCorrection.combinedAttenuationDb = attenuationDb;
-    singleSatCorrection.excessPathInfos = excessPathInfos;
+    singleSatCorrection.excessPathInfos = std::move(excessPathInfos);
 
     return singleSatCorrection;
 }
@@ -412,7 +412,7 @@ SingleSatCorrection_Aidl MeasurementCorrectionsUtil::getSingleSatCorrection_Aidl
 void MeasurementCorrectionsUtil::getSingleSatCorrectionList_1_0(
         JNIEnv* env, jobject singleSatCorrectionList,
         hardware::hidl_vec<SingleSatCorrection_V1_0>& list) {
-    for (uint16_t i = 0; i < list.size(); ++i) {
+    for (size_t i = 0; i < list.size(); ++i) {
         jobject singleSatCorrectionObj =
                 env->CallObjectMethod(singleSatCorrectionList, method_listGet, i);
         SingleSatCorrection_V1_0 singleSatCorrection =
@@ -420,7 +420,7 @@ void MeasurementCorrectionsUtil::getSingleSatCorrectionList_1_0(
 
         jint constType = env->CallIntMethod(singleSatCorrectionObj, method_correctionSatConstType);
 
-        singleSatCorrection.constellation = static_cast<GnssConstellationType_V1_0>(constType),
+        singleSatCorrection.constellation = static_cast<GnssConstellationType_V1_0>(constType);
 
         list[i] = singleSatCorrection;
         env->DeleteLocalRef(singleSatCorrectionObj);
@@ -430,7 +430,7 @@ void MeasurementCorrectionsUtil::getSingleSatCorrectionList_1_0(
 void MeasurementCorrectionsUtil::getSingleSatCorrectionList_1_1(
         JNIEnv* env, jobject singleSatCorrectionList,
         hardware::hidl_vec<SingleSatCorrection_V1_1>& list) {
-    for (uint16_t i = 0; i < list.size(); ++i) {
+    for (size_t i = 0; i < list.size(); ++i) {
         jobject singleSatCorrectionObj =
                 env->CallObjectMethod(singleSatCorrectionList, method_listGet, i);
 
@@ -451,14 +451,14 @@ void MeasurementCorrectionsUtil::getSingleSatCorrectionList_1_1(
 
 void MeasurementCorrectionsUtil::getSingleSatCorrectionList_Aidl(
         JNIEnv* env, jobject singleSatCorrectionList, std::vector<SingleSatCorrection_Aidl>& list) {
-    for (uint16_t i = 0; i < list.size(); ++i) {
+    for (size_t i = 0; i < list.size(); ++i) {
         jobject singleSatCorrectionObj =
                 env->CallObjectMethod(singleSatCorrectionList, method_listGet, i);
 
         SingleSatCorrection_Aidl singleSatCorrection_Aidl =
                 getSingleSatCorrection_Aidl(env, singleSatCorrectionObj);
 
-        list[i] = singleSatCorrection_Aidl;
+        list[i] = std::move(singleSatCorrection_Aidl);
         env->DeleteLocalRef(singleSatCorrectionObj);
     }
 }

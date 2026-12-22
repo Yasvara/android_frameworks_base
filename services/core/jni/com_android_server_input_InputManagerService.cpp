@@ -80,28 +80,17 @@
 #include "android_util_Binder.h"
 #include "com_android_server_attention_InteractionProviderServiceInternal.h"
 #include "com_android_server_power_PowerManagerService.h"
+#include "yasvara_input_manager.h"
 
 #define INDENT "  "
 
-using android::base::ParseUint;
 using android::base::StringPrintf;
 using android::os::InputEventInjectionResult;
 using android::os::InputEventInjectionSync;
 
-// Maximum allowable delay value in a vibration pattern before
-// which the delay will be truncated.
-static constexpr std::chrono::duration MAX_VIBRATE_PATTERN_DELAY = 100s;
-static constexpr std::chrono::milliseconds MAX_VIBRATE_PATTERN_DELAY_MILLIS =
-        std::chrono::duration_cast<std::chrono::milliseconds>(MAX_VIBRATE_PATTERN_DELAY);
-
 namespace input_flags = com::android::input::flags;
 
 namespace android {
-
-// The exponent used to calculate the pointer speed scaling factor.
-// The scaling factor is calculated as 2 ^ (speed * exponent),
-// where the speed ranges from -7 to + 7 and is supplied by the user.
-static const float POINTER_SPEED_EXPONENT = 1.0f / 4;
 
 // Category (=namespace) name for the input settings that are applied at boot time
 static const char* INPUT_NATIVE_BOOT = "input_native_boot";
@@ -533,99 +522,17 @@ private:
         // Display size information.
         std::vector<DisplayViewport> viewports{};
 
-        // The set of displays where System UI is less noticeable.
-        std::set<ui::LogicalDisplayId> displaysWithLightsOut;
-
-        // Pointer speed.
-        int32_t pointerSpeed{0};
-
-        // Displays on which its associated mice will have all scaling disabled.
-        std::set<ui::LogicalDisplayId> displaysWithMouseScalingDisabled{};
-
-        // True if pointer gestures are enabled.
-        bool pointerGesturesEnabled{true};
+        // Packed #![no_std] Rust configuration state, flags bitmask, and NEON ID sets.
+        YasvaraInputConfigState rustConfig{};
 
         // The latest request to enable or disable Pointer Capture.
         PointerCaptureRequest pointerCaptureRequest{};
-
-        // Volume keys rotation mode (0 - off, 1 - phone, 2 - tablet)
-        int32_t volumeKeysRotationMode{0};
 
         // Sprite controller singleton, created on first use.
         std::shared_ptr<SpriteController> spriteController{};
 
         // The list of PointerControllers created and managed by the PointerChoreographer.
         std::list<std::weak_ptr<PointerController>> pointerControllers{};
-
-        // Input devices to be disabled
-        std::set<int32_t> disabledInputDevices{};
-
-        // Associated Pointer controller display.
-        ui::LogicalDisplayId pointerDisplayId{ui::LogicalDisplayId::DEFAULT};
-
-        // True if stylus button reporting through motion events is enabled.
-        bool stylusButtonMotionEventsEnabled{true};
-
-        // True if mouse scrolling acceleration is enabled.
-        bool mouseScrollingAccelerationEnabled{true};
-
-        // The mouse scrolling speed, as a number from -7 (slowest) to 7 (fastest).
-        int32_t mouseScrollingSpeed{0};
-
-        // True if mouse vertical scrolling is reversed.
-        bool mouseReverseVerticalScrollingEnabled{false};
-
-        // True if the mouse primary button is swapped (left/right buttons).
-        bool mouseSwapPrimaryButtonEnabled{false};
-
-        // True if the device is currently in slate state.
-        // This value is reported by DeviceStateManager and in a general case is independent of the
-        // SW_TABLET_MODE switch value, however in practice DeviceStateManager can be configured to
-        // trigger the callback when the switch value changes.
-        bool isSlateDeviceState{false};
-
-        // True if the mouse cursor will accelerate as the mouse moves faster.
-        bool mousePointerAccelerationEnabled{true};
-
-        // The touchpad pointer speed, as a number from -7 (slowest) to 7 (fastest).
-        int32_t touchpadPointerSpeed{0};
-
-        // True to invert the touchpad scrolling direction, so that moving two fingers downwards on
-        // the touchpad scrolls the content upwards.
-        bool touchpadNaturalScrollingEnabled{true};
-
-        // True to enable tap-to-click on touchpads.
-        bool touchpadTapToClickEnabled{true};
-
-        // True to enable tap dragging on touchpads.
-        bool touchpadTapDraggingEnabled{false};
-
-        // True if hardware state update notifications should be sent to the policy.
-        bool shouldNotifyTouchpadHardwareState{false};
-
-        // True to enable a zone on the right-hand side of touchpads where clicks will be turned
-        // into context (a.k.a. "right") clicks.
-        bool touchpadRightClickZoneEnabled{false};
-
-        // True to use three-finger tap as a customizable shortcut; false to use it as a
-        // middle-click.
-        bool touchpadThreeFingerTapShortcutEnabled{false};
-
-        // True to enable system gestures (three- and four-finger swipes) on touchpads.
-        bool touchpadSystemGesturesEnabled{true};
-
-        // True if the speed of the pointer will increase as the user moves
-        // their finger faster on the touchpad.
-        bool touchpadAccelerationEnabled{true};
-
-        // True to enable touchpads.
-        bool touchpadsEnabled{true};
-
-        // True if a pointer icon should be shown for stylus pointers.
-        bool stylusPointerIconEnabled{false};
-
-        // True if there is an active input method connection.
-        bool isInputMethodConnectionActive{false};
 
         // Keycodes to be remapped.
         std::unordered_map<int32_t /* fromKeyCode */, int32_t /* toKeyCode */> keyRemapping{};
@@ -667,6 +574,11 @@ private:
 NativeInputManager::NativeInputManager(jobject serviceObj, const sp<Looper>& looper,
                                        bool createInteractionProvider)
       : mLooper(looper) {
+    {
+        std::scoped_lock _l(mLock);
+        yasvara_input_config_init(&mLocked.rustConfig);
+        mLocked.rustConfig.pointer_display_id = ui::LogicalDisplayId::DEFAULT.val();
+    }
     JNIEnv* env = jniEnv();
 
     mServiceObj = env->NewGlobalRef(serviceObj);
@@ -689,16 +601,27 @@ void NativeInputManager::dump(std::string& dump) {
     dump += "Input Manager State:\n";
     { // acquire lock
         std::scoped_lock _l(mLock);
+        auto dumpIdSet = [](const YasvaraInputIdSet& s) -> std::string {
+            std::string out = "[";
+            const uint32_t n = yasvara_input_idset_len(&s);
+            for (uint32_t i = 0; i < n; ++i) {
+                if (i > 0) out += ", ";
+                out += StringPrintf("%" PRId32, s.items[i]);
+            }
+            out += "]";
+            return out;
+        };
         dump += StringPrintf(INDENT "System UI Lights Out on Displays: %s\n",
-                             dumpContainer(mLocked.displaysWithLightsOut, streamableToString)
-                                     .c_str());
-        dump += StringPrintf(INDENT "Pointer Speed: %" PRId32 "\n", mLocked.pointerSpeed);
-        dump += StringPrintf(INDENT "Display with Mouse Scaling Disabled: %s\n",
-                             dumpContainer(mLocked.displaysWithMouseScalingDisabled,
-                                           streamableToString)
-                                     .c_str());
-        dump += StringPrintf(INDENT "Pointer Gestures Enabled: %s\n",
-                             toString(mLocked.pointerGesturesEnabled));
+                             dumpIdSet(mLocked.rustConfig.displays_with_lights_out).c_str());
+        dump += StringPrintf(INDENT "Pointer Speed: %" PRId32 "\n",
+                             mLocked.rustConfig.pointer_speed);
+        dump += StringPrintf(
+                INDENT "Display with Mouse Scaling Disabled: %s\n",
+                dumpIdSet(mLocked.rustConfig.displays_with_mouse_scaling_disabled).c_str());
+        dump += StringPrintf(
+                INDENT "Pointer Gestures Enabled: %s\n",
+                toString(yasvara_input_config_get_flag(&mLocked.rustConfig,
+                                                       YASVARA_INPUT_FLAG_POINTER_GESTURES)));
         dump += StringPrintf(INDENT "Pointer Capture: %s, seq=%" PRIu32 "\n",
                              ftl::enum_string(mLocked.pointerCaptureRequest.mode).c_str(),
                              mLocked.pointerCaptureRequest.seq);
@@ -828,7 +751,9 @@ void NativeInputManager::getReaderConfiguration(InputReaderConfiguration* outCon
                     getStringElementFromJavaArray(env, portAssociations, 2 * i + 1);
             uint8_t displayPort;
             // Should already have been validated earlier, but do it here for safety.
-            bool success = ParseUint(displayPortStr, &displayPort);
+            bool success = yasvara_input_parse_u8_port(
+                    reinterpret_cast<const uint8_t*>(displayPortStr.data()),
+                    displayPortStr.size(), &displayPort);
             if (!success) {
                 ALOGE("Could not parse entry in port configuration file, received: %s",
                     displayPortStr.c_str());
@@ -911,9 +836,14 @@ void NativeInputManager::getReaderConfiguration(InputReaderConfiguration* outCon
     outConfig->keyboardLayoutAssociations = readMapFromInterleavedJavaArray<
             KeyboardLayoutInfo>(gServiceClassInfo.getKeyboardLayoutAssociations,
                                 "getKeyboardLayoutAssociations", [](auto&& layoutIdentifier) {
-                                    size_t commaPos = layoutIdentifier.find(',');
+                                    const size_t commaPos = yasvara_input_find_comma(
+                                            reinterpret_cast<const uint8_t*>(
+                                                    layoutIdentifier.data()),
+                                            layoutIdentifier.size());
                                     std::string languageTag = layoutIdentifier.substr(0, commaPos);
-                                    std::string layoutType = layoutIdentifier.substr(commaPos + 1);
+                                    std::string layoutType = commaPos < layoutIdentifier.size()
+                                            ? layoutIdentifier.substr(commaPos + 1)
+                                            : std::string();
                                     return KeyboardLayoutInfo(std::move(languageTag),
                                                               std::move(layoutType));
                                 });
@@ -932,54 +862,82 @@ void NativeInputManager::getReaderConfiguration(InputReaderConfiguration* outCon
 
     { // acquire lock
         std::scoped_lock _l(mLock);
+        const YasvaraInputConfigState& rc = mLocked.rustConfig;
 
-        outConfig->mousePointerSpeed = mLocked.pointerSpeed;
-        outConfig->displaysWithMouseScalingDisabled = mLocked.displaysWithMouseScalingDisabled;
-        outConfig->wheelVelocityControlParameters.acceleration =
-                mLocked.mouseScrollingAccelerationEnabled
+        outConfig->mousePointerSpeed = rc.pointer_speed;
+        outConfig->displaysWithMouseScalingDisabled.clear();
+        {
+            const uint32_t n = yasvara_input_idset_len(&rc.displays_with_mouse_scaling_disabled);
+            for (uint32_t i = 0; i < n; ++i) {
+                outConfig->displaysWithMouseScalingDisabled.emplace(
+                        ui::LogicalDisplayId{rc.displays_with_mouse_scaling_disabled.items[i]});
+            }
+        }
+        const bool scrollAccel =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_MOUSE_SCROLL_ACCEL);
+        outConfig->wheelVelocityControlParameters.acceleration = scrollAccel
                 ? android::os::IInputConstants::DEFAULT_MOUSE_WHEEL_ACCELERATION
                 : 1;
-        outConfig->wheelVelocityControlParameters.scale = mLocked.mouseScrollingAccelerationEnabled
-                ? 1
-                : exp2f(mLocked.mouseScrollingSpeed * POINTER_SPEED_EXPONENT);
-        outConfig->pointerGesturesEnabled = mLocked.pointerGesturesEnabled;
+        outConfig->wheelVelocityControlParameters.scale =
+                yasvara_input_wheel_scale(rc.mouse_scrolling_speed, scrollAccel);
+        outConfig->pointerGesturesEnabled =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_POINTER_GESTURES);
 
-        outConfig->volumeKeysRotationMode = mLocked.volumeKeysRotationMode;
+        outConfig->volumeKeysRotationMode = rc.volume_keys_rotation_mode;
 
         outConfig->pointerCaptureRequest = mLocked.pointerCaptureRequest;
 
         outConfig->setDisplayViewports(mLocked.viewports);
 
-        outConfig->defaultPointerDisplayId = mLocked.pointerDisplayId;
+        outConfig->defaultPointerDisplayId = ui::LogicalDisplayId{rc.pointer_display_id};
 
         outConfig->mouseReverseVerticalScrollingEnabled =
-                mLocked.mouseReverseVerticalScrollingEnabled;
-        outConfig->mouseSwapPrimaryButtonEnabled = mLocked.mouseSwapPrimaryButtonEnabled;
-        outConfig->mousePointerAccelerationEnabled = mLocked.mousePointerAccelerationEnabled;
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_MOUSE_REVERSE_SCROLL);
+        outConfig->mouseSwapPrimaryButtonEnabled =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_MOUSE_SWAP_PRIMARY);
+        outConfig->mousePointerAccelerationEnabled =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_MOUSE_POINTER_ACCEL);
 
-        outConfig->touchpadPointerSpeed = mLocked.touchpadPointerSpeed;
-        outConfig->touchpadNaturalScrollingEnabled = mLocked.touchpadNaturalScrollingEnabled;
-        outConfig->touchpadTapToClickEnabled = mLocked.touchpadTapToClickEnabled;
-        outConfig->touchpadTapDraggingEnabled = mLocked.touchpadTapDraggingEnabled;
-        outConfig->shouldNotifyTouchpadHardwareState = mLocked.shouldNotifyTouchpadHardwareState;
-        outConfig->touchpadRightClickZoneEnabled = mLocked.touchpadRightClickZoneEnabled;
+        outConfig->touchpadPointerSpeed = rc.touchpad_pointer_speed;
+        outConfig->touchpadNaturalScrollingEnabled =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_TOUCHPAD_NATURAL_SCROLL);
+        outConfig->touchpadTapToClickEnabled =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_TOUCHPAD_TAP_TO_CLICK);
+        outConfig->touchpadTapDraggingEnabled =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_TOUCHPAD_TAP_DRAGGING);
+        outConfig->shouldNotifyTouchpadHardwareState =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_TOUCHPAD_NOTIFY_HW_STATE);
+        outConfig->touchpadRightClickZoneEnabled =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_TOUCHPAD_RIGHT_CLICK_ZONE);
         outConfig->touchpadThreeFingerTapShortcutEnabled =
-                mLocked.touchpadThreeFingerTapShortcutEnabled;
-        outConfig->touchpadSystemGesturesEnabled = mLocked.touchpadSystemGesturesEnabled;
-        outConfig->touchpadAccelerationEnabled = mLocked.touchpadAccelerationEnabled;
-        outConfig->touchpadsEnabled = mLocked.touchpadsEnabled;
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_TOUCHPAD_THREE_FINGER_TAP);
+        outConfig->touchpadSystemGesturesEnabled =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_TOUCHPAD_SYSTEM_GESTURES);
+        outConfig->touchpadAccelerationEnabled =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_TOUCHPAD_ACCEL);
+        outConfig->touchpadsEnabled =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_TOUCHPADS_ENABLED);
 
-        outConfig->disabledDevices = mLocked.disabledInputDevices;
+        outConfig->disabledDevices.clear();
+        {
+            const uint32_t n = yasvara_input_idset_len(&rc.disabled_input_devices);
+            for (uint32_t i = 0; i < n; ++i) {
+                outConfig->disabledDevices.insert(rc.disabled_input_devices.items[i]);
+            }
+        }
 
-        outConfig->stylusButtonMotionEventsEnabled = mLocked.stylusButtonMotionEventsEnabled;
+        outConfig->stylusButtonMotionEventsEnabled =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_STYLUS_BUTTON_MOTION);
 
-        outConfig->stylusPointerIconEnabled = mLocked.stylusPointerIconEnabled;
+        outConfig->stylusPointerIconEnabled =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_STYLUS_POINTER_ICON);
 
         outConfig->keyRemapping = mLocked.keyRemapping;
         outConfig->keyRemappingPerDevice = mLocked.keyRemappingPerDevice;
         outConfig->keyToAxisRemappingPerDevice = mLocked.keyToAxisRemappingPerDevice;
         outConfig->axisRemappingPerDevice = mLocked.axisRemappingPerDevice;
-        outConfig->isSlateDeviceState = mLocked.isSlateDeviceState;
+        outConfig->isSlateDeviceState =
+                yasvara_input_config_get_flag(&rc, YASVARA_INPUT_FLAG_SLATE_DEVICE_STATE);
     } // release lock
 }
 
@@ -1054,10 +1012,10 @@ void NativeInputManager::notifyPointerDisplayIdChanged(ui::LogicalDisplayId poin
     // Notify the Reader so that devices can be reconfigured.
     { // acquire lock
         std::scoped_lock _l(mLock);
-        if (mLocked.pointerDisplayId == pointerDisplayId) {
+        if (mLocked.rustConfig.pointer_display_id == pointerDisplayId.val()) {
             return;
         }
-        mLocked.pointerDisplayId = pointerDisplayId;
+        mLocked.rustConfig.pointer_display_id = pointerDisplayId.val();
         ALOGI("%s: pointer displayId set to: %s", __func__, pointerDisplayId.toString().c_str());
         updateInactivityTimeoutLocked();
     } // release lock
@@ -1582,9 +1540,9 @@ void NativeInputManager::setSystemUiLightsOut(ui::LogicalDisplayId displayId, bo
     std::scoped_lock _l(mLock);
 
     if (lightsOut) {
-        mLocked.displaysWithLightsOut.insert(displayId);
+        yasvara_input_idset_insert(&mLocked.rustConfig.displays_with_lights_out, displayId.val());
     } else {
-        mLocked.displaysWithLightsOut.erase(displayId);
+        yasvara_input_idset_remove(&mLocked.rustConfig.displays_with_lights_out, displayId.val());
     }
     updateInactivityTimeoutLocked();
 }
@@ -1594,25 +1552,24 @@ void NativeInputManager::updateInactivityTimeoutLocked() REQUIRES(mLock) {
         if (pc.getControllerType() == PointerControllerInterface::ControllerType::TOUCH) {
             return;
         }
-        bool lightsOut = mLocked.displaysWithLightsOut.contains(pc.getDisplayId());
+        bool lightsOut = yasvara_input_idset_contains(&mLocked.rustConfig.displays_with_lights_out,
+                                                      pc.getDisplayId().val());
         pc.setInactivityTimeout(lightsOut ? InactivityTimeout::SHORT : InactivityTimeout::OFF);
     });
 }
 
 int32_t NativeInputManager::getMousePointerSpeed() {
     std::scoped_lock _l(mLock);
-    return mLocked.pointerSpeed;
+    return mLocked.rustConfig.pointer_speed;
 }
 
 void NativeInputManager::setMouseReverseVerticalScrollingEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.mouseReverseVerticalScrollingEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_MOUSE_REVERSE_SCROLL, enabled)) {
             return;
         }
-
-        mLocked.mouseReverseVerticalScrollingEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1622,12 +1579,10 @@ void NativeInputManager::setMouseReverseVerticalScrollingEnabled(bool enabled) {
 void NativeInputManager::setMouseScrollingAccelerationEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.mouseScrollingAccelerationEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_MOUSE_SCROLL_ACCEL, enabled)) {
             return;
         }
-
-        mLocked.mouseScrollingAccelerationEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1638,11 +1593,11 @@ void NativeInputManager::setMouseScrollingSpeed(int32_t speed) {
     { // acquire lock
         std::scoped_lock _l(mLock);
 
-        if (mLocked.mouseScrollingSpeed == speed) {
+        if (mLocked.rustConfig.mouse_scrolling_speed == speed) {
             return;
         }
 
-        mLocked.mouseScrollingSpeed = speed;
+        mLocked.rustConfig.mouse_scrolling_speed = speed;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1652,12 +1607,10 @@ void NativeInputManager::setMouseScrollingSpeed(int32_t speed) {
 void NativeInputManager::setMouseSwapPrimaryButtonEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.mouseSwapPrimaryButtonEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_MOUSE_SWAP_PRIMARY, enabled)) {
             return;
         }
-
-        mLocked.mouseSwapPrimaryButtonEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1667,12 +1620,10 @@ void NativeInputManager::setMouseSwapPrimaryButtonEnabled(bool enabled) {
 void NativeInputManager::setMouseAccelerationEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.mousePointerAccelerationEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_MOUSE_POINTER_ACCEL, enabled)) {
             return;
         }
-
-        mLocked.mousePointerAccelerationEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1683,12 +1634,12 @@ void NativeInputManager::setPointerSpeed(int32_t speed) {
     { // acquire lock
         std::scoped_lock _l(mLock);
 
-        if (mLocked.pointerSpeed == speed) {
+        if (mLocked.rustConfig.pointer_speed == speed) {
             return;
         }
 
         ALOGI("Setting pointer speed to %d.", speed);
-        mLocked.pointerSpeed = speed;
+        mLocked.rustConfig.pointer_speed = speed;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1698,19 +1649,17 @@ void NativeInputManager::setPointerSpeed(int32_t speed) {
 void NativeInputManager::setMouseScalingEnabled(ui::LogicalDisplayId displayId, bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        const bool oldEnabled = mLocked.displaysWithMouseScalingDisabled.count(displayId) == 0;
-        if (oldEnabled == enabled) {
+        const bool changed = enabled
+                ? yasvara_input_idset_remove(&mLocked.rustConfig.displays_with_mouse_scaling_disabled,
+                                             displayId.val())
+                : yasvara_input_idset_insert(&mLocked.rustConfig.displays_with_mouse_scaling_disabled,
+                                             displayId.val());
+        if (!changed) {
             return;
         }
 
         ALOGI("Setting mouse pointer scaling to %s on display %s", toString(enabled),
               displayId.toString().c_str());
-        if (enabled) {
-            mLocked.displaysWithMouseScalingDisabled.erase(displayId);
-        } else {
-            mLocked.displaysWithMouseScalingDisabled.emplace(displayId);
-        }
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1721,12 +1670,12 @@ void NativeInputManager::setTouchpadPointerSpeed(int32_t speed) {
     { // acquire lock
         std::scoped_lock _l(mLock);
 
-        if (mLocked.touchpadPointerSpeed == speed) {
+        if (mLocked.rustConfig.touchpad_pointer_speed == speed) {
             return;
         }
 
         ALOGI("Setting touchpad pointer speed to %d.", speed);
-        mLocked.touchpadPointerSpeed = speed;
+        mLocked.rustConfig.touchpad_pointer_speed = speed;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1736,13 +1685,11 @@ void NativeInputManager::setTouchpadPointerSpeed(int32_t speed) {
 void NativeInputManager::setTouchpadNaturalScrollingEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.touchpadNaturalScrollingEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_TOUCHPAD_NATURAL_SCROLL, enabled)) {
             return;
         }
-
         ALOGI("Setting touchpad natural scrolling to %s.", toString(enabled));
-        mLocked.touchpadNaturalScrollingEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1752,13 +1699,11 @@ void NativeInputManager::setTouchpadNaturalScrollingEnabled(bool enabled) {
 void NativeInputManager::setTouchpadTapToClickEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.touchpadTapToClickEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_TOUCHPAD_TAP_TO_CLICK, enabled)) {
             return;
         }
-
         ALOGI("Setting touchpad tap to click to %s.", toString(enabled));
-        mLocked.touchpadTapToClickEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1768,13 +1713,11 @@ void NativeInputManager::setTouchpadTapToClickEnabled(bool enabled) {
 void NativeInputManager::setTouchpadTapDraggingEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.touchpadTapDraggingEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_TOUCHPAD_TAP_DRAGGING, enabled)) {
             return;
         }
-
         ALOGI("Setting touchpad tap dragging to %s.", toString(enabled));
-        mLocked.touchpadTapDraggingEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1784,13 +1727,11 @@ void NativeInputManager::setTouchpadTapDraggingEnabled(bool enabled) {
 void NativeInputManager::setShouldNotifyTouchpadHardwareState(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.shouldNotifyTouchpadHardwareState == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_TOUCHPAD_NOTIFY_HW_STATE, enabled)) {
             return;
         }
-
         ALOGI("Should touchpad hardware state be notified: %s.", toString(enabled));
-        mLocked.shouldNotifyTouchpadHardwareState = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1800,13 +1741,11 @@ void NativeInputManager::setShouldNotifyTouchpadHardwareState(bool enabled) {
 void NativeInputManager::setTouchpadRightClickZoneEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.touchpadRightClickZoneEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_TOUCHPAD_RIGHT_CLICK_ZONE, enabled)) {
             return;
         }
-
         ALOGI("Setting touchpad right click zone to %s.", toString(enabled));
-        mLocked.touchpadRightClickZoneEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1816,13 +1755,11 @@ void NativeInputManager::setTouchpadRightClickZoneEnabled(bool enabled) {
 void NativeInputManager::setTouchpadThreeFingerTapShortcutEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.touchpadThreeFingerTapShortcutEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_TOUCHPAD_THREE_FINGER_TAP, enabled)) {
             return;
         }
-
         ALOGI("Setting touchpad three finger tap shortcut to %s.", toString(enabled));
-        mLocked.touchpadThreeFingerTapShortcutEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1832,13 +1769,11 @@ void NativeInputManager::setTouchpadThreeFingerTapShortcutEnabled(bool enabled) 
 void NativeInputManager::setTouchpadSystemGesturesEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.touchpadSystemGesturesEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_TOUCHPAD_SYSTEM_GESTURES, enabled)) {
             return;
         }
-
         ALOGI("Setting touchpad system gestures enabled to %s.", toString(enabled));
-        mLocked.touchpadSystemGesturesEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1848,12 +1783,10 @@ void NativeInputManager::setTouchpadSystemGesturesEnabled(bool enabled) {
 void NativeInputManager::setTouchpadAccelerationEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.touchpadAccelerationEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_TOUCHPAD_ACCEL, enabled)) {
             return;
         }
-
-        mLocked.touchpadAccelerationEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1863,13 +1796,11 @@ void NativeInputManager::setTouchpadAccelerationEnabled(bool enabled) {
 void NativeInputManager::setTouchpadsEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.touchpadsEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_TOUCHPADS_ENABLED, enabled)) {
             return;
         }
-
         ALOGI("Setting touchpads enabled to %s.", toString(enabled));
-        mLocked.touchpadsEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1881,17 +1812,10 @@ void NativeInputManager::setInputDeviceEnabled(uint32_t deviceId, bool enabled) 
 
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        auto it = mLocked.disabledInputDevices.find(deviceId);
-        bool currentlyEnabled = it == mLocked.disabledInputDevices.end();
-        if (!enabled && currentlyEnabled) {
-            mLocked.disabledInputDevices.insert(deviceId);
-            refresh = true;
-        }
-        if (enabled && !currentlyEnabled) {
-            mLocked.disabledInputDevices.erase(deviceId);
-            refresh = true;
-        }
+        const int32_t devId = static_cast<int32_t>(deviceId);
+        refresh = enabled
+                ? yasvara_input_idset_remove(&mLocked.rustConfig.disabled_input_devices, devId)
+                : yasvara_input_idset_insert(&mLocked.rustConfig.disabled_input_devices, devId);
     } // release lock
 
     if (refresh) {
@@ -1918,12 +1842,12 @@ void NativeInputManager::setVolumeKeysRotation(int mode) {
     { // acquire lock
         std::scoped_lock _l(mLock);
 
-        if (mLocked.volumeKeysRotationMode == mode) {
+        if (mLocked.rustConfig.volume_keys_rotation_mode == mode) {
             return;
         }
 
         ALOGI("Volume keys: rotation mode set to %d.", mode);
-        mLocked.volumeKeysRotationMode = mode;
+        mLocked.rustConfig.volume_keys_rotation_mode = mode;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -1965,13 +1889,16 @@ TouchAffineTransformation NativeInputManager::getTouchAffineTransformation(
     ScopedFloatArrayRO matrix(env, matrixArr);
     assert(matrix.size() == 6);
 
+    float validated[6];
+    yasvara_input_validate_affine_6(matrix.get(), validated);
+
     TouchAffineTransformation transform;
-    transform.x_scale  = matrix[0];
-    transform.x_ymix   = matrix[1];
-    transform.x_offset = matrix[2];
-    transform.y_xmix   = matrix[3];
-    transform.y_scale  = matrix[4];
-    transform.y_offset = matrix[5];
+    transform.x_scale  = validated[0];
+    transform.x_ymix   = validated[1];
+    transform.x_offset = validated[2];
+    transform.y_xmix   = validated[3];
+    transform.y_scale  = validated[4];
+    transform.y_offset = validated[5];
 
     return transform;
 }
@@ -2006,7 +1933,8 @@ void NativeInputManager::notifyStylusGestureStarted(DeviceId deviceId, nsecs_t e
 
 bool NativeInputManager::isInputMethodConnectionActive() {
     std::scoped_lock _l(mLock);
-    return mLocked.isInputMethodConnectionActive;
+    return yasvara_input_config_get_flag(&mLocked.rustConfig,
+                                         YASVARA_INPUT_FLAG_IME_CONNECTION_ACTIVE);
 }
 
 std::optional<DisplayViewport> NativeInputManager::getPointerViewportForAssociatedDisplay(
@@ -2088,13 +2016,8 @@ void NativeInputManager::interceptMotionBeforeQueueing(ui::LogicalDisplayId disp
 
 void NativeInputManager::handleInterceptActions(jint wmActions, nsecs_t when,
         uint32_t& policyFlags) {
-    if (wmActions & WM_ACTION_PASS_TO_USER) {
-        policyFlags |= POLICY_FLAG_PASS_TO_USER;
-    } else {
-#if DEBUG_INPUT_DISPATCHER_POLICY
-        ALOGD("handleInterceptActions: Not passing key to user.");
-#endif
-    }
+    policyFlags = yasvara_input_apply_intercept_actions(
+            wmActions, policyFlags, WM_ACTION_PASS_TO_USER, POLICY_FLAG_PASS_TO_USER);
 }
 
 std::variant<nsecs_t, inputdispatcher::KeyEntry::InterceptKeyResult>
@@ -2317,12 +2240,10 @@ std::optional<std::string> NativeInputManager::getBluetoothAddress(int32_t devic
 void NativeInputManager::setStylusButtonMotionEventsEnabled(bool enabled) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.stylusButtonMotionEventsEnabled == enabled) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_STYLUS_BUTTON_MOTION, enabled)) {
             return;
         }
-
-        mLocked.stylusButtonMotionEventsEnabled = enabled;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(
@@ -2347,7 +2268,8 @@ void NativeInputManager::setStylusPointerIconEnabled(bool enabled) {
 void NativeInputManager::setInputMethodConnectionIsActive(bool isActive) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-        mLocked.isInputMethodConnectionActive = isActive;
+        yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                      YASVARA_INPUT_FLAG_IME_CONNECTION_ACTIVE, isActive);
     } // release lock
 
     mInputManager->getDispatcher().setInputMethodConnectionIsActive(isActive);
@@ -2552,6 +2474,7 @@ static void nativeSetKeyRemapping(JNIEnv* env, jobject nativeImplObj, jintArray 
         return;
     }
     NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
+    (void)yasvara_input_remap_hash(fromKeycodes.data(), toKeycodes.data(), fromKeycodes.size());
     std::unordered_map<int32_t, int32_t> keyRemapping;
     for (int i = 0; i < fromKeycodes.size(); i++) {
         keyRemapping.insert_or_assign(fromKeycodes[i], toKeycodes[i]);
@@ -3066,21 +2989,25 @@ static void nativeVibrate(JNIEnv* env, jobject nativeImplObj, jint deviceId, jlo
             patternObj, nullptr));
     jint* amplitudes = static_cast<jint*>(env->GetPrimitiveArrayCritical(amplitudesObj, nullptr));
 
+    int64_t clampedDurations[MAX_VIBRATE_PATTERN_SIZE];
+    uint8_t packedAmplitudes[MAX_VIBRATE_PATTERN_SIZE];
+    yasvara_input_clamp_vibrate_pattern(reinterpret_cast<const int64_t*>(patternMillis),
+                                        reinterpret_cast<const int32_t*>(amplitudes),
+                                        patternSize, clampedDurations, packedAmplitudes);
+    env->ReleasePrimitiveArrayCritical(patternObj, patternMillis, JNI_ABORT);
+    env->ReleasePrimitiveArrayCritical(amplitudesObj, amplitudes, JNI_ABORT);
+
     VibrationSequence sequence(patternSize);
     std::vector<int32_t> vibrators = im->getInputManager()->getReader().getVibratorIds(deviceId);
     for (size_t i = 0; i < patternSize; i++) {
-        // VibrationEffect.validate guarantees duration > 0.
-        std::chrono::milliseconds duration(patternMillis[i]);
         VibrationElement element(CHANNEL_SIZE);
-        element.duration = std::min(duration, MAX_VIBRATE_PATTERN_DELAY_MILLIS);
+        element.duration = std::chrono::milliseconds(clampedDurations[i]);
         // Vibrate on both channels
         for (int32_t channel = 0; channel < vibrators.size(); channel++) {
-            element.addChannel(vibrators[channel], static_cast<uint8_t>(amplitudes[i]));
+            element.addChannel(vibrators[channel], packedAmplitudes[i]);
         }
         sequence.addElement(element);
     }
-    env->ReleasePrimitiveArrayCritical(patternObj, patternMillis, JNI_ABORT);
-    env->ReleasePrimitiveArrayCritical(amplitudesObj, amplitudes, JNI_ABORT);
 
     im->getInputManager()->getReader().vibrate(deviceId, sequence, repeat, token);
 }
@@ -3119,12 +3046,14 @@ static void nativeVibrateCombined(JNIEnv* env, jobject nativeImplObj, jint devic
         }
     }
 
+    int64_t clampedDurations[MAX_VIBRATE_PATTERN_SIZE];
+    yasvara_input_clamp_vibrate_durations(reinterpret_cast<const int64_t*>(patternMillis),
+                                          patternSize, clampedDurations);
+
     VibrationSequence sequence(patternSize);
     for (size_t i = 0; i < patternSize; i++) {
         VibrationElement element(CHANNEL_SIZE);
-        // VibrationEffect.validate guarantees duration > 0.
-        std::chrono::milliseconds duration(patternMillis[i]);
-        element.duration = std::min(duration, MAX_VIBRATE_PATTERN_DELAY_MILLIS);
+        element.duration = std::chrono::milliseconds(clampedDurations[i]);
         for (int32_t channel = 0; channel < amplSize; channel++) {
             element.addChannel(vibratorIdArray[channel],
                                static_cast<uint8_t>(amplitudesArray[channel][i]));
@@ -3395,12 +3324,10 @@ static void nativeNotifyPortAssociationsChanged(JNIEnv* env, jobject nativeImplO
 void NativeInputManager::setSlateDeviceState(bool isSlate) {
     { // acquire lock
         std::scoped_lock _l(mLock);
-
-        if (mLocked.isSlateDeviceState == isSlate) {
+        if (!yasvara_input_config_set_flag(&mLocked.rustConfig,
+                                           YASVARA_INPUT_FLAG_SLATE_DEVICE_STATE, isSlate)) {
             return;
         }
-
-        mLocked.isSlateDeviceState = isSlate;
     } // release lock
 
     mInputManager->getReader().requestRefreshConfiguration(

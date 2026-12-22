@@ -58,6 +58,10 @@ data class InstallUserActionRequired(
     val isInstallingRegisteredAppStore: Boolean = false,
     /** Yasvara: the package being installed, for the update review. */
     val packageName: String? = null,
+    /** Yasvara: non-null only when updating an installed app with a different signing certificate. */
+    val signatureMismatch: YasvaraSignatureDiff.SignatureMismatchInfo? = null,
+    /** Yasvara: AppManager-style progressive-disclosure diff (permissions, SDK, components, features, cert). */
+    val apkDiff: YasvaraApkDiff.ApkChangeSummary? = null,
 ) : InstallStage(STAGE_USER_ACTION_REQUIRED) {
 
     val appIcon: Drawable?

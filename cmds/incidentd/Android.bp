@@ -25,65 +25,33 @@ package {
     default_applicable_licenses: ["frameworks_base_license"],
 }
 
-cc_binary {
+rust_library_rlib {
+    name: "libincidentd_rs",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "incidentd_rs",
+    edition: "2021",
+    srcs: ["rust/src/lib.rs"],
+    rustlibs: [
+        "android.os.permissions_aidl-rust",
+        "libbinder_rs",
+        "liblibc",
+        "libyasvara_hw",
+    ],
+    features: [
+        "yasvara_hw",
+    ],
+}
+
+rust_binary {
     name: "incidentd",
-
-    srcs: [
-        "src/**/*.cpp",
-        "src/**/*.proto",
-        ":incidentd_section_list",
-    ],
-
-    cflags: [
-        "-Wall",
-        "-Werror",
-        "-Wno-missing-field-initializers",
-        "-Wno-unused-variable",
-        "-Wunused-parameter",
-        "-Wno-tautological-undefined-compare",
-
-        // Allow implicit fallthrough in IncidentService.cpp:85 until it is fixed.
-        "-Wno-error=implicit-fallthrough",
-
-        // optimize for size (protobuf glop can get big)
-        "-Os",
-        //"-g",
-        //"-O0",
-    ],
-
-    local_include_dirs: ["src"],
-    generated_headers: ["framework-cppstream-protos"],
-
-    proto: {
-        type: "lite",
-        include_dirs: ["frameworks/base/core"],
-    },
-
-    shared_libs: [
-        "libbase",
-        "libbinder",
-        "libdebuggerd_client",
-        "libdumputils",
-        "libincidentpriv",
-        "liblog",
-        "libprotoutil",
-        "libservices",
-        "libutils",
-        "libprotobuf-cpp-lite",
-    ],
-
-    static_libs: [
-        "libincidentcompanion",
-        "libplatformprotos",
-    ],
-
-    product_variables: {
-        debuggable: {
-            cflags: ["-DALLOW_RESTRICTED_SECTIONS=1"],
-        },
-    },
-
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "incidentd",
+    edition: "2021",
+    srcs: ["rust/src/main.rs"],
     init_rc: ["incidentd.rc"],
+    rustlibs: [
+        "libincidentd_rs",
+    ],
 }
 
 cc_defaults {

@@ -16,11 +16,10 @@
 
 #include "path.h"
 
-#include <android-base/strings.h>
 #include <android-base/logging.h>
+#include <yasvara_incremental_core.h>
 
-#include <algorithm>
-#include <iterator>
+#include <cstring>
 #include <limits>
 #include <memory>
 
@@ -40,20 +39,16 @@ bool PathCharsLess::operator()(char l, char r) const {
 }
 
 bool PathLess::operator()(std::string_view l, std::string_view r) const {
-    return std::lexicographical_compare(std::begin(l), std::end(l), std::begin(r), std::end(r),
-                                        PathCharsLess());
+    return yasvara_incfs_path_less(reinterpret_cast<const uint8_t*>(l.data()), l.size(),
+                                   reinterpret_cast<const uint8_t*>(r.data()), r.size());
 }
 
 static void preparePathComponent(std::string_view& path, bool trimAll) {
-    // need to check for double front slash as a single one has a separate meaning in front
-    while (!path.empty() && path.front() == '/' &&
-           (trimAll || (path.size() > 1 && path[1] == '/'))) {
-        path.remove_prefix(1);
-    }
-    // for the back we don't care about double-vs-single slash difference
-    while (path.size() > !trimAll && path.back() == '/') {
-        path.remove_suffix(1);
-    }
+    size_t offset = 0;
+    size_t len = 0;
+    yasvara_incfs_path_prepare_component(reinterpret_cast<const uint8_t*>(path.data()), path.size(),
+                                         trimAll, &offset, &len);
+    path = path.substr(offset, len);
 }
 
 void details::append_next_path(std::string& target, std::string_view path) {
@@ -68,20 +63,15 @@ void details::append_next_path(std::string& target, std::string_view path) {
 }
 
 std::string_view relativize(std::string_view parent, std::string_view nested) {
-    if (!nested.starts_with(parent)) {
+    size_t offset = 0;
+    size_t len = 0;
+    if (!yasvara_incfs_path_relativize(reinterpret_cast<const uint8_t*>(parent.data()),
+                                       parent.size(),
+                                       reinterpret_cast<const uint8_t*>(nested.data()),
+                                       nested.size(), &offset, &len)) {
         return nested;
     }
-    if (nested.size() == parent.size()) {
-        return {};
-    }
-    if (nested[parent.size()] != '/') {
-        return nested;
-    }
-    auto relative = nested.substr(parent.size());
-    while (relative.front() == '/') {
-        relative.remove_prefix(1);
-    }
-    return relative;
+    return nested.substr(offset, len);
 }
 
 bool isAbsolute(std::string_view path) {
@@ -89,85 +79,60 @@ bool isAbsolute(std::string_view path) {
 }
 
 std::string normalize(std::string_view path) {
-    if (path.empty()) {
-        return {};
-    }
-    if (path.starts_with("../"sv)) {
+    if (path.empty() || path.starts_with("../"sv)) {
         return {};
     }
 
-    std::string result;
-    if (isAbsolute(path)) {
-        path.remove_prefix(1);
-    } else {
-        char buffer[PATH_MAX];
-        if (!::getcwd(buffer, sizeof(buffer))) {
+    char cwdBuf[PATH_MAX];
+    const uint8_t* basePtr = nullptr;
+    size_t baseLen = 0;
+    if (!isAbsolute(path)) {
+        if (!::getcwd(cwdBuf, sizeof(cwdBuf))) {
             return {};
         }
-        result += buffer;
+        basePtr = reinterpret_cast<const uint8_t*>(cwdBuf);
+        baseLen = std::strlen(cwdBuf);
     }
 
-    size_t start = 0;
-    size_t end = 0;
-    for (; end != path.npos; start = end + 1) {
-        end = path.find('/', start);
-        // Next component, excluding the separator
-        auto part = path.substr(start, end - start);
-        if (part.empty() || part == "."sv) {
-            continue;
-        }
-        if (part == ".."sv) {
-            if (result.empty()) {
-                return {};
-            }
-            auto lastPos = result.rfind('/');
-            if (lastPos == result.npos) {
-                result.clear();
-            } else {
-                result.resize(lastPos);
-            }
-            continue;
-        }
-        result += '/';
-        result += part;
+    std::string result(baseLen + path.size() + 2, '\0');
+    const ssize_t outLen = yasvara_incfs_path_normalize(
+            basePtr, baseLen, reinterpret_cast<const uint8_t*>(path.data()), path.size(),
+            reinterpret_cast<uint8_t*>(result.data()), result.size());
+    if (outLen <= 0) {
+        return {};
     }
-
+    result.resize(static_cast<size_t>(outLen));
     return result;
 }
 
 std::string_view basename(std::string_view path) {
-    if (path.empty()) {
-        return {};
+    size_t offset = 0;
+    size_t len = 0;
+    switch (yasvara_incfs_path_basename(reinterpret_cast<const uint8_t*>(path.data()), path.size(),
+                                        &offset, &len)) {
+        case 1:
+            return "/"sv;
+        case 2:
+            return path.substr(offset, len);
+        default:
+            return {};
     }
-    if (path == "/"sv) {
-        return "/"sv;
-    }
-    auto pos = path.rfind('/');
-    while (!path.empty() && pos == path.size() - 1) {
-        path.remove_suffix(1);
-        pos = path.rfind('/');
-    }
-    if (pos == path.npos) {
-        return path.empty() ? "/"sv : path;
-    }
-    return path.substr(pos + 1);
 }
 
 std::string_view dirname(std::string_view path) {
-    if (path.empty()) {
-        return {};
+    size_t offset = 0;
+    size_t len = 0;
+    switch (yasvara_incfs_path_dirname(reinterpret_cast<const uint8_t*>(path.data()), path.size(),
+                                       &offset, &len)) {
+        case 1:
+            return "/"sv;
+        case 2:
+            return "."sv;
+        case 3:
+            return path.substr(offset, len);
+        default:
+            return {};
     }
-    if (path == "/"sv) {
-        return "/"sv;
-    }
-    const auto pos = path.rfind('/');
-    if (pos == 0) {
-        return "/"sv;
-    }
-    if (pos == path.npos) {
-        return "."sv;
-    }
-    return path.substr(0, pos);
 }
 
 details::CStrWrapper::CStrWrapper(std::string_view sv) {
@@ -211,10 +176,10 @@ std::optional<bool> isEmptyDir(std::string_view dir) {
 }
 
 bool startsWith(std::string_view path, std::string_view prefix) {
-    if (!base::StartsWith(path, prefix)) {
-        return false;
-    }
-    return path.size() == prefix.size() || path[prefix.size()] == '/';
+    return yasvara_incfs_path_starts_with(reinterpret_cast<const uint8_t*>(path.data()),
+                                          path.size(),
+                                          reinterpret_cast<const uint8_t*>(prefix.data()),
+                                          prefix.size());
 }
 
 } // namespace android::incremental::path

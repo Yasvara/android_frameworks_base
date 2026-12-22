@@ -1,0 +1,22 @@
+// SPDX-FileCopyrightText: The Yasvara Project
+// SPDX-License-Identifier: Apache-2.0
+
+package {
+    default_applicable_licenses: ["frameworks_base_libs_androidfw_license"],
+}
+
+rust_ffi_static {
+    name: "libandroidfw_hotpath_rs",
+    crate_name: "androidfw_hotpath_rs",
+    edition: "2024",
+    srcs: ["src/lib.rs"],
+    export_include_dirs: ["include"],
+    min_sdk_version: "apex_inherit",
+    apex_available: [
+        "//apex_available:platform",
+        "com.android.webapp",
+    ],
+    visibility: [
+        "//frameworks/base/libs/androidfw:__subpackages__",
+    ],
+}

@@ -26,8 +26,10 @@
 #include <binder/Status.h>
 #include <sys/stat.h>
 #include <uuid/uuid.h>
+#include <yasvara_incremental_core.h>
 
 #include <charconv>
+#include <cstddef>
 #include <ctime>
 #include <iterator>
 #include <span>
@@ -102,7 +104,7 @@ static const Constants& constants() {
 }
 
 static bool isPageAligned(IncFsSize s) {
-    return (s & (Constants::blockSize - 1)) == 0;
+    return yasvara_incfs_is_block_aligned(static_cast<size_t>(s), Constants::blockSize);
 }
 
 static bool getAlwaysEnableReadTimeoutsForSystemDataLoaders() {
@@ -2148,19 +2150,24 @@ int IncrementalService::setFileContent(const IfsMountPtr& ifs, const incfs::File
     const auto dataLength = data.size();
 
     auto openFileTs = Clock::now();
-    const int numBlocks = (data.size() + constants().blockSize - 1) / constants().blockSize;
+    static_assert(sizeof(IncFsDataBlock) == sizeof(YasvaraIncFsDataBlock));
+    static_assert(offsetof(IncFsDataBlock, fileFd) == offsetof(YasvaraIncFsDataBlock, file_fd));
+    static_assert(offsetof(IncFsDataBlock, pageIndex) ==
+                  offsetof(YasvaraIncFsDataBlock, page_index));
+    static_assert(offsetof(IncFsDataBlock, compression) ==
+                  offsetof(YasvaraIncFsDataBlock, compression));
+    static_assert(offsetof(IncFsDataBlock, kind) == offsetof(YasvaraIncFsDataBlock, kind));
+    static_assert(offsetof(IncFsDataBlock, dataSize) ==
+                  offsetof(YasvaraIncFsDataBlock, data_size));
+    static_assert(offsetof(IncFsDataBlock, data) == offsetof(YasvaraIncFsDataBlock, data));
+    const size_t numBlocks = yasvara_incfs_count_blocks(data.size(), constants().blockSize);
     std::vector<IncFsDataBlock> instructions(numBlocks);
-    for (int i = 0; i < numBlocks; i++) {
-        const auto blockSize = std::min<long>(constants().blockSize, data.size());
-        instructions[i] = IncFsDataBlock{
-                .fileFd = writeFd.get(),
-                .pageIndex = static_cast<IncFsBlockIndex>(i),
-                .compression = INCFS_COMPRESSION_KIND_NONE,
-                .kind = INCFS_BLOCK_KIND_DATA,
-                .dataSize = static_cast<uint32_t>(blockSize),
-                .data = reinterpret_cast<const char*>(data.data()),
-        };
-        data = data.subspan(blockSize);
+    if (numBlocks > 0) {
+        yasvara_incfs_fill_data_blocks(
+                reinterpret_cast<YasvaraIncFsDataBlock*>(instructions.data()), numBlocks,
+                writeFd.get(), reinterpret_cast<const char*>(data.data()), data.size(),
+                static_cast<uint32_t>(constants().blockSize), INCFS_COMPRESSION_KIND_NONE,
+                INCFS_BLOCK_KIND_DATA);
     }
     auto prepareInstsTs = Clock::now();
 

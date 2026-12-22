@@ -89,6 +89,8 @@ final class InstallRequest {
     private ArchivedPackageParcel mArchivedPackage;
     private boolean mClearCodeCache;
     private boolean mSystem;
+    private boolean mDifferentSignatureMigration;
+    private int mDifferentSignatureHardeningMask;
     @Nullable
     private PackageSetting mOriginalPs;
     @Nullable
@@ -337,6 +339,19 @@ final class InstallRequest {
 
     public int getInstallFlags() {
         return mInstallArgs == null ? 0 : mInstallArgs.mInstallFlags;
+    }
+
+    public boolean isDifferentSignatureMigration() {
+        return mDifferentSignatureMigration;
+    }
+
+    public int getDifferentSignatureHardeningMask() {
+        return mDifferentSignatureHardeningMask;
+    }
+
+    public void markDifferentSignatureMigration(int hardeningMask) {
+        mDifferentSignatureMigration = true;
+        mDifferentSignatureHardeningMask = hardeningMask;
     }
 
     public int getDevelopmentInstallFlags() {

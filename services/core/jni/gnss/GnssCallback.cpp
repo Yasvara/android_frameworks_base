@@ -19,6 +19,7 @@
 #include "GnssCallback.h"
 
 #include <hardware_legacy/power.h>
+#include <yasvara_gnss_core.h>
 
 #define WAKE_LOCK_NAME "GPS"
 
@@ -393,7 +394,6 @@ Return<void> GnssCallbackHidl::gnssSvStatusCbImpl(const T_list& svStatus, int in
         elev[i] = info.elevationDegrees;
         azim[i] = info.azimuthDegrees;
         carrierFreq[i] = info.carrierFrequencyHz;
-        svFlags[i] |= getHasBasebandCn0DbHzFlag(svStatus);
         basebandCn0s[i] = getBasebandCn0DbHz(svStatus, i);
 
         // codeType and elapsedRealtime fields are added in 26Q2 (interfaceVersion=7).
@@ -412,17 +412,28 @@ Return<void> GnssCallbackHidl::gnssSvStatusCbImpl(const T_list& svStatus, int in
             if constexpr (has_elapsedRealtime<T_sv_info>::value) {
                 if (info.elapsedRealtime) {
                     const auto& elapsedRealtime = info.elapsedRealtime.value();
+                    svFlags[i] = static_cast<jint>(yasvara_gnss_merge_elapsed_realtime_flags(
+                            static_cast<uint32_t>(svFlags[i]),
+                            static_cast<uint32_t>(elapsedRealtime.flags),
+                            static_cast<uint32_t>(ElapsedRealtime::HAS_TIMESTAMP_NS),
+                            static_cast<uint32_t>(ElapsedRealtime::HAS_TIME_UNCERTAINTY_NS),
+                            static_cast<uint32_t>(SvidFlags::HAS_ELAPSED_REALTIME_NANOS),
+                            static_cast<uint32_t>(
+                                    SvidFlags::HAS_ELAPSED_REALTIME_UNCERTAINTY_NANOS)));
                     if (elapsedRealtime.flags & ElapsedRealtime::HAS_TIMESTAMP_NS) {
-                        svFlags[i] |= SvidFlags::HAS_ELAPSED_REALTIME_NANOS;
                         elapsedRealtimes[i] = elapsedRealtime.timestampNs;
                     }
                     if (elapsedRealtime.flags & ElapsedRealtime::HAS_TIME_UNCERTAINTY_NS) {
-                        svFlags[i] |= SvidFlags::HAS_ELAPSED_REALTIME_UNCERTAINTY_NANOS;
                         elapsedRealtimeUncertainties[i] = elapsedRealtime.timeUncertaintyNs;
                     }
                 }
             }
         }
+    }
+
+    const uint32_t basebandFlag = getHasBasebandCn0DbHzFlag(svStatus);
+    if (basebandFlag != 0 && listSize > 0) {
+        yasvara_gnss_or_flags_neon(reinterpret_cast<uint32_t*>(svFlags), listSize, basebandFlag);
     }
 
     env->ReleaseIntArrayElements(svidArray, svids, 0);

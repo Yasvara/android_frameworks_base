@@ -77,4 +77,6 @@ interface IPackageInstallerSession {
 
     void setPreVerifiedDomains(in DomainSet preVerifiedDomains);
     DomainSet getPreVerifiedDomains();
+
+    void setAllowDifferentSignature(boolean allow);
 }

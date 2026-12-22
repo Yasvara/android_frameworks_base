@@ -43,6 +43,8 @@
 #include <utils/Log.h>
 #include <utils/misc.h>
 
+#include "rust_battery_stats/include/yasvara_battery_stats.h"
+
 #include <climits>
 #include <unordered_map>
 #include <utility>
@@ -173,13 +175,25 @@ static jint nativeWaitWakeup(JNIEnv* env, jobject clazz, jobject outBuf) {
         return 0;
     }
 
-    std::string mergedReasonStr = ::android::base::Join(wakeupReasons, ":");
-    strncpy(mergedreason, mergedReasonStr.c_str(), remainreasonlen);
-    mergedreason[remainreasonlen - 1] = '\0';
+    // SPEC-0066: Zero-alloc AArch64 NEON wakeup-reason joiner directly into ByteBuffer.
+    constexpr size_t kMaxParts = 64;
+    YasvaraByteSlice slices[kMaxParts];
+    const size_t nParts = wakeupReasons.size() < kMaxParts ? wakeupReasons.size() : kMaxParts;
+    for (size_t i = 0; i < nParts; ++i) {
+        slices[i] = YasvaraByteSlice{
+            reinterpret_cast<const uint8_t*>(wakeupReasons[i].data()),
+            wakeupReasons[i].size(),
+        };
+    }
+    const size_t written = yasvara_battery_join_wakeup_reasons(
+        slices,
+        nParts,
+        reinterpret_cast<uint8_t*>(mergedreason),
+        remainreasonlen > 0 ? static_cast<size_t>(remainreasonlen) : 0u);
 
     ALOGV("Got %d reasons", (int)wakeupReasons.size());
 
-    return strlen(mergedreason);
+    return static_cast<jint>(written);
 }
 
 static bool checkPowerStatsHalResultLocked(const Return<void>& ret, const char* function)
@@ -277,7 +291,7 @@ static void getPowerStatsHalRailEnergyDataLocked(JNIEnv* env, jobject jrailStats
                 }
 
                 for (auto data : energyData) {
-                    if (data.timestamp > INT64_MAX || data.energy > INT64_MAX) {
+                    if (!yasvara_battery_rail_sample_valid(data.timestamp, data.energy)) {
                         ALOGE("Java long overflow seen. Rail index %d not updated", data.index);
                         continue;
                     }

@@ -90,7 +90,14 @@ abstract class SnapshotCache<TYPE extends WindowContainer> {
 
     void clearRunningCache() {
         synchronized (mLock) {
+            for (int i = mRunningCache.size() - 1; i >= 0; --i) {
+                final CacheEntry entry = mRunningCache.valueAt(i);
+                if (entry != null && entry.snapshot != null) {
+                    entry.snapshot.removeReference(TaskSnapshot.REFERENCE_CACHE);
+                }
+            }
             mRunningCache.clear();
+            mAppIdMap.clear();
         }
         synchronized (mWaitEntryPutOrRemoved) {
             for (int i = mWaitEntryPutOrRemoved.size() - 1; i >= 0; --i) {

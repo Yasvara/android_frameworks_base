@@ -1620,12 +1620,26 @@ public class SettingsProvider extends ContentProvider {
         enforceSettingReadable(name, SETTINGS_TYPE_GLOBAL, UserHandle.getCallingUserId());
 
         // Get the value.
+        final Setting setting;
         synchronized (mLock) {
             // Global settings are applicable only for the default device, hence pass
             // Context.DEVICE_ID_DEFAULT as the deviceId.
-            return mSettingsRegistry.getSettingLocked(SETTINGS_TYPE_GLOBAL,
+            setting = mSettingsRegistry.getSettingLocked(SETTINGS_TYPE_GLOBAL,
                     UserHandle.USER_SYSTEM, Context.DEVICE_ID_DEFAULT, name);
         }
+        if (setting == null || setting.isNull()) {
+            final String pinned = getYasvaraPinnedGlobalValue(name);
+            if (pinned != null) {
+                synchronized (mLock) {
+                    mSettingsRegistry.insertSettingLocked(SETTINGS_TYPE_GLOBAL,
+                            UserHandle.USER_SYSTEM, Context.DEVICE_ID_DEFAULT, name, pinned,
+                            null, true, "android", false, CRITICAL_GLOBAL_SETTINGS, false);
+                    return mSettingsRegistry.getSettingLocked(SETTINGS_TYPE_GLOBAL,
+                            UserHandle.USER_SYSTEM, Context.DEVICE_ID_DEFAULT, name);
+                }
+            }
+        }
+        return setting;
     }
 
     private boolean updateGlobalSetting(String name, String value, String tag,
@@ -1680,6 +1694,82 @@ public class SettingsProvider extends ContentProvider {
         }
     }
 
+    private static volatile ArrayMap<String, YasvaraGlobalPin> sYasvaraGlobalPins;
+
+    private static final class YasvaraGlobalPin {
+        final String value;
+        final ArraySet<String> denyWritePackages;
+
+        YasvaraGlobalPin(String value, ArraySet<String> denyWritePackages) {
+            this.value = value;
+            this.denyWritePackages = denyWritePackages;
+        }
+    }
+
+    private static ArrayMap<String, YasvaraGlobalPin> getYasvaraGlobalPins() {
+        ArrayMap<String, YasvaraGlobalPin> pins = sYasvaraGlobalPins;
+        if (pins != null) {
+            return pins;
+        }
+        final ArrayMap<String, YasvaraGlobalPin> loaded = new ArrayMap<>();
+        loadYasvaraPinsFromFile(
+                new java.io.File("/system_ext/etc/yasvara/privacy_policy.json"), loaded);
+        loadYasvaraPinsFromFile(
+                new java.io.File("/data/system/yasvara/privacy_override.json"), loaded);
+        sYasvaraGlobalPins = loaded;
+        return loaded;
+    }
+
+    private static void loadYasvaraPinsFromFile(java.io.File file,
+            ArrayMap<String, YasvaraGlobalPin> out) {
+        if (!file.exists() || !file.isFile() || file.length() <= 0 || file.length() > 512 * 1024) {
+            return;
+        }
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
+            final String text = new String(fis.readNBytes((int) file.length()),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            final org.json.JSONObject root = new org.json.JSONObject(text);
+            if (!root.optBoolean("enabled", true)) {
+                out.clear();
+                return;
+            }
+            final org.json.JSONArray arr = root.optJSONArray("settings_pins");
+            if (arr == null) return;
+            for (int i = 0; i < arr.length(); i++) {
+                final org.json.JSONObject entry = arr.optJSONObject(i);
+                if (entry == null || !"global".equals(entry.optString("table", ""))) continue;
+                final String key = entry.optString("key", null);
+                final String val = entry.optString("value", null);
+                if (key == null || key.isEmpty() || val == null) continue;
+                final ArraySet<String> deny = new ArraySet<>();
+                final org.json.JSONArray pkgs = entry.optJSONArray("deny_write_packages");
+                if (pkgs != null) {
+                    for (int j = 0; j < pkgs.length(); j++) {
+                        final String p = pkgs.optString(j, null);
+                        if (p != null && !p.isEmpty()) deny.add(p);
+                    }
+                }
+                out.put(key, new YasvaraGlobalPin(val, deny));
+            }
+        } catch (Exception e) {
+            Slog.w(LOG_TAG, "Failed reading Yasvara privacy pins from " + file.getPath(), e);
+        }
+    }
+
+    private static String getYasvaraPinnedGlobalValue(String name) {
+        if (name == null) return null;
+        final YasvaraGlobalPin pin = getYasvaraGlobalPins().get(name);
+        return pin != null ? pin.value : null;
+    }
+
+    private static boolean isYasvaraGlobalWriteDenied(String name, String callingPackage,
+            String value, boolean isDelete) {
+        if (name == null || callingPackage == null) return false;
+        final YasvaraGlobalPin pin = getYasvaraGlobalPins().get(name);
+        if (pin == null || !pin.denyWritePackages.contains(callingPackage)) return false;
+        return isDelete || !pin.value.equals(value);
+    }
+
     private boolean mutateGlobalSetting(String name, String value, String tag,
             boolean makeDefault, int requestingUserId, int operation, boolean forceNotify,
             int mode) {
@@ -1705,6 +1795,13 @@ public class SettingsProvider extends ContentProvider {
         }
 
         final String callingPackage = getCallingPackage();
+
+        // Yasvara: prevent pinned privacy global settings (e.g., multi_cb=0) from being deleted
+        // or overwritten to non-pinned values by denied packages (e.g., GMS UsageReporting).
+        if (isYasvaraGlobalWriteDenied(name, callingPackage, value,
+                operation == MUTATION_OPERATION_DELETE)) {
+            return true;
+        }
 
         // Perform the mutation.
         synchronized (mLock) {

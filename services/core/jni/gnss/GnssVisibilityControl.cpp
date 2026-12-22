@@ -44,11 +44,15 @@ jboolean GnssVisibilityControlAidl::setCallback(
 
 jboolean GnssVisibilityControlAidl::enableNfwLocationAccess(JNIEnv* env, jobjectArray proxyApps) {
     int length = env->GetArrayLength(proxyApps);
-    std::vector<std::string> aidlProxyApps(length);
+    std::vector<std::string> aidlProxyApps;
+    aidlProxyApps.reserve(length);
     for (int i = 0; i < length; ++i) {
         jstring proxyApp = (jstring)(env->GetObjectArrayElement(proxyApps, i));
-        ScopedJniString jniProxyApp(env, proxyApp);
-        aidlProxyApps[i] = std::string(jniProxyApp.c_str());
+        {
+            ScopedJniString jniProxyApp(env, proxyApp);
+            aidlProxyApps.emplace_back(jniProxyApp.c_str() ? jniProxyApp.c_str() : "");
+        }
+        env->DeleteLocalRef(proxyApp);
     }
     auto status = mIGnssVisibilityControlAidl->enableNfwLocationAccess(aidlProxyApps);
     return checkAidlStatus(status, "IGnssVisibilityControlAidl enableNfwLocationAccess() failed");
@@ -73,8 +77,11 @@ jboolean GnssVisibilityControlHidl::enableNfwLocationAccess(JNIEnv* env, jobject
     hardware::hidl_vec<hardware::hidl_string> hidlProxyApps(length);
     for (int i = 0; i < length; ++i) {
         jstring proxyApp = (jstring)(env->GetObjectArrayElement(proxyApps, i));
-        ScopedJniString jniProxyApp(env, proxyApp);
-        hidlProxyApps[i] = jniProxyApp;
+        {
+            ScopedJniString jniProxyApp(env, proxyApp);
+            hidlProxyApps[i] = jniProxyApp;
+        }
+        env->DeleteLocalRef(proxyApp);
     }
 
     auto result = mIGnssVisibilityControlHidl->enableNfwLocationAccess(hidlProxyApps);

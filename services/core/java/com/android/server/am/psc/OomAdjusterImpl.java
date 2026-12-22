@@ -216,17 +216,7 @@ public class OomAdjusterImpl extends OomAdjuster {
      * Note: Always use the raw adj to call this API.
      */
     static @AdjSlot int adjToSlot(int adj) {
-        if (adj >= ADJ_SLOT_VALUES[0] && adj <= ADJ_SLOT_VALUES[ADJ_SLOT_VALUES.length - 1]) {
-            // Conduct a binary search, in most of the cases it'll get a hit.
-            final int index = Arrays.binarySearch(ADJ_SLOT_VALUES, adj);
-            if (index >= 0) {
-                return index;
-            }
-            // If not found, the returned index above should be (-(insertion point) - 1),
-            // let's return the first slot that's less than the adj value.
-            return -(index + 1) - 1;
-        }
-        return ADJ_SLOT_VALUES.length - 1;
+        return OomAdjusterNative.nativeAdjToSlot(adj);
     }
 
     static final int[] PROC_STATE_SLOTS = new int[] {
@@ -326,8 +316,8 @@ public class OomAdjusterImpl extends OomAdjuster {
         private final LinkedProcessRecordList[] mProcessRecordNodes;
 
         private final ToIntFunction<ProcessRecordInternal> mSlotFunction;
-        // Cache of the most important slot with a node in it.
-        private int mFirstPopulatedSlot = 0;
+        // SPEC-0063: 64-bit occupied bucket bitmask for O(1) CTZ poll (max 64 slots).
+        private long mPopulatedMask = 0L;
 
         ProcessRecordNodes(@ProcessRecordNode.NodeType int type, int size) {
             mType = type;
@@ -359,31 +349,26 @@ public class OomAdjusterImpl extends OomAdjuster {
             for (int i = 0; i < mProcessRecordNodes.length; i++) {
                 mProcessRecordNodes[i].reset();
             }
+            mPopulatedMask = 0L;
         }
 
         ProcessRecordInternal poll() {
-            ProcessRecordNode node = null;
-            final int size = mProcessRecordNodes.length;
-            // Find the next node.
-            while (node == null && mFirstPopulatedSlot < size) {
-                node = mProcessRecordNodes[mFirstPopulatedSlot].poll();
-                if (node == null) {
-                    // This slot is now empty, move on to the next.
-                    mFirstPopulatedSlot++;
+            while (mPopulatedMask != 0L) {
+                final int slot = Long.numberOfTrailingZeros(mPopulatedMask);
+                final ProcessRecordNode node = mProcessRecordNodes[slot].poll();
+                if (node != null) {
+                    return node.mApp;
                 }
+                mPopulatedMask &= ~(1L << slot);
             }
-            if (node == null) return null;
-            return node.mApp;
+            return null;
         }
 
         void offer(ProcessRecordInternal proc) {
             ProcessRecordNode node = proc.mLinkedNodes[mType];
             // Find which slot to add the node to.
             final int newSlot = mSlotFunction.applyAsInt(proc);
-            if (newSlot < mFirstPopulatedSlot) {
-                // node is being added to a more important slot.
-                mFirstPopulatedSlot = newSlot;
-            }
+            mPopulatedMask |= (1L << newSlot);
             node.unlink();
             mProcessRecordNodes[newSlot].offer(node);
         }

@@ -33,6 +33,7 @@ import android.view.SurfaceControlViewHost;
 import android.view.VelocityTracker;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
+import android.window.TaskConstants;
 
 import com.android.wm.shell.common.DisplayLayout;
 
@@ -240,9 +241,11 @@ final class LayangWindow {
                 .setCornerRadius(mHandleV, mHandle / 2f)
                 .hide(mHandleH)
                 .hide(mHandleV)
-                .setRelativeLayer(mDecor, mLeash, 1)
+                // Above every ActivityRecord/StartingWindow WM may add to the task.
+                .setTrustedOverlay(mDecor, true)
+                .setRelativeLayer(mDecor, mLeash, TaskConstants.TASK_CHILD_LAYER_WINDOW_DECORATIONS)
                 .show(mDecor)
-                .setRelativeLayer(mVeil, mLeash, -1)
+                .setRelativeLayer(mVeil, mLeash, Integer.MIN_VALUE / 2)
                 .setColor(mVeil, rgb(mContext.getColor(night
                         ? android.R.color.system_neutral1_800
                         : android.R.color.system_neutral1_100)))

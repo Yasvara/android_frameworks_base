@@ -33,6 +33,7 @@ namespace {
 
 thread_local std::unique_ptr<ScopedJniThreadAttach> tJniThreadAttacher;
 jmethodID method_locationCtor;
+jstring string_gpsProvider;
 
 } // anonymous namespace
 
@@ -42,7 +43,11 @@ namespace gnss {
 void Utils_class_init_once(JNIEnv* env) {
     jclass locationClass = env->FindClass("android/location/Location");
     class_location = (jclass)env->NewGlobalRef(locationClass);
+    env->DeleteLocalRef(locationClass);
     method_locationCtor = env->GetMethodID(class_location, "<init>", "(Ljava/lang/String;)V");
+    jstring gpsLocal = env->NewStringUTF("gps");
+    string_gpsProvider = (jstring)env->NewGlobalRef(gpsLocal);
+    env->DeleteLocalRef(gpsLocal);
 }
 } // namespace gnss
 
@@ -132,6 +137,11 @@ JavaObject::JavaObject(JNIEnv* env, jclass clazz, jmethodID stringCtor, const ch
     }
 }
 
+JavaObject::JavaObject(JNIEnv* env, jclass clazz, jmethodID stringCtor, jstring jarg_1)
+      : env_(env), clazz_(clazz) {
+    object_ = env_->NewObject(clazz_, stringCtor, jarg_1);
+}
+
 JavaObject::JavaObject(JNIEnv* env, jclass clazz, jobject object)
       : env_(env), clazz_(clazz), object_(object) {}
 
@@ -162,7 +172,7 @@ JNIEnv* getJniEnv() {
 
 template <>
 jobject translateGnssLocation(JNIEnv* env, const android::hardware::gnss::GnssLocation& location) {
-    JavaObject object(env, class_location, method_locationCtor, "gps");
+    JavaObject object(env, class_location, method_locationCtor, string_gpsProvider);
 
     uint32_t flags = static_cast<uint32_t>(location.gnssLocationFlags);
     if (flags & android::hardware::gnss::GnssLocation::HAS_LAT_LONG) {
@@ -194,11 +204,11 @@ jobject translateGnssLocation(JNIEnv* env, const android::hardware::gnss::GnssLo
 
     flags = static_cast<uint32_t>(location.elapsedRealtime.flags);
     if (flags & android::hardware::gnss::ElapsedRealtime::HAS_TIMESTAMP_NS) {
-        if (location.elapsedRealtime.timestampNs > android::elapsedRealtimeNano()) {
-            SET(ElapsedRealtimeNanos, android::elapsedRealtimeNano());
-        } else {
-            SET(ElapsedRealtimeNanos, location.elapsedRealtime.timestampNs);
-        }
+        const int64_t nowNs = android::elapsedRealtimeNano();
+        SET(ElapsedRealtimeNanos,
+            location.elapsedRealtime.timestampNs > nowNs
+                    ? nowNs
+                    : location.elapsedRealtime.timestampNs);
     } else {
         SET(ElapsedRealtimeNanos, android::elapsedRealtimeNano());
     }
@@ -212,7 +222,7 @@ jobject translateGnssLocation(JNIEnv* env, const android::hardware::gnss::GnssLo
 
 template <>
 jobject translateGnssLocation(JNIEnv* env, const GnssLocation_V1_0& location) {
-    JavaObject object(env, class_location, method_locationCtor, "gps");
+    JavaObject object(env, class_location, method_locationCtor, string_gpsProvider);
 
     uint16_t flags = static_cast<uint16_t>(location.gnssLocationFlags);
     if (flags & android::hardware::gnss::V1_0::GnssLocationFlags::HAS_LAT_LONG) {

@@ -1781,6 +1781,14 @@ public abstract class PackageManager {
     public static final int INSTALL_ALLOW_TEST = 0x00000004;
 
     /**
+     * Yasvara: per-installation flag allowing an APK with a different signing certificate
+     * to replace an existing non-system, non-shared-UID package with mandatory Keystore2
+     * and signature-permission hardening. Default is disabled (0).
+     */
+    @Hide
+    public static final int INSTALL_ALLOW_DIFFERENT_SIGNATURE = 0x00000008;
+
+    /**
      * Flag parameter for {@link #installPackage} to indicate that this package
      * must be installed to internal storage.
      */

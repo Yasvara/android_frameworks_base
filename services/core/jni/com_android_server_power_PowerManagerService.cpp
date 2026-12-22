@@ -45,6 +45,7 @@
 #include <utils/misc.h>
 
 #include "jni.h"
+#include "yasvara_sensor_vinput.h"
 
 using aidl::android::hardware::power::Boost;
 using aidl::android::hardware::power::Mode;
@@ -101,24 +102,20 @@ void android_server_PowerManagerService_userActivity(nsecs_t eventTime, int32_t 
         // Throttle calls into user activity by event type.
         // We're a little conservative about argument checking here in case the caller
         // passes in bad data which could corrupt system state.
-        if (eventType >= 0 && eventType <= USER_ACTIVITY_EVENT_LAST) {
-            nsecs_t now = systemTime(SYSTEM_TIME_MONOTONIC);
-            if (eventTime > now) {
-                eventTime = now;
-            }
-        }
+        const nsecs_t now = (eventType >= 0 && eventType <= USER_ACTIVITY_EVENT_LAST)
+                ? systemTime(SYSTEM_TIME_MONOTONIC)
+                : 0;
+        int32_t flags = 0;
+        const int64_t eventTimeMs = yasvara_power_user_activity_params(
+                eventTime, now, eventType, USER_ACTIVITY_EVENT_LAST, keyCode,
+                USER_ACTIVITY_FLAG_NO_BUTTON_LIGHTS, &flags);
         // Note that the below PowerManagerService method may call setPowerBoost.
 
         JNIEnv* env = AndroidRuntime::getJNIEnv();
 
-        int flags = 0;
-        if (keyCode == AKEYCODE_VOLUME_UP || keyCode == AKEYCODE_VOLUME_DOWN) {
-            flags |= USER_ACTIVITY_FLAG_NO_BUTTON_LIGHTS;
-        }
-
         env->CallVoidMethod(gPowerManagerServiceObj,
                             gPowerManagerServiceClassInfo.userActivityFromNative,
-                            nanoseconds_to_milliseconds(eventTime), eventType, displayId.val(),
+                            static_cast<jlong>(eventTimeMs), eventType, displayId.val(),
                             flags);
         checkAndClearExceptionFromCallback(env, "userActivityFromNative");
     }

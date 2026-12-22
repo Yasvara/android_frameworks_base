@@ -24,8 +24,10 @@ import static com.android.server.wm.WindowManagerDebugConfig.TAG_WITH_CLASS_NAME
 import static com.android.server.wm.WindowManagerDebugConfig.TAG_WM;
 
 import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.app.ActivityTaskManager;
 import android.graphics.Bitmap;
+import android.hardware.HardwareBuffer;
 import android.os.Process;
 import android.os.SystemClock;
 import android.os.Trace;
@@ -58,6 +60,26 @@ class SnapshotPersistQueue {
     private static final long DELAY_MS = 100;
     static final int MAX_HW_STORE_QUEUE_DEPTH = 2;
     private static final int COMPRESS_QUALITY = 95;
+    private static final int NATIVE_PERSIST_OK = 0;
+    private static final int NATIVE_PERSIST_FALLBACK = 1;
+
+    private static native boolean nativeWriteProto(
+            @NonNull String path,
+            long id, int orientation, int rotation, int taskWidth, int taskHeight,
+            int insetLeft, int insetTop, int insetRight, int insetBottom,
+            int lbLeft, int lbTop, int lbRight, int lbBottom,
+            int windowingMode, int appearance, int uiMode, int densityDpi,
+            boolean isRealSnapshot, boolean isTranslucent, @Nullable String topComponent);
+
+    @Nullable
+    private static native HardwareBuffer nativePersistBuffer(
+            @NonNull HardwareBuffer hwBuffer,
+            @Nullable String highResPath,
+            @Nullable String lowResPath,
+            float lowResScale,
+            int quality,
+            boolean wantLowResHwBuffer,
+            @NonNull int[] outStatus);
 
     @GuardedBy("mLock")
     private final ArrayDeque<WriteQueueItem> mWriteQueue = new ArrayDeque<>();
@@ -484,47 +506,118 @@ class SnapshotPersistQueue {
         }
 
         boolean writeProto() {
-            final TaskSnapshotProto proto = new TaskSnapshotProto();
-            proto.orientation = mSnapshot.getOrientation();
-            proto.rotation = mSnapshot.getRotation();
-            proto.taskWidth = mSnapshot.getTaskSize().x;
-            proto.taskHeight = mSnapshot.getTaskSize().y;
-            proto.insetLeft = mSnapshot.getContentInsets().left;
-            proto.insetTop = mSnapshot.getContentInsets().top;
-            proto.insetRight = mSnapshot.getContentInsets().right;
-            proto.insetBottom = mSnapshot.getContentInsets().bottom;
-            proto.letterboxInsetLeft = mSnapshot.getLetterboxInsets().left;
-            proto.letterboxInsetTop = mSnapshot.getLetterboxInsets().top;
-            proto.letterboxInsetRight = mSnapshot.getLetterboxInsets().right;
-            proto.letterboxInsetBottom = mSnapshot.getLetterboxInsets().bottom;
-            proto.isRealSnapshot = mSnapshot.isRealSnapshot();
-            proto.windowingMode = mSnapshot.getWindowingMode();
-            proto.appearance = mSnapshot.getAppearance();
-            proto.isTranslucent = mSnapshot.isTranslucent();
-            proto.topActivityComponent = mSnapshot.getTopActivityComponent().flattenToString();
-            proto.uiMode = mSnapshot.getUiMode();
-            proto.id = mSnapshot.getId();
-            proto.densityDpi = mSnapshot.getDensityDpi();
-            final byte[] bytes = TaskSnapshotProto.toByteArray(proto);
             final File file = mPersistInfoProvider.getProtoFile(mId, mUserId);
-            final AtomicFile atomicFile = new AtomicFile(file);
-            FileOutputStream fos = null;
-            try {
-                fos = atomicFile.startWrite();
-                fos.write(bytes);
-                atomicFile.finishWrite(fos);
-            } catch (IOException e) {
-                atomicFile.failWrite(fos);
-                Slog.e(TAG, "Unable to open " + file + " for persisting. " + e);
-                return false;
-            }
-            return true;
+            final android.graphics.Point taskSize = mSnapshot.getTaskSize();
+            final android.graphics.Rect contentInsets = mSnapshot.getContentInsets();
+            final android.graphics.Rect lbInsets = mSnapshot.getLetterboxInsets();
+            final android.content.ComponentName topComp = mSnapshot.getTopActivityComponent();
+            return nativeWriteProto(
+                    file.getAbsolutePath(),
+                    mSnapshot.getId(),
+                    mSnapshot.getOrientation(),
+                    mSnapshot.getRotation(),
+                    taskSize != null ? taskSize.x : 0,
+                    taskSize != null ? taskSize.y : 0,
+                    contentInsets != null ? contentInsets.left : 0,
+                    contentInsets != null ? contentInsets.top : 0,
+                    contentInsets != null ? contentInsets.right : 0,
+                    contentInsets != null ? contentInsets.bottom : 0,
+                    lbInsets != null ? lbInsets.left : 0,
+                    lbInsets != null ? lbInsets.top : 0,
+                    lbInsets != null ? lbInsets.right : 0,
+                    lbInsets != null ? lbInsets.bottom : 0,
+                    mSnapshot.getWindowingMode(),
+                    mSnapshot.getAppearance(),
+                    mSnapshot.getUiMode(),
+                    mSnapshot.getDensityDpi(),
+                    mSnapshot.isRealSnapshot(),
+                    mSnapshot.isTranslucent(),
+                    topComp != null ? topComp.flattenToString() : null);
         }
 
         boolean writeBuffer() {
             if (AbsAppSnapshotController.isInvalidHardwareBuffer(mSnapshot)) {
                 Slog.e(TAG, "Invalid task snapshot hw buffer, taskId=" + mId);
                 return false;
+            }
+
+            // SPEC-0060: Zero-GC native AHardwareBuffer -> Rust NEON -> libjpeg fast path.
+            // Falls back cleanly to Java if PNG high-res flag is enabled, buffer is protected,
+            // or Gralloc cannot CPU-map the buffer directly.
+            final HardwareBuffer srcHwBuf = mSnapshot.getHardwareBuffer();
+            if (srcHwBuf != null && !Flags.onlyCacheLowResTaskSnapshot()
+                    && !TaskSnapshotConvertUtil.mustPersistByHardwareRender(mSnapshot)) {
+                final boolean needLowResFile = mLowResSnapshotConsumer != null
+                        || mPersistInfoProvider.enableLowResSnapshots();
+                final boolean needLowResHwBuf = mLowResSnapshotConsumer != null
+                        && mKnownLowResSnapshot == null;
+                final String highResPath = mPersistInfoProvider
+                        .getHighResolutionBitmapFile(mId, mUserId).getAbsolutePath();
+                final String lowResPath = needLowResFile
+                        ? mPersistInfoProvider
+                                .getLowResolutionBitmapFile(mId, mUserId).getAbsolutePath()
+                        : null;
+                final int[] status = new int[1];
+                final HardwareBuffer lowResHwBuf = nativePersistBuffer(
+                        srcHwBuf, highResPath, lowResPath,
+                        mPersistInfoProvider.lowResScaleFactor(),
+                        COMPRESS_QUALITY, needLowResHwBuf, status);
+                if (status[0] != NATIVE_PERSIST_FALLBACK) {
+                    final boolean ok = (status[0] == NATIVE_PERSIST_OK);
+                    if (mLowResSnapshotConsumer != null) {
+                        mLowResSnapshotConsumer.accept(new LowResSnapshotSupplier() {
+                            @Override
+                            public TaskSnapshot getLowResSnapshot() {
+                                if (!ok) {
+                                    abort();
+                                    return null;
+                                }
+                                if (mKnownLowResSnapshot != null) {
+                                    if (lowResHwBuf != null && !lowResHwBuf.isClosed()) {
+                                        lowResHwBuf.close();
+                                    }
+                                    return mKnownLowResSnapshot;
+                                }
+                                if (lowResHwBuf == null) {
+                                    return null;
+                                }
+                                return new TaskSnapshot(
+                                        mSnapshot.getId(),
+                                        mSnapshot.getCaptureTime(),
+                                        mSnapshot.getTopActivityComponent(),
+                                        lowResHwBuf,
+                                        mSnapshot.getColorSpace(),
+                                        mSnapshot.getOrientation(),
+                                        mSnapshot.getRotation(),
+                                        mSnapshot.getTaskSize(),
+                                        mSnapshot.getContentInsets(),
+                                        mSnapshot.getLetterboxInsets(),
+                                        true /* isLowResolution */,
+                                        mSnapshot.isRealSnapshot(),
+                                        mSnapshot.getWindowingMode(),
+                                        mSnapshot.getAppearance(),
+                                        mSnapshot.isTranslucent(),
+                                        mSnapshot.hasImeSurface(),
+                                        mSnapshot.getUiMode(),
+                                        mSnapshot.getDensityDpi());
+                            }
+
+                            @Override
+                            public void abort() {
+                                if (lowResHwBuf != null && !lowResHwBuf.isClosed()) {
+                                    lowResHwBuf.close();
+                                }
+                                removeKnownLowResSnapshot();
+                            }
+                        });
+                    } else {
+                        if (lowResHwBuf != null && !lowResHwBuf.isClosed()) {
+                            lowResHwBuf.close();
+                        }
+                        removeKnownLowResSnapshot();
+                    }
+                    return ok;
+                }
             }
 
             final Bitmap swBitmap = TaskSnapshotConvertUtil.copySWBitmap(mSnapshot);

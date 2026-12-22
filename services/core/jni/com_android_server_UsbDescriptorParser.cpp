@@ -21,6 +21,7 @@
 #include <usbhost/usbhost_jni.h>
 
 #include "jni.h"
+#include "rust_usb_fuse/include/yasvara_usb_fuse.h"
 #include "utils/Log.h"
 
 static const int USB_CONTROL_TRANSFER_TIMEOUT_MS = 200;
@@ -41,6 +42,31 @@ jbyteArray JNICALL Java_com_android_server_usb_descriptors_UsbDescriptorParser_g
     int fd = usb_device_get_fd(device);
     jbyteArray descriptors = usb_jni_read_descriptors(env, fd);
     usb_device_close(device);
+    if (descriptors != NULL) {
+        const jsize rawLen = env->GetArrayLength(descriptors);
+        if (rawLen > 0) {
+            jbyte* ptr = env->GetByteArrayElements(descriptors, NULL);
+            if (ptr != NULL) {
+                const size_t validLen = yasvara_usb_validate_descriptors(
+                        reinterpret_cast<const uint8_t*>(ptr), static_cast<size_t>(rawLen));
+                env->ReleaseByteArrayElements(descriptors, ptr, JNI_ABORT);
+                if (validLen < static_cast<size_t>(rawLen)) {
+                    jbyteArray trimmed = env->NewByteArray(static_cast<jsize>(validLen));
+                    if (trimmed != NULL) {
+                        if (validLen > 0) {
+                            jbyte* srcPtr = env->GetByteArrayElements(descriptors, NULL);
+                            if (srcPtr != NULL) {
+                                env->SetByteArrayRegion(trimmed, 0, static_cast<jsize>(validLen), srcPtr);
+                                env->ReleaseByteArrayElements(descriptors, srcPtr, JNI_ABORT);
+                            }
+                        }
+                        env->DeleteLocalRef(descriptors);
+                        descriptors = trimmed;
+                    }
+                }
+            }
+        }
+    }
     return descriptors;
 }
 
@@ -71,8 +97,10 @@ jstring JNICALL Java_com_android_server_usb_descriptors_UsbDescriptorParser_getD
     jstring j_str = NULL;
 
     if (ret >= 0 && raw_data != NULL && raw_len >= 2) {
-        jsize num_chars = raw_len / 2;
-        j_str = env->NewString((const jchar*)raw_data, num_chars);
+        // SPEC-0068: AArch64 NEON UTF-16LE NUL-truncation sanitizer.
+        size_t clean_chars = yasvara_usb_clean_ucs2_len(
+                reinterpret_cast<const uint16_t*>(raw_data), raw_len / 2);
+        j_str = env->NewString((const jchar*)raw_data, static_cast<jsize>(clean_chars));
     }
     if (raw_data != NULL) {
         free(raw_data);

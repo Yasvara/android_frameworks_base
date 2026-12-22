@@ -95,21 +95,21 @@ private:
 };
 
 struct GnssBatchingCallbackUtil {
-    template <class T>
-    static hardware::Return<void> gnssLocationBatchCbImpl(const hardware::hidl_vec<T>& locations);
+    template <class Container>
+    static hardware::Return<void> gnssLocationBatchCbImpl(const Container& locations);
 
 private:
     GnssBatchingCallbackUtil() = delete;
 };
 
-template <class T>
+template <class Container>
 hardware::Return<void> GnssBatchingCallbackUtil::gnssLocationBatchCbImpl(
-        const hardware::hidl_vec<T>& locations) {
+        const Container& locations) {
     JNIEnv* env = getJniEnv();
 
     jobjectArray jLocations = env->NewObjectArray(locations.size(), class_location, nullptr);
 
-    for (uint16_t i = 0; i < locations.size(); ++i) {
+    for (size_t i = 0; i < locations.size(); ++i) {
         jobject jLocation = translateGnssLocation(env, locations[i]);
         env->SetObjectArrayElement(jLocations, i, jLocation);
         env->DeleteLocalRef(jLocation);

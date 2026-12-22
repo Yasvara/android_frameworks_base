@@ -5308,6 +5308,13 @@ public class JobSchedulerService extends com.android.server.SystemService
             final int uid = Binder.getCallingUid();
             final int userId = UserHandle.getUserId(uid);
 
+            final ComponentName jobService = job != null ? job.getService() : null;
+            if (jobService != null
+                    && com.android.server.yasvara.privacy.YasvaraPrivacyPolicy.isJobDenied(
+                            jobService.getPackageName(), jobService.getClassName())) {
+                return JobScheduler.RESULT_SUCCESS;
+            }
+
             enforceValidJobRequest(uid, pid, job);
 
             final int result = validateJob(job, uid, pid, -1, null, null);
@@ -5337,6 +5344,13 @@ public class JobSchedulerService extends com.android.server.SystemService
             final int uid = Binder.getCallingUid();
             final int pid = Binder.getCallingPid();
             final int userId = UserHandle.getUserId(uid);
+
+            final ComponentName jobService = job != null ? job.getService() : null;
+            if (jobService != null
+                    && com.android.server.yasvara.privacy.YasvaraPrivacyPolicy.isJobDenied(
+                            jobService.getPackageName(), jobService.getClassName())) {
+                return JobScheduler.RESULT_SUCCESS;
+            }
 
             enforceValidJobRequest(uid, pid, job);
             Objects.requireNonNull(work, "work is null");
@@ -5376,6 +5390,13 @@ public class JobSchedulerService extends com.android.server.SystemService
             if (mayScheduleForOthers != PackageManager.PERMISSION_GRANTED) {
                 throw new SecurityException("Caller uid " + callerUid
                         + " not permitted to schedule jobs for other apps");
+            }
+
+            final ComponentName jobService = job != null ? job.getService() : null;
+            if (jobService != null
+                    && com.android.server.yasvara.privacy.YasvaraPrivacyPolicy.isJobDenied(
+                            jobService.getPackageName(), jobService.getClassName())) {
+                return JobScheduler.RESULT_SUCCESS;
             }
 
             enforceValidJobRequest(callerUid, callerPid, job);

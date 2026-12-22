@@ -70,4 +70,9 @@ interface InstallActionListener {
      * so that future installation requests from this source are automatically approved.
      */
     fun onAlwaysAllowInstallForUnknownSource()
+
+    /**
+     * Yasvara: sets per-installation different-signature migration state (default false).
+     */
+    fun onAllowDifferentSignatureChanged(allow: Boolean, cleanReinstall: Boolean) {}
 }

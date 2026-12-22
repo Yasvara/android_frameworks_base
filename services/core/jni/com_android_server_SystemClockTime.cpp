@@ -24,6 +24,7 @@
 #include <utils/String8.h>
 
 #include "jni.h"
+#include "yasvara_display_misc.h"
 
 namespace android {
 
@@ -94,13 +95,15 @@ static jint com_android_server_SystemClockTime_setTime(JNIEnv *, jobject, jlong 
                                                        jlong millis) {
     SystemClockImpl *impl = reinterpret_cast<SystemClockImpl *>(nativeData);
 
-    if (millis <= 0 || millis / 1000LL >= std::numeric_limits<time_t>::max()) {
+    int64_t sec = 0;
+    int64_t usec = 0;
+    if (!yasvara_clock_millis_to_timeval(millis, &sec, &usec)) {
         return -1;
     }
 
     struct timeval tv;
-    tv.tv_sec = (millis / 1000LL);
-    tv.tv_usec = ((millis % 1000LL) * 1000LL);
+    tv.tv_sec = static_cast<time_t>(sec);
+    tv.tv_usec = static_cast<suseconds_t>(usec);
 
     ALOGD("Setting time of day to sec=%ld", tv.tv_sec);
 

@@ -22,6 +22,7 @@
 #include <binder/PermissionController.h>
 #include <errno.h>
 #include <utils/String16.h>
+#include <yasvara_incremental_core.h>
 
 namespace android::incremental {
 
@@ -34,12 +35,9 @@ binder::Status Exception(uint32_t code, const std::string& msg) {
 }
 
 int fromBinderStatus(const binder::Status& status) {
-    return status.exceptionCode() == binder::Status::EX_SERVICE_SPECIFIC
-            ? status.serviceSpecificErrorCode() > 0
-                    ? -status.serviceSpecificErrorCode()
-                    : status.serviceSpecificErrorCode() == 0 ? -EFAULT
-                                                             : status.serviceSpecificErrorCode()
-            : -EIO;
+    return yasvara_incfs_from_binder_status(status.exceptionCode(),
+                                            binder::Status::EX_SERVICE_SPECIFIC,
+                                            status.serviceSpecificErrorCode(), EFAULT, EIO);
 }
 
 binder::Status CheckPermissionForDataDelivery(const char* permission, const char* operation,
