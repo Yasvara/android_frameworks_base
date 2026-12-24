@@ -96,8 +96,13 @@ public final class YasvaraRootService extends IYasvaraRoot.Stub {
     private static final File UNMOUNT_CONF_FILE = new File(DIR, "unmount.conf");
     private static final File BOOTGUARD_STATUS_FILE = new File(DIR, "bootguard.status");
     // Started and stopped from here, never by a property trigger: a property would name it to
-    // every app. The daemon ships in exactly the builds that are not `user`.
+    // every app. /system/xbin is 0750 root:shell so system_server (uid 1000) cannot traverse it;
+    // check yasvara_rootd's own init_rc under /system/etc/init (0755 root:root) instead.
+    private static final File DAEMON_INIT_RC = new File("/system/etc/init/yasvara_sessiond.rc");
     private static final String DAEMON_SERVICE = "yasvara_sessiond";
+    private static final String RKP_TA_SERVICE = "yasvara_rkp_ta";
+    private static final String RKP_TA_SOCKET = "yasvara_rkp_ta";
+    private final Object mRkpTaLock = new Object();
     private static final int PROTOCOL_MAGIC = 0x55534159; // "YASU", little endian on the wire
 
     static final int TIER_SHELL = 1;
@@ -247,7 +252,7 @@ public final class YasvaraRootService extends IYasvaraRoot.Stub {
     }
 
     private static boolean isDaemonInstalled() {
-        return !Build.IS_USER;
+        return DAEMON_INIT_RC.exists();
     }
 
     /** Asks init to run the daemon or not. ctl.* is never stored, so nothing is left to read. */
@@ -960,7 +965,96 @@ public final class YasvaraRootService extends IYasvaraRoot.Stub {
             return "2\ninvalid request";
         }
         svcAudit("RKP_TA", challengeHex.substring(0, Math.min(8, challengeHex.length())));
-        return mgmtCall("RKP_TA " + challengeHex + " " + xHex + " " + yHex, 120_000);
+        return rkpTaCall(challengeHex + " " + xHex + " " + yHex, 120_000);
+    }
+
+    /**
+     * Invokes the zero-idle-RAM oneshot vendor service {@code yasvara_rkp_ta} via
+     * {@code ctl.start} and {@code /dev/socket/yasvara_rkp_ta}. Works regardless of
+     * whether Akar native root is enabled.
+     */
+    private String rkpTaCall(String payload, int timeoutMs) {
+        synchronized (mRkpTaLock) {
+            try {
+                SystemProperties.set("ctl.start", RKP_TA_SERVICE);
+            } catch (RuntimeException e) {
+                Slog.e(TAG, "start " + RKP_TA_SERVICE, e);
+                return "1\nfailed to start KeyMint helper: " + e.getMessage();
+            }
+
+            LocalSocket s = new LocalSocket();
+            IOException lastConnectErr = null;
+            boolean connected = false;
+            boolean retriedStart = false;
+            try {
+                LocalSocketAddress addr = new LocalSocketAddress(
+                        RKP_TA_SOCKET, LocalSocketAddress.Namespace.RESERVED);
+                final long startNs = System.nanoTime();
+                final long deadlineNs = startNs + TimeUnit.SECONDS.toNanos(4);
+                while (System.nanoTime() < deadlineNs) {
+                    try {
+                        s.connect(addr);
+                        connected = true;
+                        break;
+                    } catch (IOException e) {
+                        lastConnectErr = e;
+                        try {
+                            s.close();
+                        } catch (IOException ignored) {
+                        }
+                        s = new LocalSocket();
+                        if (!retriedStart
+                                && (System.nanoTime() - startNs) > TimeUnit.MILLISECONDS.toNanos(500)) {
+                            retriedStart = true;
+                            try {
+                                SystemProperties.set("ctl.start", RKP_TA_SERVICE);
+                            } catch (RuntimeException ignored) {
+                            }
+                        }
+                        try {
+                            Thread.sleep(40);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            return "1\ninterrupted waiting for KeyMint helper";
+                        }
+                    }
+                }
+                if (!connected) {
+                    String detail = lastConnectErr != null ? lastConnectErr.getMessage() : "timeout";
+                    Slog.e(TAG, "connect " + RKP_TA_SOCKET + " failed: " + detail);
+                    return "1\nKeyMint helper unavailable: " + detail;
+                }
+
+                s.setSoTimeout(timeoutMs);
+                s.getOutputStream().write((payload + "\n").getBytes(StandardCharsets.UTF_8));
+                s.getOutputStream().flush();
+                s.shutdownOutput();
+
+                InputStream in = s.getInputStream();
+                java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    if (baos.size() + n > 512 * 1024) {
+                        return "1\nKeyMint helper response too large";
+                    }
+                    baos.write(buf, 0, n);
+                }
+                String out = baos.toString(StandardCharsets.UTF_8).trim();
+                if (out.isEmpty()) {
+                    return "1\nKeyMint helper closed without output";
+                }
+                return "0\n" + out;
+            } catch (IOException e) {
+                Slog.e(TAG, "rkpTaCall failed", e);
+                return "1\n" + e.getMessage();
+            } finally {
+                try {
+                    s.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
     }
 
     private static boolean isValidHex(String value, int minBytes, int maxBytes) {
