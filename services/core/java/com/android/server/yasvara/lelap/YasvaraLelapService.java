@@ -588,6 +588,12 @@ public final class YasvaraLelapService extends IYasvaraLelap.Stub {
         } catch (RuntimeException e) {
             Slog.w(TAG, "Cannot set " + STRONGBOX_PROP, e);
         }
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(
+                "/sys/kernel/yasvara_hide/hide_strongbox_vintf")) {
+            fos.write(enabled ? '0' : '1');
+        } catch (java.io.IOException e) {
+            Slog.w(TAG, "Cannot sync hide_strongbox_vintf", e);
+        }
         if (enabled) {
             // StrongBox SN220T uses OMAPI eSE1 (com.android.se + vendor.secure_element).
             try {

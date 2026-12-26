@@ -5,6 +5,7 @@
 package android.security.yasvara;
 
 import android.annotation.Hide;
+import android.app.ActivityManager;
 import android.app.ActivityThread;
 import android.app.Application;
 import android.content.ContentResolver;
@@ -648,6 +649,11 @@ public final class YasvaraSpoofEngine {
     /** Entry point from Instrumentation.newApplication. Never throws. */
     public static void apply(Context context) {
         try {
+            // Align Build.TYPE / IS_USER* / IS_DEBUGGABLE / TAGS / VERSION.INCREMENTAL before
+            // the isolated-process early return so isolated services and AppZygote children
+            // match libc & shadow prop_area with zero IPC overhead.
+            alignUserBuildFieldsIfNeeded();
+
             if (context == null) return;
             final String packageName = context.getPackageName();
             if (TextUtils.isEmpty(packageName)) return;
@@ -656,14 +662,6 @@ public final class YasvaraSpoofEngine {
             // Execute any pending user-triggered Tabir risk/DFP cache reset before Application.onCreate
             // (runs in-process with the app's own UID — zero root, preserves login/session).
             maybeResetObserverRiskCache(context, packageName);
-
-            // Align Build.TYPE / IS_USER / IS_USERDEBUG / IS_ENG / TAGS with libc & shadow prop_area
-            // for app processes whenever stealth is active (Zygote initialized them as userdebug).
-            if (UserHandle.getAppId(Process.myUid()) >= Process.FIRST_APPLICATION_UID
-                    && (Build.IS_USERDEBUG || Build.IS_ENG)
-                    && isStealthEnabled()) {
-                alignUserBuildFields();
-            }
 
             if (isCameraExempt(packageName)) return;
 
@@ -805,11 +803,12 @@ public final class YasvaraSpoofEngine {
             }
 
             // 5. Align Build.MANUFACTURER / MANUFACTURER_FOR_ATTESTATION and ro.product.*
-            // manufacturer props with the installed RKP keybox's ProvisioningInfo map[3] for
-            // non-collector app processes while TrickyStore is enabled.
+            // manufacturer props with the installed RKP keybox's ProvisioningInfo map[3]
+            // ONLY for opt-in RKP attestation verifier targets while TrickyStore is enabled.
+            // Regular & banking apps keep stock manufacturer so brand/model/fingerprint stay
+            // consistent (avoiding Protectt.ai checkPropsSpoofed / rule 1107).
             if (UserHandle.getAppId(Process.myUid()) >= Process.FIRST_APPLICATION_UID
-                    && !PKG_RKPD.equals(packageName)
-                    && !YasvaraUpdatePolicy.LARAS_PACKAGE.equals(packageName)
+                    && isRkpMfgTarget(packageName)
                     && YasvaraTrickyStore.isEnabled(context)) {
                 String rkpMfg = getRkpManufacturer(context);
                 if (!TextUtils.isEmpty(rkpMfg)) {
@@ -959,6 +958,10 @@ public final class YasvaraSpoofEngine {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static boolean isRkpMfgTarget(String packageName) {
+        return "io.github.vvb2060.keyattestation".equals(packageName);
     }
 
     private static boolean isProductManufacturerProp(String key) {
@@ -1274,9 +1277,38 @@ public final class YasvaraSpoofEngine {
 
                 writeStampAtomic(dataDir, stampFile, currentStamp);
                 Log.i(TAG, "Purged DroidGuard/Integrity caches on state change: " + currentStamp);
+
+                // Play Store's Multi-Process ValueStore caches .pb.version counters in memory
+                // across com.android.vending, :background, and :quick_launch. Deleting
+                // files/finsky/shared/*_valuestore.pb* while a sibling process is already alive
+                // leaves that sibling permanently stuck with:
+                //   IllegalStateException: Cache is inconsistent when it shouldn't be
+                // on every Play Integrity warm-up (e.g. ChatGPT). Terminate same-UID siblings so
+                // they relaunch cleanly against the purged disk state.
+                if (PKG_VENDING.equals(context.getPackageName())) {
+                    killSiblingProcesses(context);
+                }
             }
         } catch (Throwable t) {
             Log.w(TAG, "maybePurgeDroidGuard failed", t);
+        }
+    }
+
+    private static void killSiblingProcesses(Context context) {
+        try {
+            ActivityManager am = context.getSystemService(ActivityManager.class);
+            if (am == null) return;
+            List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
+            if (procs == null) return;
+            final int myPid = Process.myPid();
+            final int myUid = Process.myUid();
+            for (ActivityManager.RunningAppProcessInfo proc : procs) {
+                if (proc == null || proc.pid <= 0 || proc.pid == myPid) continue;
+                if (proc.uid == myUid) {
+                    Process.killProcess(proc.pid);
+                }
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1831,12 +1863,42 @@ public final class YasvaraSpoofEngine {
         }
     }
 
+    /**
+     * Aligns Zygote-cached {@link Build} userdebug/debuggable/incremental fields for app,
+     * AppZygote, and isolated processes when stealth is active. Zero IPC; idempotent O(1) check.
+     */
+    public static void alignUserBuildFieldsIfNeeded() {
+        try {
+            if (UserHandle.getAppId(Process.myUid()) >= Process.FIRST_APPLICATION_UID
+                    && (Build.IS_USERDEBUG || Build.IS_ENG || Build.IS_DEBUGGABLE
+                            || !"android-build".equals(Build.USER)
+                            || !"android-build".equals(Build.HOST)
+                            || "eng".equals(Build.VERSION.INCREMENTAL)
+                            || (Build.VERSION.INCREMENTAL != null
+                                    && Build.VERSION.INCREMENTAL.startsWith("eng.")))
+                    && isStealthEnabled()) {
+                alignUserBuildFields();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void alignUserBuildFields() {
+        setProp("USER", "android-build");
+        setProp("HOST", "android-build");
         setProp("TYPE", "user");
         setProp("TAGS", "release-keys");
         setProp("IS_USER", Boolean.TRUE);
         setProp("IS_USERDEBUG", Boolean.FALSE);
         setProp("IS_ENG", Boolean.FALSE);
+        setProp("IS_DEBUGGABLE", Boolean.FALSE);
+        final String curInc = Build.VERSION.INCREMENTAL;
+        if ("eng".equals(curInc) || (curInc != null && curInc.startsWith("eng."))) {
+            final String normInc = SystemProperties.get("ro.build.version.incremental", "");
+            if (!normInc.isEmpty() && !normInc.equals(curInc)) {
+                setProp("INCREMENTAL", normInc);
+            }
+        }
     }
 
     /**
