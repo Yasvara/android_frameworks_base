@@ -45,10 +45,13 @@ object YasKacaArchetypes {
     const val FLUENT_ACRYLIC = 6
     const val LIQUID_GLASS_PRISMATIC = 7
     const val CUSTOM = 8
+    const val IOS27_GLASS = 9
+    const val IOS27_PASSCODE = 10
+    const val MAX_ARCHETYPE = IOS27_PASSCODE
 
     fun parse(raw: Any?, fallback: Int): Int {
         return when (raw) {
-            is Number -> raw.toInt().takeIf { it in OFF..CUSTOM } ?: fallback
+            is Number -> raw.toInt().takeIf { it in OFF..MAX_ARCHETYPE } ?: fallback
             is String ->
                 when (raw.trim().lowercase()) {
                     "0", "off", "none", "disabled" -> OFF
@@ -62,6 +65,8 @@ object YasKacaArchetypes {
                     "7", "liquid_prismatic", "liquid_glass_prismatic", "prismatic",
                     "prismatic_crown" -> LIQUID_GLASS_PRISMATIC
                     "8", "custom" -> CUSTOM
+                    "9", "ios27_glass", "ios_glass" -> IOS27_GLASS
+                    "10", "ios27_passcode", "ios_passcode" -> IOS27_PASSCODE
                     else -> fallback
                 }
             else -> fallback
@@ -79,6 +84,8 @@ object YasKacaArchetypes {
             FLUENT_ACRYLIC -> "fluent_acrylic"
             LIQUID_GLASS_PRISMATIC -> "prismatic_crown"
             CUSTOM -> "custom"
+            IOS27_GLASS -> "ios27_glass"
+            IOS27_PASSCODE -> "ios27_passcode"
             else -> "stock"
         }
 
@@ -92,8 +99,9 @@ object YasKacaArchetypes {
             OFF, STOCK_AOSP -> 1.0f
             FROSTED_HAZE, FLUENT_ACRYLIC -> 0.42f
             HYPEROS_FROST -> 0.34f
-            LIQUID_GLASS_REGULAR, LIQUID_GLASS_PRISMATIC -> 0.26f
+            LIQUID_GLASS_REGULAR, LIQUID_GLASS_PRISMATIC, IOS27_GLASS -> 0.26f
             LIQUID_GLASS_CLEAR -> 0.18f
+            IOS27_PASSCODE -> 0.30f
             CUSTOM -> 0.38f
             else -> 1.0f
         }
@@ -218,11 +226,13 @@ object YasKacaState {
     /** Lock-free QS config snapshot for Java hot-paths (QuickSettingsControllerImpl). */
     @Volatile @JvmField var qsConfig: YasQsConfig = YasQsConfig.DEFAULT
 
-    /** True when a custom OEM QS skin (`coloros` or `hyperos4`) is active; false for `aosp`. */
+    /** True when a custom OEM QS skin (`coloros`, `hyperos4`, or `ios27`) is active; false for `aosp`. */
     @JvmStatic
     fun isCustomSkinActive(): Boolean {
         val style = qsConfig.style
-        return style == YasQsStyles.COLOROS || style == YasQsStyles.HYPEROS4
+        return style == YasQsStyles.COLOROS ||
+            style == YasQsStyles.HYPEROS4 ||
+            style == YasQsStyles.IOS27
     }
 
     /**
@@ -302,6 +312,43 @@ object YasKacaState {
         }
     }
 
+    /**
+     * Zero-allocation 120 Hz live bounce channel syncing Control Center's baked `184 pt`
+     * rubber-band over-pull & spring overshoot (`0x226588984`) directly to `ShadeHeaderController`
+     * so the CC status bar (`Wi-Fi / Signal / 100%`) bounces in exact physical unison!
+     */
+    @Volatile @JvmField var ios27CcBounceOffsetPx: Float = 0f
+    @Volatile @JvmField var ios27CcBounceStretch: Float = 0f
+
+    private val ios27CcBounceListeners = CopyOnWriteArrayList<Runnable>()
+
+    @JvmStatic
+    fun addIos27CcBounceListener(listener: Runnable) {
+        ios27CcBounceListeners.addIfAbsent(listener)
+    }
+
+    @JvmStatic
+    fun removeIos27CcBounceListener(listener: Runnable) {
+        ios27CcBounceListeners.remove(listener)
+    }
+
+    @JvmStatic
+    fun setIos27CcBounce(offsetPx: Float, stretch: Float) {
+        val safeOff = if (offsetPx.isFinite()) offsetPx else 0f
+        val safeStr = if (stretch.isFinite()) stretch else 0f
+        if (
+            kotlin.math.abs(ios27CcBounceOffsetPx - safeOff) < 0.20f &&
+                kotlin.math.abs(ios27CcBounceStretch - safeStr) < 0.0015f
+        ) {
+            return
+        }
+        ios27CcBounceOffsetPx = safeOff
+        ios27CcBounceStretch = safeStr
+        for (l in ios27CcBounceListeners) {
+            l.run()
+        }
+    }
+
     private val _qsConfigFlow = MutableStateFlow(YasQsConfig.DEFAULT)
     @JvmField val qsConfigFlow: StateFlow<YasQsConfig> = _qsConfigFlow.asStateFlow()
 
@@ -319,6 +366,8 @@ object YasKacaState {
     @JvmField val volumeDialogConfigFlow: StateFlow<YasVolumeDialogConfig> =
         _volumeDialogConfigFlow.asStateFlow()
 
+    private val ios27ShadersWarmedUp = java.util.concurrent.atomic.AtomicBoolean(false)
+
     internal fun updateThemeSurfaces(
         qs: YasQsConfig,
         powerMenu: YasPowerMenuConfig,
@@ -333,6 +382,9 @@ object YasKacaState {
         _powerMenuConfigFlow.value = powerMenu
         volumeDialogConfig = volumeDialog
         _volumeDialogConfigFlow.value = volumeDialog
+        if (qs.style == YasQsStyles.IOS27 && ios27ShadersWarmedUp.compareAndSet(false, true)) {
+            com.android.systemui.yasvara.skins.ios27.core.Ios27AgslShaderPool.warmUpAndVerifyAll()
+        }
         if (changed) {
             notifyStateChanged()
         }

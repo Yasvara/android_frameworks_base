@@ -24,6 +24,7 @@ import com.android.systemui.qs.composefragment.viewmodel.QSFragmentComposeViewMo
 import com.android.systemui.yasvara.powermenu.YasPowerMenuCallbacks
 import com.android.systemui.yasvara.qs.engine.YasQsKeyguardGuard
 import com.android.systemui.yasvara.theme.YasHyperColorModes
+import com.android.systemui.yasvara.theme.YasLockscreenConfig
 import com.android.systemui.yasvara.theme.YasQsConfig
 import com.android.systemui.yasvara.theme.YasQsStyles
 
@@ -377,5 +378,77 @@ interface YasPowerMenuRenderer {
     fun Render(
         callbacks: YasPowerMenuCallbacks,
         modifier: Modifier,
+    )
+}
+
+/**
+ * Immutable snapshot handed to a pluggable [YasLockscreenSkin] chrome overlay.
+ * Continuous 120 Hz values (`dozeProgress`, `revealProgress`) are passed as lambdas to
+ * [YasLockscreenSkin.RenderChrome] so wake/AOD/drag stays strictly at 0 recompositions.
+ */
+@Immutable
+data class YasLockscreenChromeState(
+    val config: YasLockscreenConfig = YasLockscreenConfig.DEFAULT,
+    val useLightGlass: Boolean = false,
+    val isLocked: Boolean = true,
+    val hasUdfps: Boolean = false,
+    val udfpsBottomInsetDp: Float = 0f,
+    val notificationCount: Int = 0,
+    val hasActiveMedia: Boolean = false,
+    val flashlightActive: Boolean = false,
+)
+
+/** Callbacks forwarded from a pluggable [YasLockscreenSkin] to SystemUI controllers. */
+@Immutable
+data class YasLockscreenCallbacks(
+    val onToggleFlashlight: () -> Unit = {},
+    val onLaunchCamera: () -> Unit = {},
+    val onRequestUnlock: () -> Unit = {},
+    val onExpandNotifications: () -> Unit = {},
+)
+
+/**
+ * Zero-overhead pluggable Lock Screen chrome renderer (`aosp` -> null map lookup, 0 Compose nodes).
+ * Mounted above `KeyguardRootView`'s native Wallpaper + `DepthSubjectView` + `ClockRegistry` stack
+ * so AOSP AOD, burn-in, `LightRevealScrim`, and CLO rebases remain untouched.
+ */
+interface YasLockscreenSkin {
+    @Composable
+    fun RenderChrome(
+        state: YasLockscreenChromeState,
+        callbacks: YasLockscreenCallbacks,
+        dozeProgress: () -> Float,
+        modifier: Modifier,
+        bouncerProgress: () -> Float = { 0f },
+    )
+}
+
+/** Callbacks forwarded from a pluggable [YasBouncerSkin] to AOSP's security controller. */
+@Immutable
+data class YasBouncerCallbacks(
+    val onTouchDown: () -> Unit = {},
+    val onDigitPressed: (Char) -> Unit = {},
+    val onBackspace: () -> Unit = {},
+    val onClearAll: () -> Unit = {},
+    val onConfirm: () -> Unit = {},
+    val onEmergency: () -> Unit = {},
+    val onCancel: () -> Unit = {},
+)
+
+/**
+ * Zero-overhead pluggable Passcode / Bouncer skin renderer (`aosp` -> null map lookup, 0 nodes).
+ */
+interface YasBouncerSkin {
+    @Composable
+    fun RenderBouncer(
+        enteredLength: Int,
+        expectedLength: Int,
+        errorNonce: Int,
+        useLightGlass: Boolean,
+        callbacks: YasBouncerCallbacks,
+        modifier: Modifier,
+        showConfirmButton: Boolean = false,
+        promptMessage: String? = null,
+        appearNonce: Int = 0,
     )
 }

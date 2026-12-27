@@ -16,6 +16,8 @@ import com.android.compose.theme.PlatformTheme
 import com.android.systemui.compose.ComposeInitializer
 import com.android.systemui.yasvara.skin.YasPowerMenuRenderer
 import com.android.systemui.yasvara.skins.coloros.ColorOsPowerMenuRenderer
+import com.android.systemui.yasvara.skins.ios27.core.Ios27LiveBackdropCapture
+import com.android.systemui.yasvara.skins.ios27.powermenu.Ios27PowerMenuRenderer
 import com.android.systemui.yasvara.theme.YasPowerMenuStyles
 
 /**
@@ -30,7 +32,9 @@ object YasPowerMenuHost {
 
     @JvmStatic
     fun isCustomStyle(style: String?): Boolean =
-        style == YasPowerMenuStyles.HYPEROS4 || style == YasPowerMenuStyles.COLOROS
+        style == YasPowerMenuStyles.HYPEROS4 ||
+            style == YasPowerMenuStyles.COLOROS ||
+            style == YasPowerMenuStyles.IOS27
 
     @JvmStatic
     fun createRootView(
@@ -41,6 +45,10 @@ object YasPowerMenuHost {
         val renderer: YasPowerMenuRenderer =
             when (style) {
                 YasPowerMenuStyles.COLOROS -> ColorOsPowerMenuRenderer()
+                YasPowerMenuStyles.IOS27 -> {
+                    Ios27LiveBackdropCapture.captureAsync(force = true)
+                    Ios27PowerMenuRenderer()
+                }
                 else -> HyperOs4PowerMenuRenderer()
             }
         val root = YasPowerMenuRootLayout(context)

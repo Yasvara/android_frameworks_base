@@ -158,6 +158,7 @@ import com.android.systemui.statusbar.KeyguardIndicationController;
 import com.android.systemui.statusbar.LockscreenShadeTransitionController;
 import com.android.systemui.yasvara.qs.YasGestureArbiter;
 import com.android.systemui.yasvara.qs.engine.YasQsKeyguardGuard;
+import com.android.systemui.yasvara.skins.ios27.core.Ios27LiveBackdropCapture;
 import com.android.systemui.yasvara.theme.YasKacaState;
 import com.android.systemui.yasvara.theme.YasQsConfig;
 import com.android.systemui.statusbar.NotificationShadeDepthController;
@@ -1608,6 +1609,11 @@ public final class NotificationPanelViewController implements
         }
     }
 
+    private boolean isCustomControlCenterOpen() {
+        return YasKacaState.qsConfig.isCustomSkinActive()
+                && mQsController.getExpanded();
+    }
+
     private boolean isCustomControlCenterOpenUnlocked() {
         return YasKacaState.qsConfig.isCustomSkinActive()
                 && mQsController.getExpanded()
@@ -2163,6 +2169,11 @@ public final class NotificationPanelViewController implements
             mQsController.setOverScrollAmount((int) overExpansion);
             mScrimController.setNotificationsOverScrollAmount((int) overExpansion);
         } else {
+            if ("ios27".equals(YasKacaState.qsConfig.getStyle())) {
+                // Feed live top-right pull-down over-expansion & fling overshoot straight into
+                // iOS 27's baked 184 pt rubber-band spring engine + Status Bar bounce (0x226588984)
+                mQsController.setOverScrollAmount((int) overExpansion);
+            }
             // Translating the quick settings by half the overexpansion to center it in the
             // background frame
             mQsController.updateQsFrameTranslation();
@@ -4015,6 +4026,9 @@ public final class NotificationPanelViewController implements
                     mTouchSlopExceeded = mTouchSlopExceededBeforeDown;
                     mMotionAborted = false;
                     mPanelClosedOnDown = isFullyCollapsed();
+                    if (mPanelClosedOnDown && "ios27".equals(YasKacaState.qsConfig.getStyle())) {
+                        Ios27LiveBackdropCapture.captureOnGestureStart(mView);
+                    }
                     mShadeLog.logPanelClosedOnDown("intercept down touch", mPanelClosedOnDown,
                             mExpandedFraction);
                     mCollapsedAndHeadsUpOnDown = false;
@@ -4055,7 +4069,7 @@ public final class NotificationPanelViewController implements
                             || openShadeWithoutHun) {
                         float hAbs = Math.abs(h);
                         float touchSlop = getTouchSlop(event);
-                        if (isCustomControlCenterOpenUnlocked()
+                        if (isCustomControlCenterOpen()
                                 && hAbs > touchSlop
                                 && hAbs > Math.abs(x - mInitialExpandX)
                                 && ((h < 0f && !YasGestureArbiter.INSTANCE.canYieldUpwardSwipe())
@@ -4065,7 +4079,7 @@ public final class NotificationPanelViewController implements
                             YasGestureArbiter.INSTANCE.setState(
                                     YasGestureArbiter.State.VERTICAL_SCROLL);
                         }
-                        boolean customCcBlocked = isCustomControlCenterOpenUnlocked()
+                        boolean customCcBlocked = isCustomControlCenterOpen()
                                 && (YasGestureArbiter.INSTANCE.getState()
                                         == YasGestureArbiter.State.HORIZONTAL_SWITCH
                                 || YasGestureArbiter.INSTANCE.getState()
@@ -4218,6 +4232,9 @@ public final class NotificationPanelViewController implements
             }
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN && isFullyCollapsed()) {
                 mMetricsLogger.count(COUNTER_PANEL_OPEN, 1);
+                if ("ios27".equals(YasKacaState.qsConfig.getStyle())) {
+                    Ios27LiveBackdropCapture.captureOnGestureStart(mView);
+                }
                 handled = true;
             }
 
@@ -4241,7 +4258,12 @@ public final class NotificationPanelViewController implements
 
         private boolean handleYasSplitHorizontalSwitch(MotionEvent event) {
             final YasQsConfig qsCfg = YasKacaState.qsConfig;
-            if (!qsCfg.isSplitSwipeEffective() || mSplitShadeEnabled) {
+            // Apple iOS 27 Control Center & Cover Sheet NEVER switch horizontally left/right
+            // (baked CCUIMainViewController / SBCoverSheetSlidingViewController use top-right vs
+            // top-left pull only; horizontal CC <-> Notif switching is strictly HyperOS / ColorOS).
+            if (!qsCfg.isSplitSwipeEffective()
+                    || mSplitShadeEnabled
+                    || "ios27".equals(qsCfg.getStyle())) {
                 return false;
             }
             final int action = event.getActionMasked();
@@ -4560,7 +4582,7 @@ public final class NotificationPanelViewController implements
 
                     // If the panel was collapsed when touching, we only need to check for the
                     // y-component of the gesture, as we have no conflicting horizontal gesture.
-                    final boolean verticalAllowed = !isCustomControlCenterOpenUnlocked()
+                    final boolean verticalAllowed = !isCustomControlCenterOpen()
                             || (YasGestureArbiter.INSTANCE.getState()
                                     != YasGestureArbiter.State.HORIZONTAL_SWITCH
                             && YasGestureArbiter.INSTANCE.getState()

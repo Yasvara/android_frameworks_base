@@ -214,7 +214,9 @@ public class FooterView extends StackScrollerDecorView {
 
     private void updateClearAllButtonText() {
         if (com.android.systemui.yasvara.theme.YasKacaState.qsConfig.isCustomSkinActive()) {
-            mClearAllButton.setText("\u2715");
+            final boolean isIos27 = "ios27".equals(
+                    com.android.systemui.yasvara.theme.YasKacaState.qsConfig.getStyle());
+            mClearAllButton.setText(isIos27 ? "Clear" : "\u2715");
             return;
         }
         if (mClearAllButtonTextId == 0) {
@@ -520,20 +522,24 @@ public class FooterView extends StackScrollerDecorView {
         }
         final boolean isColorOs = "coloros".equals(
                 com.android.systemui.yasvara.theme.YasKacaState.qsConfig.getStyle());
+        final boolean isIos27 = "ios27".equals(
+                com.android.systemui.yasvara.theme.YasKacaState.qsConfig.getStyle());
         final boolean isDark = (getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         if (mHistoryButton != null) mHistoryButton.setVisibility(View.GONE);
         if (mSettingsButton != null) mSettingsButton.setVisibility(View.GONE);
         if (mContent != null) {
+            // iOS 27 CoverSheet reserves bottom space for the Lock Screen Flashlight/Camera discs
+            // so the Clear pill never collides with bottom quick actions.
             mContent.setPadding(
                     mContent.getPaddingLeft(),
-                    Math.round((isColorOs ? 20f : 18f) * density),
+                    Math.round((isIos27 ? 14f : (isColorOs ? 20f : 18f)) * density),
                     mContent.getPaddingRight(),
-                    Math.round((isColorOs ? 16f : 14f) * density));
+                    Math.round((isIos27 ? 104f : (isColorOs ? 16f : 14f)) * density));
         }
 
-        final int targetW = Math.round((isColorOs ? 88f : 51f) * density);
-        final int targetH = Math.round((isColorOs ? 44f : 51f) * density);
+        final int targetW = Math.round((isIos27 ? 84f : (isColorOs ? 88f : 51f)) * density);
+        final int targetH = Math.round((isIos27 ? 36f : (isColorOs ? 44f : 51f)) * density);
         if (lp != null && (lp.width != targetW || lp.height != targetH)) {
             lp.width = targetW;
             lp.height = targetH;
@@ -543,11 +549,30 @@ public class FooterView extends StackScrollerDecorView {
         mClearAllButton.setMinWidth(0);
         mClearAllButton.setMinHeight(0);
         mClearAllButton.setGravity(Gravity.CENTER);
-        mClearAllButton.setText("\u2715");
-        mClearAllButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, isColorOs ? 18f : 19f);
-        mClearAllButton.setTextColor(isDark ? 0xF0FFFFFF : 0xDE1A1C1E);
+        mClearAllButton.setText(isIos27 ? "Clear" : "\u2715");
+        mClearAllButton.setTextSize(TypedValue.COMPLEX_UNIT_SP,
+                isIos27 ? 14f : (isColorOs ? 18f : 19f));
+        mClearAllButton.setTextColor(isIos27 ? 0xF5FFFFFF : (isDark ? 0xF0FFFFFF : 0xDE1A1C1E));
 
-        if (isColorOs) {
+        if (isIos27) {
+            final GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setShape(GradientDrawable.RECTANGLE);
+            pillBg.setCornerRadius(targetH / 2f);
+            pillBg.setColor(0x401E2026);
+            pillBg.setStroke(Math.max(1, Math.round(1.0f * density)), 0x59FFFFFF);
+            mClearAllButton.setBackground(new RippleDrawable(
+                    ColorStateList.valueOf(0x33FFFFFF), pillBg, null));
+            mClearAllButton.setOnTouchListener((v, event) -> {
+                final int act = event.getActionMasked();
+                if (act == android.view.MotionEvent.ACTION_DOWN) {
+                    v.animate().scaleX(0.93f).scaleY(0.93f).setDuration(90).start();
+                } else if (act == android.view.MotionEvent.ACTION_UP
+                        || act == android.view.MotionEvent.ACTION_CANCEL) {
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(180).start();
+                }
+                return false;
+            });
+        } else if (isColorOs) {
             // ColorOS 16 renders full AGSL Liquid Glass directly in FooterViewButton#onDraw;
             // keep only a transparent pill ripple mask for touch feedback.
             final GradientDrawable rippleMask = new GradientDrawable();

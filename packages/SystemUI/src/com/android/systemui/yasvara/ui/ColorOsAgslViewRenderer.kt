@@ -20,20 +20,17 @@ class ColorOsAgslViewRenderer {
     private var paint: Paint? = null
     private var shaderInitFailed = false
 
-    private fun ensurePaint(): Pair<RuntimeShader, Paint>? {
-        if (shaderInitFailed) return null
-        val s = shader
-        val p = paint
-        if (s != null && p != null) return s to p
+    private fun ensureShaderReady(): Boolean {
+        if (shaderInitFailed) return false
+        if (shader != null && paint != null) return true
         val created = runCatching { RuntimeShader(SHADER_SOURCE) }.getOrNull()
         if (created == null) {
             shaderInitFailed = true
-            return null
+            return false
         }
-        val createdPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = created }
         shader = created
-        paint = createdPaint
-        return created to createdPaint
+        paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = created }
+        return true
     }
 
     fun draw(
@@ -67,7 +64,9 @@ class ColorOsAgslViewRenderer {
         val clampedOpacity = opacity.coerceIn(0f, 1f)
         if (w <= 0f || h <= 0f || clampedOpacity <= 0.001f) return
 
-        val (rtShader, rtPaint) = ensurePaint() ?: return
+        if (!ensureShaderReady()) return
+        val rtShader = shader ?: return
+        val rtPaint = paint ?: return
         val maxR = minOf(w, h) * 0.5f
         val safeTopR = topRadius.coerceIn(0f, maxR)
         val safeBottomR = bottomRadius.coerceIn(0f, maxR)

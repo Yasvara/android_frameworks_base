@@ -1448,7 +1448,13 @@ public class KeyguardSecurityContainerController extends ViewController<Keyguard
     public void setExpansion(float fraction) {
         float scaledFraction = BouncerPanelExpansionCalculator.showBouncerProgress(fraction);
         setAlpha(MathUtils.constrain(1 - scaledFraction, 0f, 1f));
-        mView.setTranslationY(scaledFraction * mTranslationY);
+        if (com.android.systemui.yasvara.skin.YasBouncerHost.isCustomBouncerActive) {
+            // Keep full-bleed custom bouncer backdrop locked edge-to-edge (0..screenHeight)
+            // so swiping up never exposes a top rectangular seam or pushes bottom actions offscreen.
+            mView.setTranslationY(0f);
+        } else {
+            mView.setTranslationY(scaledFraction * mTranslationY);
+        }
     }
 
     /** Set up view for delayed appear animation. */

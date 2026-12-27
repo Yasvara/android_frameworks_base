@@ -20,6 +20,8 @@ import com.android.systemui.dagger.SysUISingleton
 import com.android.systemui.flags.FeatureFlags
 import com.android.systemui.flags.Flags
 import com.android.systemui.res.R
+import com.android.systemui.yasvara.theme.YasKacaState
+import com.android.systemui.yasvara.theme.YasQsStyles
 import javax.inject.Inject
 
 /**
@@ -39,6 +41,12 @@ class SplitShadeStateControllerImpl @Inject constructor(private val featureFlags
             ),
     )
     override fun shouldUseSplitNotificationShade(resources: Resources): Boolean {
+        // Real iOS 27 uses full-screen 8x4 Landscape Control Center (CCUIGeometryProvider)
+        // and full-screen CoverSheet Lock Screen rather than Android's half-width Split Shade.
+        val qsCfg = YasKacaState.qsConfig
+        if (qsCfg.style == YasQsStyles.IOS27 && qsCfg.isSplitSwipeEffective) {
+            return false
+        }
         return (resources.getBoolean(R.bool.config_use_split_notification_shade) ||
             (featureFlags.isEnabled(Flags.LOCKSCREEN_ENABLE_LANDSCAPE) &&
                 resources.getBoolean(R.bool.force_config_use_split_notification_shade)))

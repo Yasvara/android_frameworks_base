@@ -30,6 +30,7 @@ import android.os.Trace
 import android.os.Trace.TRACE_TAG_APP
 import android.provider.AlarmClock
 import android.view.DisplayCutout
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -181,6 +182,7 @@ constructor(
         header.requireViewById(R.id.shade_header_system_icons)
     private var yasCustomConstraintsApplied = false
     private var yasCustomHeaderSuppressed = false
+    private var yasIos27SplitIconsApplied = false
     private var hoverListenerDisposableHandle: DisposableHandle? = null
 
     private var roundedCorners = 0
@@ -465,8 +467,15 @@ constructor(
         }
     }
 
+    private val ios27CcBounceListener = Runnable {
+        if (YasKacaState.qsConfig.style == "ios27" && !largeScreenActive) {
+            updateTransition()
+        }
+    }
+
     override fun onViewAttached() {
         privacyIconsController.chipVisibilityListener = chipVisibilityListener
+        YasKacaState.addIos27CcBounceListener(ios27CcBounceListener)
         updateVisibility()
         updateTransition()
         updateCarrierGroupPadding()
@@ -502,6 +511,7 @@ constructor(
         systemIconsHoverContainer.setOnHoverListener(null)
         hoverListenerDisposableHandle?.dispose()
         hoverListenerDisposableHandle = null
+        YasKacaState.removeIos27CcBounceListener(ios27CcBounceListener)
     }
 
     fun disable(state1: Int, state2: Int, animate: Boolean) {
@@ -740,6 +750,55 @@ constructor(
         }
     }
 
+    private fun syncYasIos27SplitStatusIcons(splitActive: Boolean) {
+        if (yasIos27SplitIconsApplied == splitActive) return
+        yasIos27SplitIconsApplied = splitActive
+        val density = resources.displayMetrics.density
+        val marginPx = ((39.4f * density) - header.paddingStart.toFloat()).toInt().coerceAtLeast(0)
+        val endMarginPx = ((39.4f * density) - header.paddingEnd.toFloat()).toInt().coerceAtLeast(0)
+        val hoverLp = systemIconsHoverContainer.layoutParams
+        if (hoverLp != null) {
+            hoverLp.width =
+                if (splitActive) ViewGroup.LayoutParams.MATCH_PARENT
+                else ViewGroup.LayoutParams.WRAP_CONTENT
+            systemIconsHoverContainer.layoutParams = hoverLp
+        }
+        iconContainer.gravity =
+            if (splitActive) (Gravity.START or Gravity.CENTER_VERTICAL)
+            else (Gravity.END or Gravity.CENTER_VERTICAL)
+        header.getConstraintSet(QQS_HEADER_CONSTRAINT)?.let { cs ->
+            if (splitActive) {
+                cs.constrainWidth(R.id.shade_header_system_icons, ConstraintSet.MATCH_CONSTRAINT)
+                cs.connect(
+                    R.id.shade_header_system_icons,
+                    ConstraintSet.START,
+                    R.id.begin_guide,
+                    ConstraintSet.START,
+                    marginPx,
+                )
+                cs.connect(
+                    R.id.shade_header_system_icons,
+                    ConstraintSet.END,
+                    R.id.end_guide,
+                    ConstraintSet.END,
+                    endMarginPx,
+                )
+            } else {
+                cs.constrainWidth(R.id.shade_header_system_icons, ConstraintSet.WRAP_CONTENT)
+                cs.clear(R.id.shade_header_system_icons, ConstraintSet.START)
+                cs.connect(
+                    R.id.shade_header_system_icons,
+                    ConstraintSet.END,
+                    R.id.end_guide,
+                    ConstraintSet.END,
+                    0,
+                )
+            }
+            header.updateState(QQS_HEADER_CONSTRAINT, cs)
+        }
+        header.requestLayout()
+    }
+
     private fun syncYasHyperOs4HeaderSuppression() {
         val customSkin = isCustomSkinActive()
         if (!customSkin && !yasCustomHeaderSuppressed && !yasCustomConstraintsApplied) {
@@ -749,6 +808,7 @@ constructor(
         syncYasCustomVisibilityModes(customSkin)
 
         if (!customSkin) {
+            syncYasIos27SplitStatusIcons(false)
             yasCustomHeaderSuppressed = false
             clock.isClickable = true
             if (clock.visibility != View.VISIBLE) clock.visibility = View.VISIBLE
@@ -807,6 +867,7 @@ constructor(
                 YasQsKeyguardGuard.editSessionActive.value
 
         if (isColorOs) {
+            syncYasIos27SplitStatusIcons(false)
             val cutoutBottomPx =
                 maxOf(
                     cutout?.safeInsetTop ?: 0,
@@ -875,6 +936,14 @@ constructor(
                 header.scaleY = 1f
             }
         } else {
+            val isIos27 = YasKacaState.qsConfig.style == "ios27"
+            val isLandscape =
+                resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            // Exact baked Apple CCUIStatusBar split in Portrait Control Center: leading Wi-Fi /
+            // signal flush left above Connectivity 2x2 (39.4 dp), trailing 100% + battery flush
+            // right above Media 2x2 (39.4 dp) — zero overlap with hero cards!
+            val splitIos27Icons = isIos27 && !isLandscape
+            syncYasIos27SplitStatusIcons(splitIos27Icons)
             val sbTopPx =
                 lastInsets?.getInsets(WindowInsets.Type.statusBars())?.top
                     ?: resources.getDimensionPixelSize(
@@ -907,7 +976,18 @@ constructor(
             }
             val isRtl = header.isLayoutRtl
             val enterSign = if (YasKacaState.qsConfig.swapSplitSides == isRtl) 1f else -1f
-            val endShiftPx = (20f * density - header.paddingEnd.toFloat()).coerceAtLeast(0f)
+            val endMarginDp =
+                when {
+                    isIos27 && isLandscape -> 80f
+                    isIos27 -> 39.4f
+                    else -> 20f
+                }
+            val endShiftPx =
+                if (splitIos27Icons) {
+                    0f
+                } else {
+                    (endMarginDp * density - header.paddingEnd.toFloat()).coerceAtLeast(0f)
+                }
             val baseTx = if (isRtl) endShiftPx else -endShiftPx
             val rawTx =
                 if (isHorizontalSwitch) {
@@ -916,16 +996,44 @@ constructor(
                     baseTx
                 }
             val pullOffsetY = if (!isHorizontalSwitch) (1f - pullEased) * (-16f * density) else 0f
+            // Exact baked ControlCenterUI::_headerViewTransformForTransitionState:rubberBandSlope:
+            // (0x226588984): Status Bar rides the exact same 184 pt bouncy rubber-band + overshoot
+            // spring as Control Center modules (`04_control_center_pull.mp4`)!
+            val ccBounceY =
+                if (isIos27 && !isHorizontalSwitch) YasKacaState.ios27CcBounceOffsetPx * 0.42f else 0f
+            val ccBounceStretch =
+                if (isIos27 && !isHorizontalSwitch) YasKacaState.ios27CcBounceStretch else 0f
             // HyperOs4Header sits below WindowInsets.statusBars (sbTopPx) with 125dp height and
             // 10dp bottom padding; its 14sp bold date row (BottomStart) centers at sbTopPx + 105dp,
             // cleanly above the hero connectivity cards starting at sbTopPx + 139dp.
-            val rawTy = sbTopPx + (105f * density) - iconsCenterY + pullOffsetY
+            // iOS 27 status bar row sits cleanly below +/power and above Row 1 platters
+            // (sbTopPx + 66dp portrait, sbTopPx + 18dp in the compact top bar for landscape).
+            val rawTy =
+                if (isIos27) {
+                    if (isLandscape) {
+                        sbTopPx + (18f * density) - iconsCenterY + ccBounceY * 0.45f
+                    } else {
+                        sbTopPx + (66f * density) - iconsCenterY + pullOffsetY + ccBounceY
+                    }
+                } else {
+                    sbTopPx + (105f * density) - iconsCenterY + pullOffsetY
+                }
             val rawScale = if (!isHorizontalSwitch) 0.78f + 0.22f * pullEased else 1f
-            val rawPivotX = if (isRtl) 0f else header.width.toFloat()
+            val rawScaleX = rawScale * (1f - 0.03f * ccBounceStretch).coerceIn(0.95f, 1.03f)
+            val rawScaleY = rawScale * (1f + 0.03f * ccBounceStretch).coerceIn(0.97f, 1.05f)
+            val rawPivotX =
+                if (splitIos27Icons) {
+                    header.width * 0.5f
+                } else if (isRtl) {
+                    0f
+                } else {
+                    header.width.toFloat()
+                }
 
             val targetTx = if (rawTx.isFinite()) rawTx else 0f
             val targetTy = if (rawTy.isFinite()) rawTy else 0f
-            val targetScale = if (rawScale.isFinite()) rawScale else 1f
+            val targetScaleX = if (rawScaleX.isFinite()) rawScaleX else 1f
+            val targetScaleY = if (rawScaleY.isFinite()) rawScaleY else 1f
             val targetPivotX = if (rawPivotX.isFinite()) rawPivotX else 0f
             val targetPivotY = if (iconsCenterY.isFinite()) iconsCenterY else 0f
 
@@ -934,9 +1042,9 @@ constructor(
             if (header.translationY != targetTy) header.translationY = targetTy
             header.pivotX = targetPivotX
             header.pivotY = targetPivotY
-            if (header.scaleX != targetScale) {
-                header.scaleX = targetScale
-                header.scaleY = targetScale
+            if (header.scaleX != targetScaleX || header.scaleY != targetScaleY) {
+                header.scaleX = targetScaleX
+                header.scaleY = targetScaleY
             }
         }
     }

@@ -89,12 +89,15 @@ constructor(
         synchronized(active) { active.put(hostToken, renderer) }?.let { old ->
             mainHandler.post { old.destroy() }
         }
+        lateinit var deathRecipient: IBinder.DeathRecipient
         val destroy = {
             synchronized(active) { if (active[hostToken] === renderer) active.remove(hostToken) }
+            runCatching { hostToken.unlinkToDeath(deathRecipient, 0) }
             mainHandler.post { renderer.destroy() }
         }
+        deathRecipient = IBinder.DeathRecipient { destroy() }
         try {
-            hostToken.linkToDeath({ destroy() }, 0)
+            hostToken.linkToDeath(deathRecipient, 0)
         } catch (e: RemoteException) {
             destroy()
             return null

@@ -148,7 +148,8 @@ object YasGestureArbiter {
             state == State.PAGER_OWNED ||
             state == State.NOTIF_SWIPE_OWNED ||
             YasKacaState.isSliderDragging ||
-            (state == State.VERTICAL_SCROLL && !canYieldUpwardSwipe())
+            (state == State.VERTICAL_SCROLL &&
+                (!canYieldUpwardSwipe() || !canYieldDownwardSwipe()))
     }
 
     fun reset() {

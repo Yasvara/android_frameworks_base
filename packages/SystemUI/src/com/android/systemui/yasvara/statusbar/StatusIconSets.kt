@@ -379,18 +379,20 @@ class YasSignalDrawable(context: Context, private val style: IconStyle) :
     }
 
     private fun drawIos(canvas: Canvas, lit: Int, bars: Int, cut: Boolean) {
-        // iOS: classic thick full-pill capsules with steep progressive height curve
-        val gap = if (bars == 4) 1.35f else 1.0f
+        // Exact baked iOS 27 _UIStatusBarCellularSignalView (01_home.png / 02_lockscreen):
+        // 4 thick rounded bars with uniform 1.4f gap, 0.36x corner radius, heights 0.39..1.00.
+        // Zero-GC: uses static companion curves with 0 per-draw array allocations.
+        val gap = if (bars == 4) 1.40f else 1.05f
         val width = (W - (bars - 1) * gap) / bars
-        val r = width * 0.50f
-        val curve = floatArrayOf(0.24f, 0.44f, 0.68f, 0.88f, 1.0f)
+        val r = width * 0.36f
+        val curve = if (bars == 4) IOS_CURVE_4 else IOS_CURVE_5
         for (i in 0 until bars) {
             val left = i * (width + gap)
             if (cut && i == bars - 1) {
                 drawExclamation(canvas, left + width / 2f, weight = 1.65f)
                 continue
             }
-            val frac = if (bars == 4) curve[i + 1] * 0.98f else curve[i]
+            val frac = curve[i.coerceIn(0, curve.lastIndex)]
             val top = H - H * frac
             canvas.drawRoundRect(left, top, left + width, H, r, r, if (i < lit) full else empty)
         }
@@ -494,6 +496,8 @@ class YasSignalDrawable(context: Context, private val style: IconStyle) :
 
         /** `SignalDrawable.STATE_CUT`: no data connection on this SIM. */
         const val STATE_CUT = 2
+        val IOS_CURVE_4 = floatArrayOf(0.39f, 0.59f, 0.80f, 1.00f)
+        val IOS_CURVE_5 = floatArrayOf(0.28f, 0.45f, 0.63f, 0.81f, 1.00f)
     }
 }
 
@@ -513,6 +517,8 @@ class YasWifiDrawable(context: Context, private val style: IconStyle, private va
     private val rounded = Paint(Paint.ANTI_ALIAS_FLAG)
     private val band = Paint(Paint.ANTI_ALIAS_FLAG)
     private val outline = Path()
+    private val scratchPath = Path()
+    private val scratchRect = RectF()
 
     override fun drawIcon(canvas: Canvas) {
         val lit = level.coerceIn(0, 4)
@@ -541,10 +547,9 @@ class YasWifiDrawable(context: Context, private val style: IconStyle, private va
         canvas.drawCircle(cx, cy, 1.35f, if (lit > 0) full else empty)
         stroke.strokeWidth = 1.75f
         emptyStroke.strokeWidth = 1.75f
-        val radii = floatArrayOf(4.2f, 7.1f, 10.0f)
-        for (i in radii.indices) {
+        for (i in HYPER_RADII.indices) {
             val paint = if (i + 1 < lit) stroke else emptyStroke
-            canvas.drawPath(arc(cx, cy, radii[i], 43f), paint)
+            canvas.drawPath(arc(cx, cy, HYPER_RADII[i], 43f), paint)
         }
     }
 
@@ -554,23 +559,24 @@ class YasWifiDrawable(context: Context, private val style: IconStyle, private va
         canvas.drawCircle(cx, cy, 1.25f, if (lit > 0) full else empty)
         stroke.strokeWidth = 1.55f
         emptyStroke.strokeWidth = 1.55f
-        val radii = floatArrayOf(4.1f, 7.0f, 9.9f)
-        for (i in radii.indices) {
+        for (i in COLOROS_RADII.indices) {
             val paint = if (i + 1 < lit) stroke else emptyStroke
-            canvas.drawPath(arc(cx, cy, radii[i], 46f), paint)
+            canvas.drawPath(arc(cx, cy, COLOROS_RADII[i], 46f), paint)
         }
     }
 
     private fun drawIos(canvas: Canvas, lit: Int) {
+        // Exact baked iOS 27 _UIStatusBarWifiSignalView (01_home.png_sb.png / 02_lockscreen):
+        // Bold solid bottom dot + 2 thick rounded-cap arcs (3-tier Apple Wi-Fi glyph).
+        // Zero-GC: uses static radii & reusable scratchPath/scratchRect with 0 heap allocations.
         val cx = W / 2f
-        val cy = 10.8f
-        canvas.drawCircle(cx, cy, 1.55f, if (lit > 0) full else empty)
-        stroke.strokeWidth = 1.95f
-        emptyStroke.strokeWidth = 1.95f
-        val radii = floatArrayOf(4.4f, 7.3f, 10.1f)
-        for (i in radii.indices) {
-            val paint = if (i + 1 < lit) stroke else emptyStroke
-            canvas.drawPath(arc(cx, cy, radii[i], 41f), paint)
+        val cy = 10.9f
+        canvas.drawCircle(cx, cy, 1.95f, if (lit > 0) full else empty)
+        stroke.strokeWidth = 2.35f
+        emptyStroke.strokeWidth = 2.35f
+        for (i in IOS_RADII.indices) {
+            val paint = if (lit >= IOS_TIER_THRESHOLDS[i]) stroke else emptyStroke
+            canvas.drawPath(arc(cx, cy, IOS_RADII[i], 43f), paint)
         }
     }
 
@@ -658,29 +664,31 @@ class YasWifiDrawable(context: Context, private val style: IconStyle, private va
         }
     }
 
-    private fun sector(cx: Float, cy: Float, radius: Float) =
-        Path().apply {
-            moveTo(cx, cy)
-            arcTo(RectF(cx - radius, cy - radius, cx + radius, cy + radius), 225f, 90f)
-            close()
-        }
+    private fun sector(cx: Float, cy: Float, radius: Float): Path {
+        scratchPath.reset()
+        scratchPath.moveTo(cx, cy)
+        scratchRect.set(cx - radius, cy - radius, cx + radius, cy + radius)
+        scratchPath.arcTo(scratchRect, 225f, 90f)
+        scratchPath.close()
+        return scratchPath
+    }
 
-    private fun band(cx: Float, cy: Float, inner: Float, outer: Float) =
-        Path().apply {
-            arcTo(RectF(cx - outer, cy - outer, cx + outer, cy + outer), 225f, 90f, true)
-            arcTo(RectF(cx - inner, cy - inner, cx + inner, cy + inner), 315f, -90f)
-            close()
-        }
+    private fun band(cx: Float, cy: Float, inner: Float, outer: Float): Path {
+        scratchPath.reset()
+        scratchRect.set(cx - outer, cy - outer, cx + outer, cy + outer)
+        scratchPath.arcTo(scratchRect, 225f, 90f, true)
+        scratchRect.set(cx - inner, cy - inner, cx + inner, cy + inner)
+        scratchPath.arcTo(scratchRect, 315f, -90f)
+        scratchPath.close()
+        return scratchPath
+    }
 
-    private fun arc(cx: Float, cy: Float, radius: Float, halfAngle: Float) =
-        Path().apply {
-            arcTo(
-                RectF(cx - radius, cy - radius, cx + radius, cy + radius),
-                -90f - halfAngle,
-                2 * halfAngle,
-                true,
-            )
-        }
+    private fun arc(cx: Float, cy: Float, radius: Float, halfAngle: Float): Path {
+        scratchPath.reset()
+        scratchRect.set(cx - radius, cy - radius, cx + radius, cy + radius)
+        scratchPath.arcTo(scratchRect, -90f - halfAngle, 2 * halfAngle, true)
+        return scratchPath
+    }
 
     private companion object {
         const val W = 16.2f
@@ -690,5 +698,9 @@ class YasWifiDrawable(context: Context, private val style: IconStyle, private va
         const val OUTLINE_STROKE = 0.8f
         const val OUTLINE_BAND = 1.8f
         const val THIN_STROKE = 1.2f
+        val HYPER_RADII = floatArrayOf(4.2f, 7.1f, 10.0f)
+        val COLOROS_RADII = floatArrayOf(4.1f, 7.0f, 9.9f)
+        val IOS_RADII = floatArrayOf(5.3f, 9.0f)
+        val IOS_TIER_THRESHOLDS = intArrayOf(2, 3)
     }
 }

@@ -173,15 +173,22 @@ public class StackScrollAlgorithm {
                 // Keep 100% opacity for heads up notification going to shade.
                 viewState.setAlpha(1f, "hun going to shade");
             } else if (!SceneContainerFlag.isEnabled() && ambientState.isOnKeyguard()) {
-                // Adjust alpha for wakeup to lockscreen.
+                // Adjust alpha for wakeup to lockscreen and swipe-up-to-bouncer fadeout
+                // (CSCoverSheetTransitionSettings: fadesContent = YES before Passcode appears).
+                float bouncerFade = ambientState.isBouncerInTransit()
+                        ? BouncerPanelExpansionCalculator.aboutToShowBouncerProgress(
+                                ambientState.getExpansionFraction())
+                        : 1f;
                 if (view.isHeadsUpState()) {
                     // Pulsing HUN should be visible on AOD and stay visible during
                     // AOD=>lockscreen transition
-                    viewState.setAlpha(1f - ambientState.getHideAmount(), "keyguard hun");
+                    viewState.setAlpha((1f - ambientState.getHideAmount()) * bouncerFade,
+                            "keyguard hun");
                 } else {
                     // Normal notifications are hidden on AOD and should fade in during
                     // AOD=>lockscreen transition
-                    viewState.setAlpha(1f - ambientState.getDozeAmount(), "keyguard notif");
+                    viewState.setAlpha((1f - ambientState.getDozeAmount()) * bouncerFade,
+                            "keyguard notif");
                 }
             } else if (SceneContainerFlag.isEnabled() && ambientState.isPlaceholderFading()) {
                 // Use STL-provided alpha value for the overall stack if applicable. While

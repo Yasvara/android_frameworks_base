@@ -696,6 +696,13 @@ public class KeyguardSecurityContainer extends ConstraintLayout {
 
     @Override
     public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        if (com.android.systemui.yasvara.skin.YasBouncerHost.isCustomBouncerActive) {
+            if (getPaddingLeft() != 0 || getPaddingTop() != 0
+                    || getPaddingRight() != 0 || getPaddingBottom() != 0) {
+                setPadding(0, 0, 0, 0);
+            }
+            return insets;
+        }
 
         // Consume bottom insets because we're setting the padding locally (for IME and navbar.)
         int bottomInset = insets.getInsetsIgnoringVisibility(systemBars()).bottom;

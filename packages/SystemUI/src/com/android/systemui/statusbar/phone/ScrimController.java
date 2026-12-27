@@ -1092,12 +1092,21 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
                                 com.android.systemui.yasvara.theme.YasKacaState.scrimAlphaScale;
                         final boolean isCustomSkin = com.android.systemui.yasvara.theme.YasKacaState
                                 .qsConfig.isCustomSkinActive();
+                        final boolean isIos27CoverSheet =
+                                "ios27".equals(com.android.systemui.yasvara.theme.YasKacaState
+                                        .qsConfig.getStyle())
+                                && !com.android.systemui.yasvara.theme.YasKacaState
+                                        .isPullingControlCenter
+                                && mQsExpansion <= 0.04f;
                         if (isCustomSkin) {
                             // Keep Liquid Glass wallpaper blur luminous in HyperOS 4 / ColorOS 16
                             kacaScale = Math.min(kacaScale, 0.24f);
                         }
-                        mBehindAlpha =
-                                mState.getBehindAlpha() * mPanelExpansionFraction * kacaScale;
+                        // Exact baked iOS 27 CrossFadeOnTouchUp (0x226709238: darkensContent=NO):
+                        // never darken the crisp Home Screen underneath the pulling glass curtain.
+                        mBehindAlpha = isIos27CoverSheet
+                                ? 0f
+                                : mState.getBehindAlpha() * mPanelExpansionFraction * kacaScale;
                         mBehindTint = mState.getBehindTint();
                         // Custom skins float cards directly over full-screen Kaca wallpaper blur;
                         // suppress AOSP's rounded dark notification sheet curtain that otherwise

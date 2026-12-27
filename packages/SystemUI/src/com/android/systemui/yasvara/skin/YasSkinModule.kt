@@ -10,6 +10,12 @@ import com.android.systemui.yasvara.qs.hyperos4.HyperOs4QsRenderer
 import com.android.systemui.yasvara.skins.coloros.ColorOsPowerMenuRenderer
 import com.android.systemui.yasvara.skins.coloros.ColorOsQsRenderer
 import com.android.systemui.yasvara.skins.coloros.ColorOsVolumeRenderer
+import com.android.systemui.yasvara.skins.ios27.lockscreen.Ios27BouncerSkin
+import com.android.systemui.yasvara.skins.ios27.lockscreen.Ios27LockscreenSkin
+import com.android.systemui.yasvara.skins.ios27.powermenu.Ios27PowerMenuRenderer
+import com.android.systemui.yasvara.skins.ios27.qs.Ios27QsRenderer
+import com.android.systemui.yasvara.skins.ios27.volume.Ios27VolumeRenderer
+import com.android.systemui.yasvara.theme.YasLockscreenStyles
 import com.android.systemui.yasvara.theme.YasPowerMenuStyles
 import com.android.systemui.yasvara.theme.YasQsStyles
 import com.android.systemui.yasvara.theme.YasVolumeDialogStyles
@@ -17,6 +23,7 @@ import com.android.systemui.yasvara.volume.HyperOs4VolumeRenderer
 import dagger.Binds
 import dagger.Module
 import dagger.multibindings.IntoMap
+import dagger.multibindings.Multibinds
 import dagger.multibindings.StringKey
 
 /**
@@ -41,6 +48,11 @@ interface YasSkinModule {
     @StringKey(YasQsStyles.COLOROS)
     fun bindColorOsQs(impl: ColorOsQsRenderer): YasQsRenderer
 
+    @Binds
+    @IntoMap
+    @StringKey(YasQsStyles.IOS27)
+    fun bindIos27Qs(impl: Ios27QsRenderer): YasQsRenderer
+
     // ── Volume Dialog Skins ──────────────────────────────────────────────────
     @Binds
     @IntoMap
@@ -52,6 +64,11 @@ interface YasSkinModule {
     @StringKey(YasVolumeDialogStyles.COLOROS)
     fun bindColorOsVolume(impl: ColorOsVolumeRenderer): YasVolumeRenderer
 
+    @Binds
+    @IntoMap
+    @StringKey(YasVolumeDialogStyles.IOS27)
+    fun bindIos27Volume(impl: Ios27VolumeRenderer): YasVolumeRenderer
+
     // ── Power Menu Skins ─────────────────────────────────────────────────────
     @Binds
     @IntoMap
@@ -62,4 +79,26 @@ interface YasSkinModule {
     @IntoMap
     @StringKey(YasPowerMenuStyles.COLOROS)
     fun bindColorOsPowerMenu(impl: ColorOsPowerMenuRenderer): YasPowerMenuRenderer
+
+    @Binds
+    @IntoMap
+    @StringKey(YasPowerMenuStyles.IOS27)
+    fun bindIos27PowerMenu(impl: Ios27PowerMenuRenderer): YasPowerMenuRenderer
+
+    // ── Lock Screen & Bouncer Skins ──────────────────────────────────────────
+    @Multibinds
+    fun lockscreenSkins(): Map<String, YasLockscreenSkin>
+
+    @Binds
+    @IntoMap
+    @StringKey(YasLockscreenStyles.IOS27)
+    fun bindIos27Lockscreen(impl: Ios27LockscreenSkin): YasLockscreenSkin
+
+    @Multibinds
+    fun bouncerSkins(): Map<String, YasBouncerSkin>
+
+    @Binds
+    @IntoMap
+    @StringKey(YasLockscreenStyles.IOS27)
+    fun bindIos27Bouncer(impl: Ios27BouncerSkin): YasBouncerSkin
 }

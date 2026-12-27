@@ -38,6 +38,11 @@ class ClockFrame(
     val awakeColors: ClockColors = colors,
     /** Optional user-picked AOD accent color (`0` = default OLED white / awake harmony). */
     val aodAccentColor: Int = 0,
+    /** Screen-space origin and display size of the drawn clock box (for live wallpaper refraction). */
+    val screenX: Float = 0f,
+    val screenY: Float = 0f,
+    val screenWidth: Float = 0f,
+    val screenHeight: Float = 0f,
 ) {
     /** Smoothstepped 0..1 doze progress for 120 Hz continuous AOD morphing. */
     val dozeSmooth: Float
@@ -80,6 +85,33 @@ class ClockFrame(
             forceOutline = outlineOverride,
             awakeColors = awakeColors,
             aodAccentColor = aodAccentColor,
+            screenX = screenX,
+            screenY = screenY,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+        )
+
+    fun withScreenOrigin(x: Float, y: Float, dispW: Float, dispH: Float): ClockFrame =
+        ClockFrame(
+            time = time,
+            previous = previous,
+            change = change,
+            style = style,
+            colors = colors,
+            doze = doze,
+            isLarge = isLarge,
+            density = density,
+            dynamicScaleX = dynamicScaleX,
+            dynamicScaleY = dynamicScaleY,
+            dynamicReflow = dynamicReflow,
+            clockEffect = clockEffect,
+            forceOutline = forceOutline,
+            awakeColors = awakeColors,
+            aodAccentColor = aodAccentColor,
+            screenX = x,
+            screenY = y,
+            screenWidth = dispW,
+            screenHeight = dispH,
         )
 
     /** A paint for the time in [typeface], themed and ready for this frame. */

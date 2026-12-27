@@ -25,6 +25,7 @@ import org.yasvara.clocks.designs.CodeDesign
 import org.yasvara.clocks.designs.DotsDesign
 import org.yasvara.clocks.designs.FlexDesign
 import org.yasvara.clocks.designs.GlassStretchDesign
+import org.yasvara.clocks.designs.Ios27GlassClockDesign
 import org.yasvara.clocks.designs.LabelDesign
 import org.yasvara.clocks.designs.OrbitDesign
 import org.yasvara.clocks.designs.RingDesign
@@ -82,6 +83,7 @@ constructor(
     companion object {
         /** Every design, in the order pickers list them. */
         val DESIGNS: List<ClockDesign> = listOf(
+            Ios27GlassClockDesign,
             GlassStretchDesign,
             FlexDesign,
             ShapeDesign,

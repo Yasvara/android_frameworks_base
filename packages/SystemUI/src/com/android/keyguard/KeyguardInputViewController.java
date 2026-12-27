@@ -53,6 +53,7 @@ import com.android.systemui.user.domain.interactor.SelectedUserInteractor;
 import com.android.systemui.util.ViewController;
 import com.android.systemui.util.concurrency.DelayableExecutor;
 import com.android.systemui.util.wrapper.LockPatternCheckerWrapper;
+import com.android.systemui.yasvara.skin.YasBouncerHost;
 
 import java.util.Optional;
 
@@ -240,6 +241,7 @@ public abstract class KeyguardInputViewController<T extends KeyguardInputView>
         private final InputManager mInputManager;
         private final LockPatternCheckerWrapper mLockPatternCheckerWrapper;
         private final Optional<UiLatencyStatsManager> mUiLatencyStatsManager;
+        private final YasBouncerHost mYasBouncerHost;
 
         @Inject
         public Factory(KeyguardUpdateMonitor keyguardUpdateMonitor,
@@ -262,7 +264,8 @@ public abstract class KeyguardInputViewController<T extends KeyguardInputView>
                 SecureLockDeviceInteractor secureLockDeviceInteractor,
                 SecureLockDeviceBiometricAuthContentViewModel.Factory
                         secureLockDeviceViewModelFactory,
-                Optional<UiLatencyStatsManager> uiLatencyStatsManager
+                Optional<UiLatencyStatsManager> uiLatencyStatsManager,
+                YasBouncerHost yasBouncerHost
         ) {
             mKeyguardUpdateMonitor = keyguardUpdateMonitor;
             mLockPatternUtils = lockPatternUtils;
@@ -287,6 +290,7 @@ public abstract class KeyguardInputViewController<T extends KeyguardInputView>
             mSecureLockDeviceInteractor = secureLockDeviceInteractor;
             mSecureLockDeviceViewModelFactory = secureLockDeviceViewModelFactory;
             mUiLatencyStatsManager = uiLatencyStatsManager;
+            mYasBouncerHost = yasBouncerHost;
         }
 
         /** Create a new {@link KeyguardInputViewController}. */
@@ -328,7 +332,7 @@ public abstract class KeyguardInputViewController<T extends KeyguardInputView>
                         mDevicePostureController, mFeatureFlags, mSelectedUserInteractor,
                         mUiEventLogger, mKeyguardKeyboardInteractor, mBouncerHapticPlayer,
                         mUserActivityNotifier, mInputManager, mLockPatternCheckerWrapper,
-                        mUiLatencyStatsManager);
+                        mUiLatencyStatsManager, mYasBouncerHost);
             } else if (keyguardInputView instanceof KeyguardSimPinView) {
                 return new KeyguardSimPinViewController((KeyguardSimPinView) keyguardInputView,
                         mKeyguardUpdateMonitor, securityMode, mLockPatternUtils,

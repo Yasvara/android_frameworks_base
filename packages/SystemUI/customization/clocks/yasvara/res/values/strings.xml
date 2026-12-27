@@ -34,4 +34,6 @@
     <string name="clock_ring_description">The time inside a ring that fills as the day goes by</string>
     <string name="clock_glass_name">Kaca Tarik</string>
     <string name="clock_glass_description">Monumental translucent liquid-glass numerals crafted for depth wallpapers</string>
+    <string name="clock_ios27_name">iOS 27 Glass</string>
+    <string name="clock_ios27_description">SF Pro Liquid Glass numerals calibrated to iOS 27.2.1 with dual-arc Fresnel rim</string>
 </resources>

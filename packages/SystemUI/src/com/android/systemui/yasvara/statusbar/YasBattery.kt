@@ -124,6 +124,7 @@ fun YasBattery(
     contentDescription: String,
 ) {
     val wave = remember { mutableFloatStateOf(0f) }
+    val bodyPath = remember { Path() }
     if (style == YasBatteryStyles.RING && attribution == BatteryGlyph.Bolt) {
         WaveClock(wave)
     }
@@ -140,8 +141,13 @@ fun YasBattery(
                     val placeable = measurable.measure(Constraints.fixed(width, height))
                     layout(width, height) { placeable.place(0, 0) }
                 }
-                // Knocking glyph outlines out of the fill needs a layer of its own.
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+                // Only SEGMENTS uses BlendMode.Clear (`drawKnockedOut`) and needs an offscreen FBO;
+                // IOS/CAPSULE/HYPEROS4/COLOROS16/RING/GLYPH stay Auto (saves 1 Vulkan RenderPass/frame!).
+                .graphicsLayer {
+                    compositingStrategy =
+                        if (style == YasBatteryStyles.SEGMENTS) CompositingStrategy.Offscreen
+                        else CompositingStrategy.Auto
+                },
         contentDescription = contentDescription,
     ) {
         val units = size.height / UNIT_HEIGHT
@@ -149,13 +155,13 @@ fun YasBattery(
         val colors = colorsProvider()
         scale(units, pivot = Offset.Zero) {
             when (style) {
-                YasBatteryStyles.CAPSULE -> drawCapsule(level, attribution, colors)
+                YasBatteryStyles.CAPSULE -> drawCapsule(level, attribution, colors, bodyPath)
                 YasBatteryStyles.SEGMENTS -> drawSegments(level, attribution, colors)
                 YasBatteryStyles.RING ->
                     drawRing(level, attribution, showLevelProvider(), colors, wave.floatValue)
-                YasBatteryStyles.HYPEROS4 -> drawHyperOs4Battery(level, attribution, colors)
-                YasBatteryStyles.COLOROS16 -> drawColorOs16Battery(level, attribution, colors)
-                YasBatteryStyles.IOS -> drawIosBattery(level, attribution, colors)
+                YasBatteryStyles.HYPEROS4 -> drawHyperOs4Battery(level, attribution, colors, bodyPath)
+                YasBatteryStyles.COLOROS16 -> drawColorOs16Battery(level, attribution, colors, bodyPath)
+                YasBatteryStyles.IOS -> drawIosBattery(level, attribution, colors, bodyPath)
                 else -> drawGlyphs(level, attribution, colors)
             }
         }
@@ -170,7 +176,7 @@ private fun widthInUnits(style: Int, attribution: BatteryGlyph?, level: Int?): F
         YasBatteryStyles.RING -> UNIT_HEIGHT
         YasBatteryStyles.HYPEROS4 -> 26f
         YasBatteryStyles.COLOROS16 -> 25f
-        YasBatteryStyles.IOS -> 24f + CAP_GAP + CAP_WIDTH
+        YasBatteryStyles.IOS -> 25.5f + CAP_GAP + CAP_WIDTH
         else ->
             glyphRowWidth(glyphsOf(level, attribution), GLYPH_HEIGHT) +
                 if (level == null) 0f else PERCENT_GAP + PERCENT_WIDTH * GLYPH_HEIGHT / DIGIT_HEIGHT
@@ -180,15 +186,17 @@ private fun DrawScope.drawHyperOs4Battery(
     level: Int?,
     attribution: BatteryGlyph?,
     colors: BatteryColors,
+    bodyPath: Path,
 ) {
     val w = 26f
     val r = CornerRadius(3.4f)
-    val body = Path().apply { addRoundRect(RoundRect(0f, 0.5f, w, UNIT_HEIGHT - 0.5f, r)) }
-    drawPath(body, colors.backgroundWithGlyph)
+    bodyPath.reset()
+    bodyPath.addRoundRect(RoundRect(0f, 0.5f, w, UNIT_HEIGHT - 0.5f, r))
+    drawPath(bodyPath, colors.backgroundWithGlyph)
     if (level != null && level > 0) {
         val filled = w * level.coerceIn(0, 100) / 100f
         val fillColor = if (attribution == BatteryGlyph.Bolt) Color(0xFF34C759) else colors.fill
-        clipPath(body) {
+        clipPath(bodyPath) {
             drawRect(fillColor, topLeft = Offset(0f, 0.5f), size = Size(filled, UNIT_HEIGHT - 1f))
         }
     }
@@ -199,8 +207,9 @@ private fun DrawScope.drawHyperOs4Battery(
         cornerRadius = CornerRadius(3.0f),
         style = Stroke(width = 0.9f),
     )
-    drawGlyphRow(
-        glyphs = glyphsOf(level, attribution).map { it to colors.glyph },
+    drawUniformGlyphRow(
+        glyphs = glyphsOf(level, attribution),
+        color = colors.glyph,
         center = Offset(w / 2f, UNIT_HEIGHT / 2f),
         height = CAPSULE_TEXT_HEIGHT,
         maxWidth = w - 4f,
@@ -211,20 +220,23 @@ private fun DrawScope.drawColorOs16Battery(
     level: Int?,
     attribution: BatteryGlyph?,
     colors: BatteryColors,
+    bodyPath: Path,
 ) {
     val w = 25f
     val r = CornerRadius(4.2f)
-    val body = Path().apply { addRoundRect(RoundRect(0f, 0.4f, w, UNIT_HEIGHT - 0.4f, r)) }
-    drawPath(body, colors.backgroundWithGlyph)
+    bodyPath.reset()
+    bodyPath.addRoundRect(RoundRect(0f, 0.4f, w, UNIT_HEIGHT - 0.4f, r))
+    drawPath(bodyPath, colors.backgroundWithGlyph)
     if (level != null && level > 0) {
         val filled = w * level.coerceIn(0, 100) / 100f
         val fillColor = if (attribution == BatteryGlyph.Bolt) Color(0xFF34C759) else colors.fill
-        clipPath(body) {
+        clipPath(bodyPath) {
             drawRect(fillColor, topLeft = Offset(0f, 0.4f), size = Size(filled, UNIT_HEIGHT - 0.8f))
         }
     }
-    drawGlyphRow(
-        glyphs = glyphsOf(level, attribution).map { it to colors.glyph },
+    drawUniformGlyphRow(
+        glyphs = glyphsOf(level, attribution),
+        color = colors.glyph,
         center = Offset(w / 2f, UNIT_HEIGHT / 2f),
         height = CAPSULE_TEXT_HEIGHT,
         maxWidth = w - 4.4f,
@@ -235,40 +247,69 @@ private fun DrawScope.drawIosBattery(
     level: Int?,
     attribution: BatteryGlyph?,
     colors: BatteryColors,
+    bodyPath: Path,
 ) {
-    val w = 24f
-    val r = CornerRadius(3.8f)
-    val body = Path().apply { addRoundRect(RoundRect(0f, 0.4f, w, UNIT_HEIGHT - 0.4f, r)) }
-    drawPath(body, colors.backgroundWithGlyph)
-    if (level != null && level > 0) {
-        val filled = w * level.coerceIn(0, 100) / 100f
-        val fillColor = if (attribution == BatteryGlyph.Bolt) Color(0xFF34C759) else colors.fill
-        clipPath(body) {
-            drawRect(fillColor, topLeft = Offset(0f, 0.4f), size = Size(filled, UNIT_HEIGHT - 0.8f))
+    // Exact baked iOS 27 _UIBatteryView (01_home.png_sb.png & 02_lockscreen_coversheet.png_sb.png):
+    // 25.5 x 13pt continuous rounded capsule, vibrant SystemGreen (#34C759) on charge, SystemRed
+    // (#FF3B30) when <= 20%, crisp bold WHITE digits inside (never dark text on green!).
+    // Zero-GC: reuses remembered bodyPath and allocation-free drawUniformGlyphRow.
+    val w = 25.5f
+    val r = CornerRadius(3.9f)
+    bodyPath.reset()
+    bodyPath.addRoundRect(RoundRect(0f, 0.3f, w, UNIT_HEIGHT - 0.3f, r))
+    val pct = level?.coerceIn(0, 100)
+    val isCharging = attribution == BatteryGlyph.Bolt
+    val isLow = !isCharging && pct != null && pct <= 20
+    drawPath(bodyPath, colors.backgroundWithGlyph)
+    if (pct != null && pct > 0) {
+        val filled = w * pct / 100f
+        val fillColor =
+            when {
+                isCharging -> Color(0xFF34C759)
+                isLow -> Color(0xFFFF3B30)
+                else -> colors.fill
+            }
+        clipPath(bodyPath) {
+            drawRect(fillColor, topLeft = Offset(0f, 0.3f), size = Size(filled, UNIT_HEIGHT - 0.6f))
         }
     }
-    // Classic right terminal nub
+    // Classic right terminal nub (lights up green/fill at 100% matching 01_home.png_sb.png)
     val cap = BatteryFrame.capPathSpec
+    val capColor =
+        when {
+            (pct ?: 0) >= 100 && isCharging -> Color(0xFF34C759)
+            (pct ?: 0) >= 100 -> colors.fill
+            else -> colors.backgroundOnly
+        }
     translate(w + CAP_GAP, (UNIT_HEIGHT - cap.viewportHeight.value) / 2f) {
-        drawPath(cap.path, if ((level ?: 0) >= 100) colors.fill else colors.backgroundOnly)
+        drawPath(cap.path, capColor)
     }
-    drawGlyphRow(
-        glyphs = glyphsOf(level, attribution).map { it to colors.glyph },
+    // Crisp white percentage inside colored fill (green/red) matching iOS 27 01_home.png_sb.png;
+    // omit cramped bolt inside "100" at full charge so digits stay clean & centered!
+    val innerGlyphColor = if (isCharging || isLow) Color.White else colors.glyph
+    val innerAttribution = if (isCharging && (pct ?: 0) >= 100) null else attribution
+    drawUniformGlyphRow(
+        glyphs = glyphsOf(level, innerAttribution),
+        color = innerGlyphColor,
         center = Offset(w / 2f, UNIT_HEIGHT / 2f),
         height = CAPSULE_TEXT_HEIGHT,
-        maxWidth = w - 4f,
+        maxWidth = w - 3.6f,
     )
 }
 
-private fun DrawScope.drawCapsule(level: Int?, attribution: BatteryGlyph?, colors: BatteryColors) {
-    val pill = Path().apply {
-        addRoundRect(RoundRect(0f, 0f, CAPSULE_WIDTH, UNIT_HEIGHT, CornerRadius(UNIT_HEIGHT / 2)))
-    }
-    drawPath(pill, colors.backgroundWithGlyph)
+private fun DrawScope.drawCapsule(
+    level: Int?,
+    attribution: BatteryGlyph?,
+    colors: BatteryColors,
+    bodyPath: Path,
+) {
+    bodyPath.reset()
+    bodyPath.addRoundRect(RoundRect(0f, 0f, CAPSULE_WIDTH, UNIT_HEIGHT, CornerRadius(UNIT_HEIGHT / 2)))
+    drawPath(bodyPath, colors.backgroundWithGlyph)
     if (level != null && level > 0) {
         val filled = CAPSULE_WIDTH * level.coerceAtMost(100) / 100f
         val rtl = layoutDirection == LayoutDirection.Rtl
-        clipPath(pill) {
+        clipPath(bodyPath) {
             clipRect(
                 left = if (rtl) CAPSULE_WIDTH - filled else 0f,
                 right = if (rtl) CAPSULE_WIDTH else filled,
@@ -277,8 +318,9 @@ private fun DrawScope.drawCapsule(level: Int?, attribution: BatteryGlyph?, color
             }
         }
     }
-    drawGlyphRow(
-        glyphs = glyphsOf(level, attribution).map { it to colors.glyph },
+    drawUniformGlyphRow(
+        glyphs = glyphsOf(level, attribution),
+        color = colors.glyph,
         center = Offset(CAPSULE_WIDTH / 2, UNIT_HEIGHT / 2),
         height = CAPSULE_TEXT_HEIGHT,
         maxWidth = CAPSULE_WIDTH - 2 * CAPSULE_PADDING,
@@ -448,6 +490,28 @@ private fun glyphRowWidth(glyphs: List<BatteryGlyph>, height: Float): Float {
     val scale = height / DIGIT_HEIGHT
     return (glyphs.sumOf { it.width.toDouble() }.toFloat() + GLYPH_SPACING * (glyphs.size - 1)) *
         scale
+}
+
+/** Allocation-free uniform-tint glyph row used by iOS/HyperOS/ColorOS/Capsule battery styles. */
+private fun DrawScope.drawUniformGlyphRow(
+    glyphs: List<BatteryGlyph>,
+    color: Color,
+    center: Offset,
+    height: Float,
+    maxWidth: Float,
+) {
+    if (glyphs.isEmpty()) return
+    val natural = glyphRowWidth(glyphs, height)
+    val fit = if (natural > maxWidth) maxWidth / natural else 1f
+    val scale = height / DIGIT_HEIGHT * fit
+    var x = center.x - natural * fit / 2
+    for (i in glyphs.indices) {
+        val glyph = glyphs[i]
+        translate(x, center.y - glyph.height * scale / 2) {
+            scale(scale, pivot = Offset.Zero) { drawPath(glyph.path, color) }
+        }
+        x += (glyph.width + GLYPH_SPACING) * scale
+    }
 }
 
 /**

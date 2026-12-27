@@ -45,8 +45,11 @@ constructor(
     /** Active Yasvara Power Menu style id (`aosp`, `hyperos4`, `coloros`). */
     @Volatile var powerMenuStyle: String = YasPowerMenuStyles.AOSP
 
-    /** Active Yasvara Volume Dialog style id (`aosp`, `hyperos4`, `coloros`). */
+    /** Active Yasvara Volume Dialog style id (`aosp`, `hyperos4`, `coloros`, `ios27`). */
     @Volatile var volumeDialogStyle: String = YasVolumeDialogStyles.AOSP
+
+    /** Active Yasvara Lock Screen skin style id (`aosp`, `ios27`). */
+    @Volatile var lockscreenStyle: String = YasLockscreenStyles.AOSP
 
     /** Active Yasvara Kaca Engine blur configuration summary. */
     @Volatile var blurSummary: String = "stock"
@@ -55,12 +58,13 @@ constructor(
         dumpManager.registerNormalDumpable(TAG, this)
     }
 
-    /** Updates QS, Power Menu, Volume Dialog, and custom QS layout summary state atomically. */
+    /** Updates QS, Power Menu, Volume Dialog, Lock Screen, and custom QS layout summary state atomically. */
     fun updateThemeSurfaces(
         qs: YasQsConfig,
         powerMenu: YasPowerMenuConfig,
         volumeDialog: YasVolumeDialogConfig,
         layoutStyles: Set<String> = qsLayoutStyles,
+        lockscreen: YasLockscreenConfig = YasLockscreenConfig.DEFAULT,
     ) {
         qsStyle = qs.style
         qsColumnsPortrait = qs.columnsPortrait
@@ -68,6 +72,7 @@ constructor(
         qsLayoutStyles = layoutStyles
         powerMenuStyle = powerMenu.style
         volumeDialogStyle = volumeDialog.style
+        lockscreenStyle = lockscreen.style
     }
 
     override fun dump(pw: PrintWriter, args: Array<out String>) {
@@ -82,6 +87,7 @@ constructor(
         )
         pw.println("  powerMenuStyle=$powerMenuStyle")
         pw.println("  volumeDialogStyle=$volumeDialogStyle")
+        pw.println("  lockscreenStyle=$lockscreenStyle")
         pw.println("  kaca=$blurSummary")
         themeSafeMode.dump(pw)
         colorSafeMode.dump(pw)

@@ -103,12 +103,16 @@ public class SectionHeaderView extends StackScrollerDecorView {
         return true;
     }
 
+    private boolean isIos27Style() {
+        return "ios27".equals(com.android.systemui.yasvara.theme.YasKacaState.qsConfig.getStyle());
+    }
+
     /**
      * Show the clear section [X] button
      * @param enabled
      */
     public void setClearSectionButtonEnabled(boolean enabled) {
-        mClearAllButton.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        mClearAllButton.setVisibility((enabled && !isIos27Style()) ? View.VISIBLE : View.GONE);
     }
 
     @Override
@@ -127,9 +131,14 @@ public class SectionHeaderView extends StackScrollerDecorView {
     @Override
     protected void applyContentTransformation(float contentAlpha, float translationY) {
         super.applyContentTransformation(contentAlpha, translationY);
-        mLabelView.setAlpha(contentAlpha);
+        final float effectiveAlpha = isIos27Style() ? 0f : contentAlpha;
+        mLabelView.setVisibility(isIos27Style() ? View.GONE : View.VISIBLE);
+        if (isIos27Style()) {
+            mClearAllButton.setVisibility(View.GONE);
+        }
+        mLabelView.setAlpha(effectiveAlpha);
         mLabelView.setTranslationY(translationY);
-        mClearAllButton.setAlpha(contentAlpha);
+        mClearAllButton.setAlpha(effectiveAlpha);
         mClearAllButton.setTranslationY(translationY);
     }
 

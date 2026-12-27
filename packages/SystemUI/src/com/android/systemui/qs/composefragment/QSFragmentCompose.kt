@@ -600,12 +600,13 @@ constructor(
                     view?.rootWindowInsets?.displayCutout?.safeInsetTop ?: 0,
                     (40f * density).toInt(),
                 )
+            val isIos27 = YasKacaState.qsConfig.style == "ios27"
             val isColorOs = YasKacaState.qsConfig.style == "coloros"
             val notifHeaderPx =
-                if (isColorOs) {
-                    cutoutBottomPx + (90f * density).toInt()
-                } else {
-                    maxOf((126f * density).toInt(), cutoutBottomPx + (86f * density).toInt())
+                when {
+                    isIos27 -> cutoutBottomPx + (192f * density).toInt()
+                    isColorOs -> cutoutBottomPx + (90f * density).toInt()
+                    else -> maxOf((126f * density).toInt(), cutoutBottomPx + (86f * density).toInt())
                 }
             return maxOf(viewModel.qqsHeaderHeight, notifHeaderPx)
         }

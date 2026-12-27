@@ -113,6 +113,7 @@ constructor(
             powerMenu = effective.powerMenu,
             volumeDialog = effective.volumeDialog,
             layoutStyles = YasQsLayoutStore.layouts.value.keys,
+            lockscreen = effective.lockscreen,
         )
     }
 
@@ -213,33 +214,98 @@ constructor(
             .map { it.lockChargingStyle }
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.Eagerly, "none")
+
+    /** Pluggable Lock Screen & Bouncer skin configuration (`aosp`, `ios27`). */
+    val lockscreen: StateFlow<YasLockscreenConfig> =
+        theme
+            .map { it.lockscreen }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.Eagerly, YasLockscreenConfig.DEFAULT)
 }
 
-/** Supported pluggable Quick Settings style identifiers (`aosp`, `hyperos4`, `coloros`). */
+/** Supported pluggable Lock Screen skin identifiers (`aosp`, `ios27`). */
+object YasLockscreenStyles {
+    const val AOSP = "aosp"
+    const val IOS27 = "ios27"
+
+    val IDS = setOf(AOSP, IOS27)
+}
+
+/** CoverSheet notification presentation modes for iOS 27 Lock Screen. */
+object YasLockscreenNotifModes {
+    const val STACK = "stack"
+    const val COUNT = "count"
+    const val LIST = "list"
+
+    val IDS = setOf(STACK, COUNT, LIST)
+}
+
+/** Immutable Lock Screen & Bouncer skin snapshot from `yasvara_theme` v4. */
+@Immutable
+data class YasLockscreenConfig(
+    val style: String = YasLockscreenStyles.AOSP,
+    val notifMode: String = YasLockscreenNotifModes.STACK,
+    val clockGlass: Boolean = true,
+    val adaptiveStretch: Boolean = true,
+    val homeIndicator: Boolean = true,
+) {
+    val isCustomSkinActive: Boolean
+        get() = style != YasLockscreenStyles.AOSP
+
+    companion object {
+        val DEFAULT = YasLockscreenConfig()
+
+        fun parse(obj: JSONObject?): YasLockscreenConfig {
+            if (obj == null) return DEFAULT
+            val rawStyle = obj.optString("style").trim().lowercase()
+            val style =
+                when (rawStyle) {
+                    "ios27", "ios" -> YasLockscreenStyles.IOS27
+                    "aosp", "stock" -> YasLockscreenStyles.AOSP
+                    else -> DEFAULT.style
+                }
+            val notifMode =
+                obj.optString("notifMode").trim().lowercase()
+                    .takeIf { it in YasLockscreenNotifModes.IDS } ?: DEFAULT.notifMode
+            return YasLockscreenConfig(
+                style = style,
+                notifMode = notifMode,
+                clockGlass = obj.optBoolean("clockGlass", DEFAULT.clockGlass),
+                adaptiveStretch = obj.optBoolean("adaptiveStretch", DEFAULT.adaptiveStretch),
+                homeIndicator = obj.optBoolean("homeIndicator", DEFAULT.homeIndicator),
+            )
+        }
+    }
+}
+
+/** Supported pluggable Quick Settings style identifiers (`aosp`, `hyperos4`, `coloros`, `ios27`). */
 object YasQsStyles {
     const val AOSP = "aosp"
     const val HYPEROS4 = "hyperos4"
     const val COLOROS = "coloros"
+    const val IOS27 = "ios27"
 
-    val IDS = setOf(AOSP, HYPEROS4, COLOROS)
+    val IDS = setOf(AOSP, HYPEROS4, COLOROS, IOS27)
 }
 
-/** Supported pluggable Power Menu style identifiers (`aosp`, `hyperos4`, `coloros`). */
+/** Supported pluggable Power Menu style identifiers (`aosp`, `hyperos4`, `coloros`, `ios27`). */
 object YasPowerMenuStyles {
     const val AOSP = "aosp"
     const val HYPEROS4 = "hyperos4"
     const val COLOROS = "coloros"
+    const val IOS27 = "ios27"
 
-    val IDS = setOf(AOSP, HYPEROS4, COLOROS)
+    val IDS = setOf(AOSP, HYPEROS4, COLOROS, IOS27)
 }
 
-/** Supported pluggable Volume Dialog style identifiers (`aosp`, `hyperos4`, `coloros`). */
+/** Supported pluggable Volume Dialog style identifiers (`aosp`, `hyperos4`, `coloros`, `ios27`). */
 object YasVolumeDialogStyles {
     const val AOSP = "aosp"
     const val HYPEROS4 = "hyperos4"
     const val COLOROS = "coloros"
+    const val IOS27 = "ios27"
 
-    val IDS = setOf(AOSP, HYPEROS4, COLOROS)
+    val IDS = setOf(AOSP, HYPEROS4, COLOROS, IOS27)
 }
 
 /** Color modes for HyperOS 4 Control Center tiles & sliders. */
@@ -308,6 +374,7 @@ data class YasQsConfig(
                 when (rawStyle) {
                     "hyperos4", "hyperos" -> YasQsStyles.HYPEROS4
                     "coloros", "cos" -> YasQsStyles.COLOROS
+                    "ios27", "ios" -> YasQsStyles.IOS27
                     "aosp", "stock" -> YasQsStyles.AOSP
                     else -> DEFAULT.style
                 }
@@ -392,6 +459,7 @@ data class YasPowerMenuConfig(
                 when (rawStyle) {
                     "hyperos4", "hyperos" -> YasPowerMenuStyles.HYPEROS4
                     "coloros", "cos" -> YasPowerMenuStyles.COLOROS
+                    "ios27", "ios" -> YasPowerMenuStyles.IOS27
                     "aosp", "stock" -> YasPowerMenuStyles.AOSP
                     else -> DEFAULT.style
                 }
@@ -422,6 +490,7 @@ data class YasVolumeDialogConfig(
                 when (rawStyle) {
                     "hyperos4", "hyperos" -> YasVolumeDialogStyles.HYPEROS4
                     "coloros", "cos" -> YasVolumeDialogStyles.COLOROS
+                    "ios27", "ios" -> YasVolumeDialogStyles.IOS27
                     "aosp", "stock" -> YasVolumeDialogStyles.AOSP
                     else -> DEFAULT.style
                 }
@@ -569,6 +638,7 @@ data class YasTheme(
     val liveBoot: YasLiveBootConfig = YasLiveBootConfig.DEFAULT,
     val chargerTheme: String = "aosp",
     val lockChargingStyle: String = "none",
+    val lockscreen: YasLockscreenConfig = YasLockscreenConfig.DEFAULT,
 ) {
     companion object {
         private val VALID_CHARGER_THEMES = setOf("aosp", "ring_watt", "hyper_orb", "minimal")
@@ -590,6 +660,7 @@ data class YasTheme(
                 liveBoot = YasLiveBootConfig.DEFAULT,
                 chargerTheme = "aosp",
                 lockChargingStyle = "none",
+                lockscreen = YasLockscreenConfig.DEFAULT,
             )
 
         fun parse(raw: String?): YasTheme {
@@ -624,6 +695,7 @@ data class YasTheme(
                 liveBoot = YasLiveBootConfig.parse(json.optJSONObject("liveboot")),
                 chargerTheme = rawCharger.takeIf { it in VALID_CHARGER_THEMES } ?: "aosp",
                 lockChargingStyle = rawLockCharger.takeIf { it in VALID_LOCK_CHARGING } ?: "none",
+                lockscreen = YasLockscreenConfig.parse(json.optJSONObject("lockscreen")),
             )
         }
     }
@@ -651,6 +723,7 @@ constructor(
                         when (qs.style) {
                             YasQsStyles.HYPEROS4 -> StatusIconSets.HYPEROS4
                             YasQsStyles.COLOROS -> StatusIconSets.COLOROS16
+                            YasQsStyles.IOS27 -> StatusIconSets.IOS
                             else -> StatusIconSets.AOSP
                         }
                     } else {

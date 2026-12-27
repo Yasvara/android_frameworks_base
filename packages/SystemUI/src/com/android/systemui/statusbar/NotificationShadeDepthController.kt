@@ -276,18 +276,29 @@ constructor(
         var combinedBlur =
             if (YasKacaState.isKacaActive) {
                 if (YasKacaState.qsConfig.isCustomSkinActive) {
-                    // HyperOS 4 / ColorOS 16 unified backdrop blur: spans 0 -> 0.88f with a
-                    // Hermite / fast-lift blend so the final 15% of open/close stays silky
-                    // without a 0.15 -> 0 blur cut-off pop.
-                    val safeExpansion =
-                        if (shouldApplyShadeBlur() && shadeExpansion.isFinite()) shadeExpansion
-                        else 0f
-                    val t = (safeExpansion / 0.88f).coerceIn(0f, 1f)
-                    val smoothPull = t * t * (3f - 2f * t)
-                    val fastLift = 1f - (1f - t) * (1f - t)
-                    val blurProgress =
-                        (smoothPull + (fastLift - smoothPull) * 0.35f).coerceIn(0f, 1f)
-                    blurUtils.blurRadiusOfRatio(blurProgress)
+                    val isIos27CoverSheetPull =
+                        YasKacaState.qsConfig.style == "ios27" &&
+                            existingStatusBarState != StatusBarState.KEYGUARD &&
+                            !YasKacaState.isPullingControlCenter &&
+                            qsPanelExpansion <= 0.04f
+                    if (isIos27CoverSheetPull) {
+                        // Exact baked iOS 27 CrossFadeOnTouchUp (0x226709238): Home Screen / App
+                        // stays 100% sharp & un-zoomed beneath the clear refractive glass curtain
+                        // (`CSCoverSheetSDFEdgeBackdropView`) while pulling down CoverSheet.
+                        0f
+                    } else {
+                        // Control Center / HyperOS 4 / ColorOS 16 unified backdrop blur: spans
+                        // 0 -> 0.88f with a Hermite / fast-lift blend so open/close stays silky.
+                        val safeExpansion =
+                            if (shouldApplyShadeBlur() && shadeExpansion.isFinite()) shadeExpansion
+                            else 0f
+                        val t = (safeExpansion / 0.88f).coerceIn(0f, 1f)
+                        val smoothPull = t * t * (3f - 2f * t)
+                        val fastLift = 1f - (1f - t) * (1f - t)
+                        val blurProgress =
+                            (smoothPull + (fastLift - smoothPull) * 0.35f).coerceIn(0f, 1f)
+                        blurUtils.blurRadiusOfRatio(blurProgress)
+                    }
                 } else {
                     // Stock AOSP + Kaca blur: preserve original C1 Hermite ramp.
                     val pullFraction =

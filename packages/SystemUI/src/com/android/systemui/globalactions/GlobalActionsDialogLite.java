@@ -671,14 +671,22 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
         WindowManager.LayoutParams attrs = dialog.getWindow().getAttributes();
         attrs.setTitle("GlobalActionsDialogLite");
         attrs.layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        final boolean customPowerMenu =
-                YasPowerMenuHost.isCustomStyle(YasKacaState.powerMenuConfig.getStyle());
+        final String pmStyle = YasKacaState.powerMenuConfig.getStyle();
+        final boolean customPowerMenu = YasPowerMenuHost.isCustomStyle(pmStyle);
         if (customPowerMenu) {
             attrs.dimAmount = 0f;
             if (!YasKacaState.blurDisabled) {
                 attrs.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
-                attrs.setBlurBehindRadius(mContext.getResources().getDimensionPixelSize(
-                        com.android.systemui.res.R.dimen.global_actions_blur_radius));
+                final int blurPx =
+                        com.android.systemui.yasvara.theme.YasPowerMenuStyles.IOS27.equals(pmStyle)
+                                // Exact iOS 27 SBUIPowerDownView::createDimmingBackdropViewWithFrame:
+                                // inputRadius = 200.0 / displayScale (66.67 pt -> 200 px) driven by
+                                // Pure-Rust Kaca Vulkan 1.3 multi-pass 4-level pyramid!
+                                ? Math.min(200, Math.round(66.67f
+                                        * mContext.getResources().getDisplayMetrics().density))
+                                : mContext.getResources().getDimensionPixelSize(
+                                        com.android.systemui.res.R.dimen.global_actions_blur_radius);
+                attrs.setBlurBehindRadius(blurPx);
             }
         }
         dialog.getWindow().setAttributes(attrs);
@@ -3056,7 +3064,7 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
         private ListPopupWindow mOverflowPopup;
         private float mInitialWindowDimAmount;
         private final boolean mShowBlur;
-        private final int mBlurRadius;
+        private int mBlurRadius;
 
         private final OnBackInvokedCallback mOnBackInvokedCallback;
 
@@ -3178,6 +3186,10 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
                 @NonNull YasPowerMenuCallbacks callbacks) {
             mYasPowerMenuStyle = style;
             mYasPowerMenuCallbacks = callbacks;
+            if (com.android.systemui.yasvara.theme.YasPowerMenuStyles.IOS27.equals(style)) {
+                mBlurRadius = Math.min(200, Math.round(
+                        66.67f * mContext.getResources().getDisplayMetrics().density));
+            }
         }
 
         @NonNull
@@ -3579,7 +3591,12 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
         }
 
         private void setBlurRadius(int blurRadius) {
-            if (mShowBlur && mCurrentDialog != null) {
+            final boolean forceIos27Blur =
+                    com.android.systemui.yasvara.theme.YasPowerMenuStyles.IOS27.equals(
+                            mYasPowerMenuStyle) && !YasKacaState.blurDisabled;
+            if ((mShowBlur || forceIos27Blur) && mCurrentDialog != null
+                    && mCurrentDialog.getWindow() != null
+                    && mCurrentDialog.getWindow().peekDecorView() != null) {
                 mCurrentDialog.getWindow().setBackgroundBlurRadius(blurRadius);
             }
         }

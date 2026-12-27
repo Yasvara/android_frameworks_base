@@ -438,6 +438,35 @@ class YasLightRevealRenderer {
     private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
     private val beamPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    // Yasvara: Cached unit-radius gradients + reusable Matrix for zero-alloc 120 Hz draw paths.
+    private val gradientMatrix = Matrix()
+    private val irisGradient =
+        RadialGradient(
+            0f,
+            0f,
+            1f,
+            intArrayOf(
+                Color.TRANSPARENT,
+                Color.TRANSPARENT,
+                Color.argb(215, 0, 0, 0),
+                Color.BLACK,
+            ),
+            floatArrayOf(0f, 0.84f, 0.96f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+    private val wakeBloomGradient =
+        RadialGradient(
+            0f,
+            0f,
+            1f,
+            intArrayOf(
+                Color.TRANSPARENT,
+                Color.argb(64, 0, 0, 0),
+                Color.BLACK,
+            ),
+            floatArrayOf(0f, 0.72f, 1f),
+            Shader.TileMode.CLAMP,
+        )
 
     /**
      * Draws custom morph if configured and active; returns `true` if handled, `false` to run stock
@@ -501,20 +530,11 @@ class YasLightRevealRenderer {
         val maxR = kotlin.math.hypot(cx.toDouble(), cy.toDouble()).toFloat() * 1.06f
         val t = if (opening) 1f - (1f - amount) * (1f - amount) else amount * amount
         val r = (maxR * t).coerceAtLeast(1f)
-        glowPaint.shader =
-            RadialGradient(
-                cx,
-                cy,
-                r,
-                intArrayOf(
-                    Color.TRANSPARENT,
-                    Color.TRANSPARENT,
-                    Color.argb(215, 0, 0, 0),
-                    Color.BLACK,
-                ),
-                floatArrayOf(0f, 0.84f, 0.96f, 1f),
-                Shader.TileMode.CLAMP,
-            )
+        gradientMatrix.setScale(r, r)
+        gradientMatrix.postTranslate(cx, cy)
+        irisGradient.setLocalMatrix(gradientMatrix)
+        glowPaint.alpha = 255
+        glowPaint.shader = irisGradient
         canvas.drawRect(0f, 0f, w, h, glowPaint)
         val rimA = (sin(amount * PI).toFloat() * 110f).toInt().coerceIn(0, 110)
         if (rimA > 4) {
@@ -609,20 +629,13 @@ class YasLightRevealRenderer {
         val maxR = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
         val r = (maxR * amount).coerceAtLeast(1f)
         val edgeAlpha = ((1f - amount) * 255f).toInt().coerceIn(0, 255)
-        glowPaint.shader =
-            RadialGradient(
-                originX,
-                originY,
-                r,
-                intArrayOf(
-                    Color.TRANSPARENT,
-                    Color.argb((edgeAlpha * 0.25f).toInt(), 0, 0, 0),
-                    Color.argb(edgeAlpha, 0, 0, 0),
-                ),
-                floatArrayOf(0f, 0.72f, 1f),
-                Shader.TileMode.CLAMP,
-            )
+        gradientMatrix.setScale(r, r)
+        gradientMatrix.postTranslate(originX, originY)
+        wakeBloomGradient.setLocalMatrix(gradientMatrix)
+        glowPaint.alpha = edgeAlpha
+        glowPaint.shader = wakeBloomGradient
         canvas.drawRect(0f, 0f, w, h, glowPaint)
+        glowPaint.alpha = 255
     }
 }
 
@@ -681,6 +694,19 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
     private val flarePath = Path()
     private val arcRect = RectF()
     private val hsvBuf = FloatArray(3)
+    // Yasvara: Cached shaders & scratch arrays to avoid per-frame allocations at 120 Hz.
+    private val auroraHaloColors = IntArray(4)
+    private val auroraSweepColors = IntArray(5)
+    private var cachedSweepGradient: SweepGradient? = null
+    private var cachedSweepCx = Float.NaN
+    private var cachedSweepCy = Float.NaN
+    private var cachedSweepC1 = 0
+    private var cachedSweepC2 = 0
+    private var cachedSweepC3 = 0
+    private var cachedHaloGradient: RadialGradient? = null
+    private var cachedHaloC1 = 0
+    private var cachedHaloC2 = 0
+    private val haloMatrix = Matrix()
 
     private val animator =
         ValueAnimator.ofFloat(0f, 1f).apply {
@@ -788,13 +814,32 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
         Thread {
             val bmp =
                 runCatching {
-                    context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
+                    val uri = Uri.parse(uriStr)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, bounds)
+                    }
+                    var sample = 1
+                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                    while (maxDim > 0 && maxDim / sample > 512) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)
                     }
                 }.onFailure { Log.w("YasUdfps", "Custom icon load failed: $uriStr", it) }.getOrNull()
-            if (loadedUri == uriStr) {
-                customBitmap = bmp
-                postInvalidate()
+            post {
+                if (loadedUri == uriStr) {
+                    val prev = customBitmap
+                    customBitmap = bmp
+                    invalidate()
+                    if (prev != null && prev !== bmp && !prev.isRecycled) {
+                        prev.recycle()
+                    }
+                } else if (bmp != null && !bmp.isRecycled) {
+                    bmp.recycle()
+                }
             }
         }.start()
     }
@@ -899,14 +944,11 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
                 canvas.drawCircle(cx, cy, r * 0.80f, strokePaint)
                 strokePaint.strokeWidth = 1.85f * density
                 strokePaint.color = argbWithAlpha(base, aodAlpha)
-                val scales = floatArrayOf(0.58f, 0.40f, 0.23f)
-                val starts = floatArrayOf(-150f, -162f, -145f)
-                val sweeps = floatArrayOf(120f, 144f, 110f)
-                for (i in scales.indices) {
-                    val ri = r * scales[i]
+                for (i in PRISM_SCALES.indices) {
+                    val ri = r * PRISM_SCALES[i]
                     arcRect.set(cx - ri, cy - ri, cx + ri, cy + ri)
-                    canvas.drawArc(arcRect, starts[i], sweeps[i], false, strokePaint)
-                    canvas.drawArc(arcRect, starts[i] + 180f, sweeps[i] * 0.86f, false, strokePaint)
+                    canvas.drawArc(arcRect, PRISM_STARTS[i], PRISM_SWEEPS[i], false, strokePaint)
+                    canvas.drawArc(arcRect, PRISM_STARTS[i] + 180f, PRISM_SWEEPS[i] * 0.86f, false, strokePaint)
                 }
                 fillPaint.color = argbWithAlpha(base, aodAlpha)
                 canvas.drawCircle(cx, cy, r * 0.085f, fillPaint)
@@ -940,14 +982,11 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
                         defaultPrimary = if (aodMode) Color.rgb(224, 242, 254) else Color.rgb(56, 189, 248),
                         defaultSecondary = if (aodMode) Color.rgb(243, 232, 255) else Color.rgb(232, 121, 249),
                     )
-                val ringCounts = intArrayOf(12, 8, 5)
-                val ringRadii = floatArrayOf(0.82f, 0.54f, 0.27f)
-                val dotSizes = floatArrayOf(0.068f, 0.062f, 0.056f)
-                for (ring in ringCounts.indices) {
+                for (ring in DOT_RING_COUNTS.indices) {
                     fillPaint.color = argbWithAlpha(if (ring % 2 == 0) cyan else violet, aodAlpha)
-                    val rr = r * ringRadii[ring]
-                    val dr = r * dotSizes[ring]
-                    val count = ringCounts[ring]
+                    val rr = r * DOT_RING_RADII[ring]
+                    val dr = r * DOT_SIZES[ring]
+                    val count = DOT_RING_COUNTS[ring]
                     for (i in 0 until count) {
                         val ang = (i * (360.0 / count) - 90.0) * PI / 180.0
                         canvas.drawCircle(
@@ -966,11 +1005,9 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
                     if (customIconTint != 0) argbWithAlpha(customIconTint, aodAlpha)
                     else if (aodMode) Color.argb(220, 167, 243, 208)
                     else Color.rgb(80, 255, 190)
-                val scales = floatArrayOf(0.95f, 0.64f, 0.34f)
-                val widths = floatArrayOf(2.1f, 1.7f, 1.5f)
-                for (sIdx in scales.indices) {
+                for (sIdx in HEX_SCALES.indices) {
                     hexPath.reset()
-                    val hr = r * scales[sIdx]
+                    val hr = r * HEX_SCALES[sIdx]
                     for (i in 0 until 6) {
                         val ang = (i * 60.0 - 30.0) * PI / 180.0
                         val px = cx + (hr * cos(ang)).toFloat()
@@ -978,7 +1015,7 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
                         if (i == 0) hexPath.moveTo(px, py) else hexPath.lineTo(px, py)
                     }
                     hexPath.close()
-                    strokePaint.strokeWidth = widths[sIdx] * density
+                    strokePaint.strokeWidth = HEX_WIDTHS[sIdx] * density
                     strokePaint.color = if (sIdx == 1) argbWithAlpha(mint, 175) else mint
                     canvas.drawPath(hexPath, strokePaint)
                 }
@@ -1055,29 +1092,46 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
             "aurora_bloom" -> {
                 val (c1, c2) = resolvePalette(Color.rgb(56, 189, 248), Color.rgb(192, 132, 252))
                 val c3 = Color.rgb(52, 211, 153)
-                // 1. Volumetric radial bloom halo
-                val haloR = (r * (1.85f + 0.55f * breathe)).coerceAtMost(reach)
+                // 1. Volumetric radial bloom halo (cached unit gradient + scale/translate matrix)
+                val haloR = (r * (1.85f + 0.55f * breathe)).coerceAtMost(reach).coerceAtLeast(1f)
+                var haloGrad = cachedHaloGradient
+                if (haloGrad == null || cachedHaloC1 != c1 || cachedHaloC2 != c2) {
+                    auroraHaloColors[0] = argbWithAlpha(Color.WHITE, 130)
+                    auroraHaloColors[1] = argbWithAlpha(c1, 145)
+                    auroraHaloColors[2] = argbWithAlpha(c2, 72)
+                    auroraHaloColors[3] = Color.TRANSPARENT
+                    haloGrad = RadialGradient(0f, 0f, 1f, auroraHaloColors, AURORA_HALO_STOPS, Shader.TileMode.CLAMP)
+                    cachedHaloGradient = haloGrad
+                    cachedHaloC1 = c1
+                    cachedHaloC2 = c2
+                }
+                haloMatrix.setScale(haloR, haloR)
+                haloMatrix.postTranslate(cx, cy)
+                haloGrad.setLocalMatrix(haloMatrix)
                 shaderPaint.style = Paint.Style.FILL
-                shaderPaint.shader = RadialGradient(
-                    cx, cy, haloR,
-                    intArrayOf(
-                        argbWithAlpha(Color.WHITE, (130 * energy).toInt()),
-                        argbWithAlpha(c1, (145 * energy).toInt()),
-                        argbWithAlpha(c2, (72 * energy).toInt()),
-                        Color.TRANSPARENT,
-                    ),
-                    floatArrayOf(0f, 0.34f, 0.68f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
+                shaderPaint.alpha = (255f * energy).toInt().coerceIn(0, 255)
+                shaderPaint.shader = haloGrad
                 canvas.drawCircle(cx, cy, haloR, shaderPaint)
 
-                // 2. Rotating prismatic SweepGradient plasma ring (soft glow + crisp core)
+                // 2. Rotating prismatic SweepGradient plasma ring (cached per center/palette)
                 val ringR = (r * (1.18f + 0.16f * breathe)).coerceAtMost(reach * 0.85f)
-                val sweep = SweepGradient(
-                    cx, cy,
-                    intArrayOf(c1, c2, Color.WHITE, c3, c1),
-                    floatArrayOf(0f, 0.28f, 0.52f, 0.76f, 1f),
-                )
+                var sweep = cachedSweepGradient
+                if (sweep == null || cachedSweepCx != cx || cachedSweepCy != cy ||
+                    cachedSweepC1 != c1 || cachedSweepC2 != c2 || cachedSweepC3 != c3
+                ) {
+                    auroraSweepColors[0] = c1
+                    auroraSweepColors[1] = c2
+                    auroraSweepColors[2] = Color.WHITE
+                    auroraSweepColors[3] = c3
+                    auroraSweepColors[4] = c1
+                    sweep = SweepGradient(cx, cy, auroraSweepColors, AURORA_SWEEP_STOPS)
+                    cachedSweepGradient = sweep
+                    cachedSweepCx = cx
+                    cachedSweepCy = cy
+                    cachedSweepC1 = c1
+                    cachedSweepC2 = c2
+                    cachedSweepC3 = c3
+                }
                 shaderMatrix.setRotate(p * 360f, cx, cy)
                 sweep.setLocalMatrix(shaderMatrix)
                 shaderPaint.style = Paint.Style.STROKE
@@ -1389,6 +1443,17 @@ class YasUdfpsOverlayView @JvmOverloads constructor(
     }
 
     companion object {
+        private val PRISM_SCALES = floatArrayOf(0.58f, 0.40f, 0.23f)
+        private val PRISM_STARTS = floatArrayOf(-150f, -162f, -145f)
+        private val PRISM_SWEEPS = floatArrayOf(120f, 144f, 110f)
+        private val DOT_RING_COUNTS = intArrayOf(12, 8, 5)
+        private val DOT_RING_RADII = floatArrayOf(0.82f, 0.54f, 0.27f)
+        private val DOT_SIZES = floatArrayOf(0.068f, 0.062f, 0.056f)
+        private val HEX_SCALES = floatArrayOf(0.95f, 0.64f, 0.34f)
+        private val HEX_WIDTHS = floatArrayOf(2.1f, 1.7f, 1.5f)
+        private val AURORA_HALO_STOPS = floatArrayOf(0f, 0.34f, 0.68f, 1f)
+        private val AURORA_SWEEP_STOPS = floatArrayOf(0f, 0.28f, 0.52f, 0.76f, 1f)
+
         fun iconTintColor(style: String): Int? =
             when (style) {
                 "prism_ridges" -> Color.WHITE

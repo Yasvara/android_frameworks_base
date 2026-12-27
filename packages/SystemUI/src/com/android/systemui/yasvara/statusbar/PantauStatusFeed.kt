@@ -55,8 +55,10 @@ internal object PantauStatusFeed {
     private const val TAG = "PantauStatus"
     private const val SERVICE = "yasvara.pantau"
     private const val INTERVAL_MS = 1000L
+    private const val POWER_FALLBACK_INTERVAL_MS = 3_000L
     private const val WAKE_TIMEOUT_MS = 800L
     private const val WAKE_BACKOFF_MS = 5_000L
+    private val BATTERY_FILTER = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
 
     private const val MAGIC = 0x31544E50
     private const val VERSION = 2
@@ -93,6 +95,7 @@ internal object PantauStatusFeed {
     private var fbRx = -1L
     private var fbTx = -1L
     private var fbTimeMs = 0L
+    private var lastPowerFallbackMs = 0L
 
     private val tick =
         object : Runnable {
@@ -319,21 +322,28 @@ internal object PantauStatusFeed {
             netFresh = true
         }
         var powerMw = lastSample?.powerMw ?: 0
-        var powerFresh = false
+        var powerFresh = lastSample?.powerFresh ?: false
         if (mask and MASK_POWER != 0L) {
-            val sticky =
-                runCatching {
-                    ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                }.getOrNull()
-            val mv = sticky?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
-            val ua =
-                ctx.getSystemService(BatteryManager::class.java)
-                    ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
-                    ?: 0
-            if (mv > 0) {
-                powerMw = ((abs(ua.toLong()) * mv) / 1_000_000L).toInt().coerceAtLeast(0)
-                powerFresh = true
+            if (lastPowerFallbackMs == 0L || now - lastPowerFallbackMs >= POWER_FALLBACK_INTERVAL_MS) {
+                lastPowerFallbackMs = now
+                val sticky =
+                    runCatching {
+                        ctx.registerReceiver(null, BATTERY_FILTER)
+                    }.getOrNull()
+                val mv = sticky?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
+                val ua =
+                    ctx.getSystemService(BatteryManager::class.java)
+                        ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                        ?: 0
+                if (mv > 0) {
+                    powerMw = ((abs(ua.toLong()) * mv) / 1_000_000L).toInt().coerceAtLeast(0)
+                    powerFresh = true
+                } else {
+                    powerFresh = false
+                }
             }
+        } else {
+            powerFresh = false
         }
         return Sample(rxBps, txBps, powerMw, netFresh, powerFresh)
     }

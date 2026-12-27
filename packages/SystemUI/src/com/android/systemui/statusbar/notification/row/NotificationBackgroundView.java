@@ -187,7 +187,19 @@ public class NotificationBackgroundView extends View implements Dumpable,
         YasKacaState.removeStateChangeListener(mKacaStateListener);
         detachBlurPreDraw();
         YasKacaState.INSTANCE.removeSuppressShadeGlassListener(mSuppressGlassListener);
+        if (mOnAttachStateChangeListener != null) {
+            removeOnAttachStateChangeListener(mOnAttachStateChangeListener);
+            mOnAttachStateChangeListener = null;
+        }
         applyBlurDrawableState(false, 0, 0);
+        if (mBackgroundBlurDrawable != null) {
+            mBackgroundBlurDrawable.setVisible(false /* visible */, false /* restart */);
+            mBackgroundBlurDrawable.setCallback(null);
+            mBackgroundBlurDrawable = null;
+            mAppliedBlurRadius = -1;
+            mAppliedBlurAlpha = -1;
+            mAppliedBlurVisible = false;
+        }
         if (mBlurDrawable != null) {
             // Setting the blur drawable to invisible so that BackgroundBlurDrawable.Aggregator
             // stops holding a reference to this drawable in order to be garbage collected.
@@ -267,6 +279,10 @@ public class NotificationBackgroundView extends View implements Dumpable,
         } else if (YasKacaState.shadeBlurRadius > 0) {
             // Match shade radius so SkiaRenderEngine reuses the backdrop pyramid (0 extra pass).
             targetRadius = YasKacaState.shadeBlurRadius;
+        } else if (isIos27Style()) {
+            // iOS 27 CoverSheet keeps full-window blur = 0 while notifications float directly over
+            // the crisp Lock Screen wallpaper; use standalone frosted LockScreenNotificationsRecipe.
+            targetRadius = mDefaultBlurRadius;
         } else if (YasKacaState.isBackdropActive && YasKacaState.isShadeExpanding) {
             // Avoid 0 -> 25dp -> 1px flash on the first touch frame of pulling down the shade.
             targetRadius = 0;
@@ -282,11 +298,16 @@ public class NotificationBackgroundView extends View implements Dumpable,
             return;
         }
         if (visible) {
-            if (mAppliedBlurRadius != radius) {
+            final boolean radiusChanged = !mAppliedBlurVisible
+                    || radius == 0 || Math.abs(mAppliedBlurRadius - radius) >= 4;
+            if (radiusChanged && mAppliedBlurRadius != radius) {
                 mBackgroundBlurDrawable.setBlurRadius(radius);
                 mAppliedBlurRadius = radius;
             }
-            if (mAppliedBlurAlpha != alphaInt) {
+            final boolean alphaChanged = !mAppliedBlurVisible
+                    || alphaInt == 0 || alphaInt == 255
+                    || Math.abs(mAppliedBlurAlpha - alphaInt) >= 8;
+            if (alphaChanged && mAppliedBlurAlpha != alphaInt) {
                 mBackgroundBlurDrawable.setAlpha(alphaInt);
                 mAppliedBlurAlpha = alphaInt;
             }
@@ -344,6 +365,10 @@ public class NotificationBackgroundView extends View implements Dumpable,
 
     private boolean isColorOsStyle() {
         return "coloros".equals(YasKacaState.qsConfig.getStyle());
+    }
+
+    private boolean isIos27Style() {
+        return "ios27".equals(YasKacaState.qsConfig.getStyle());
     }
 
     private boolean isDarkTheme() {
@@ -760,6 +785,12 @@ public class NotificationBackgroundView extends View implements Dumpable,
             // keep the hardware blur layer transparent so it does not muddy the AGSL tint.
             return Color.TRANSPARENT;
         }
+        if (isIos27Style()) {
+            // Baked iOS 27 LockScreenNotificationsRecipe (EXACT_GLASS_RECIPES.md §2.7): legible
+            // frosted fill so white/dark notification text stays crisp over bright wallpapers.
+            final int iosFill = isDarkTheme() ? 0x8012151C : 0xADF5F7FA;
+            return iosFill;
+        }
         // Keep a subtle translucent tint (~11%, matching QS glass tiles) so Kaca's refractive
         // bevel, CIE dispersion, and dual-lobe specular rim shine crisply on every notification.
         final int cappedAlpha = Math.min(Color.alpha(color), 28);
@@ -1028,19 +1059,24 @@ public class NotificationBackgroundView extends View implements Dumpable,
         final boolean isCustomSkin = YasKacaState.qsConfig.isCustomSkinActive();
         final boolean isColorOs = isColorOsStyle();
         final boolean isHyperOs = "hyperos4".equals(YasKacaState.qsConfig.getStyle());
+        final boolean isIos27 = isIos27Style();
         final boolean isChildInGroup =
                 (getParent() instanceof ExpandableNotificationRow row) && row.isChildInGroup();
         final float density = getResources().getDisplayMetrics().density;
-        final float targetOuterR = 24f * density;
+        // Baked NCNotificationShortLookView (0x22618e99c): uniform 23.5pt (~24.5dp) outer corners.
+        final float targetOuterR = (isIos27 ? 24.5f : 24f) * density;
         if (isCustomSkin) {
             final float scale = mDefaultCornerRadius > 0f ? (targetOuterR / mDefaultCornerRadius) : 1f;
             for (int i = 0; i < mCornerRadii.length; i++) {
                 final float r = mCornerRadii[i];
                 if (r <= 0.5f) {
-                    mYasSkinCornerRadii[i] = isHyperOs ? targetOuterR : 0f;
+                    mYasSkinCornerRadii[i] =
+                            (isHyperOs || (isIos27 && !isChildInGroup)) ? targetOuterR : 0f;
                 } else if (r <= mSmallCornerRadius + 0.5f) {
                     mYasSkinCornerRadii[i] =
-                            ((isColorOs && !isChildInGroup) || isHyperOs) ? targetOuterR : r;
+                            (((isColorOs || isIos27) && !isChildInGroup) || isHyperOs)
+                                    ? targetOuterR
+                                    : r;
                 } else {
                     mYasSkinCornerRadii[i] = r * scale;
                 }

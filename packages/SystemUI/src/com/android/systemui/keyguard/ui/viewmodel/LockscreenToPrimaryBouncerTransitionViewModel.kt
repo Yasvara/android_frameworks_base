@@ -89,7 +89,15 @@ constructor(private val blurConfig: BlurConfig, animationFlow: KeyguardTransitio
         } else {
             transitionAnimation.sharedFlowWithShade(
                 duration = 200.milliseconds,
-                onStep = { step, isShadeExpanded -> if (isShadeExpanded) 1f else 1f - step },
+                onStep = { step, isShadeExpanded ->
+                    if (isShadeExpanded) {
+                        1f
+                    } else if (com.android.systemui.yasvara.skin.YasBouncerHost.isCustomBouncerActive) {
+                        (1f - step * 1.8f).coerceIn(0f, 1f)
+                    } else {
+                        1f - step
+                    }
+                },
                 onFinish = { isShadeExpanded -> if (isShadeExpanded) 1f else 0f },
             )
         }

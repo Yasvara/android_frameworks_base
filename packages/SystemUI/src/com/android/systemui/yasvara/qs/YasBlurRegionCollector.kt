@@ -66,6 +66,7 @@ class YasBlurRegionCollector(
     private var preDrawAttached = false
     private var suppressListenerAttached = false
     private var hadAnyVisibleEntry = false
+    private var lastSyncedHostOk = false
     private var dirty = true
     private var generation = 0L
 
@@ -203,6 +204,12 @@ class YasBlurRegionCollector(
             return
         }
         val hostOk = isHostVisible()
+        // Fast O(1) exit when shade/host is hidden and already flushed to 0 visible regions:
+        // prevents 120 Hz OnPreDrawListener lambda loops during unrelated screen redraws.
+        if (!dirty && !hostOk && !lastSyncedHostOk && !hadAnyVisibleEntry) {
+            return
+        }
+        lastSyncedHostOk = hostOk
         val rawHostAlpha = if (hostOk) hostAlphaProvider() else 0f
         val hostAlpha = if (rawHostAlpha.isFinite()) rawHostAlpha.coerceIn(0f, 1f) else 0f
         val radius = if (hostOk) currentGlassRadius(hostAlpha) else 0
@@ -238,11 +245,23 @@ class YasBlurRegionCollector(
         alphaInt: Int,
     ) {
         if (show) {
-            if (entry.appliedRadius != radius) {
+            // Quantize radius (4px step) & alpha (8-step except 0/255 endpoints) so 120 Hz
+            // pull/scroll animations don't trigger redundant BackgroundBlurDrawable invalidations
+            // and RenderNode re-recordings on all 20+ tiles every 8.3ms frame.
+            val radiusChanged =
+                !entry.appliedVisible ||
+                    radius == 0 ||
+                    kotlin.math.abs(entry.appliedRadius - radius) >= 4
+            if (radiusChanged && entry.appliedRadius != radius) {
                 entry.drawable.setBlurRadius(radius)
                 entry.appliedRadius = radius
             }
-            if (entry.appliedAlpha != alphaInt) {
+            val alphaChanged =
+                !entry.appliedVisible ||
+                    alphaInt == 0 ||
+                    alphaInt == 255 ||
+                    kotlin.math.abs(entry.appliedAlpha - alphaInt) >= 2
+            if (alphaChanged && entry.appliedAlpha != alphaInt) {
                 entry.drawable.alpha = alphaInt
                 entry.appliedAlpha = alphaInt
             }

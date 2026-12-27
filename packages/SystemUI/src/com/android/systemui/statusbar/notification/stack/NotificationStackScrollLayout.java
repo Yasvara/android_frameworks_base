@@ -1616,7 +1616,9 @@ public class NotificationStackScrollLayout
         }
 
         mYasTransformsActive = true;
-        final boolean isColorOs = "coloros".equals(YasKacaState.qsConfig.getStyle());
+        final String skinStyle = YasKacaState.qsConfig.getStyle();
+        final boolean isColorOs = "coloros".equals(skinStyle);
+        final boolean isIos27 = "ios27".equals(skinStyle);
         final boolean isRtl = isLayoutRtl();
         final float density = getResources().getDisplayMetrics().density;
         final int numChildren = getChildCount();
@@ -1641,7 +1643,16 @@ public class NotificationStackScrollLayout
             float tyOffset = 0f;
 
             if (pullP < 0.999f) {
-                if (isColorOs) {
+                if (isIos27) {
+                    // Exact baked iOS 27 CoverSheet CrossFadeOnTouchUp (0x226709238):
+                    // zero HyperOS horizontal zoom — notifications ride straight down inside the
+                    // CoverSheet curtain and cross-fade in smoothly over the final 0.68..1.00!
+                    scale = 1f;
+                    tx = 0f;
+                    tyOffset = -(1f - pullP) * Math.max(getHeight(), 1);
+                    final float aT = MathUtils.constrain((pullP - 0.68f) / 0.32f, 0f, 1f);
+                    alpha = aT * aT * (3f - 2f * aT);
+                } else if (isColorOs) {
                     // ColorOS 16: center-top staggered cascade (scale 0.85 - 0.08*i -> 1.0)
                     final float stagger = Math.min(visIdx * 0.045f, 0.36f);
                     final float raw = MathUtils.constrain(

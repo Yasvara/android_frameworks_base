@@ -24,6 +24,7 @@ import kotlin.math.sin
 import org.json.JSONObject
 import org.yasvara.clocks.designs.BubbleDesign
 import org.yasvara.clocks.designs.GlassStretchDesign
+import org.yasvara.clocks.designs.Ios27GlassClockDesign
 
 /** Draws one face of a [ClockDesign]: the large one, or the small one above notifications. */
 @SuppressLint("ViewConstructor")
@@ -188,6 +189,8 @@ class ClockFaceView(
     private var previous: ClockTime? = null
     private var change = 1f
     private val density = resources.displayMetrics.density
+    private val scratchScreenLoc = IntArray(2)
+    private val backdropListener: () -> Unit = { postInvalidateOnAnimation() }
 
     private val changeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = CHANGE_MS
@@ -555,18 +558,34 @@ class ClockFaceView(
         viewW: Float,
         viewH: Float,
     ) {
+        val dispW = resources.displayMetrics.widthPixels.toFloat().coerceAtLeast(1f)
+        val dispH = resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(1f)
+        if (targetDesign === Ios27GlassClockDesign) {
+            getLocationOnScreen(scratchScreenLoc)
+        }
         if (!isLarge) {
+            val drawFrame =
+                if (targetDesign === Ios27GlassClockDesign) {
+                    frame.withScreenOrigin(
+                        scratchScreenLoc[0].toFloat(),
+                        scratchScreenLoc[1].toFloat(),
+                        dispW,
+                        dispH,
+                    )
+                } else {
+                    frame
+                }
             if (targetDesign.preserveCircleAspect) {
                 val (compX, compY) = circleAspectCompensation()
                 if (compX != 1f || compY != 1f) {
                     canvas.save()
                     canvas.scale(compX, compY, viewW * 0.5f, viewH * 0.5f)
-                    targetDesign.drawSmall(canvas, frame, viewW, viewH)
+                    targetDesign.drawSmall(canvas, drawFrame, viewW, viewH)
                     canvas.restore()
                     return
                 }
             }
-            targetDesign.drawSmall(canvas, frame, viewW, viewH)
+            targetDesign.drawSmall(canvas, drawFrame, viewW, viewH)
             return
         }
         val aspect =
@@ -579,6 +598,17 @@ class ClockFaceView(
             Align.END -> viewW - boxW
         }
         val top = (viewH - boxH) * 0.5f
+        val drawFrame =
+            if (targetDesign === Ios27GlassClockDesign) {
+                frame.withScreenOrigin(
+                    scratchScreenLoc[0] + left,
+                    scratchScreenLoc[1] + top,
+                    dispW,
+                    dispH,
+                )
+            } else {
+                frame
+            }
         canvas.save()
         if (targetDesign.preserveCircleAspect) {
             val (compX, compY) = circleAspectCompensation()
@@ -587,7 +617,7 @@ class ClockFaceView(
             }
         }
         canvas.translate(left, top)
-        targetDesign.drawLarge(canvas, frame, boxW, boxH)
+        targetDesign.drawLarge(canvas, drawFrame, boxW, boxH)
         canvas.restore()
     }
 
@@ -634,6 +664,7 @@ class ClockFaceView(
             frame.style.aod == AodLook.OUTLINE &&
                 design !== GlassStretchDesign &&
                 design !== BubbleDesign &&
+                design !== Ios27GlassClockDesign &&
                 smooth > 0.01f &&
                 smooth < 0.99f
         ) {
@@ -662,8 +693,16 @@ class ClockFaceView(
         canvas.restore()
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (design === Ios27GlassClockDesign) {
+            Ios27ClockBackdrop.addListener(backdropListener)
+        }
+    }
+
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        Ios27ClockBackdrop.removeListener(backdropListener)
         changeAnimator.cancel()
         dozeAnimator?.cancel()
         dozeAnimator = null
