@@ -544,79 +544,94 @@ class SnapshotPersistQueue {
             // SPEC-0060: Zero-GC native AHardwareBuffer -> Rust NEON -> libjpeg fast path.
             // Falls back cleanly to Java if PNG high-res flag is enabled, buffer is protected,
             // or Gralloc cannot CPU-map the buffer directly.
-            final HardwareBuffer srcHwBuf = mSnapshot.getHardwareBuffer();
-            if (srcHwBuf != null && !Flags.onlyCacheLowResTaskSnapshot()
-                    && !TaskSnapshotConvertUtil.mustPersistByHardwareRender(mSnapshot)) {
-                final boolean needLowResFile = mLowResSnapshotConsumer != null
-                        || mPersistInfoProvider.enableLowResSnapshots();
-                final boolean needLowResHwBuf = mLowResSnapshotConsumer != null
-                        && mKnownLowResSnapshot == null;
-                final String highResPath = mPersistInfoProvider
-                        .getHighResolutionBitmapFile(mId, mUserId).getAbsolutePath();
-                final String lowResPath = needLowResFile
-                        ? mPersistInfoProvider
-                                .getLowResolutionBitmapFile(mId, mUserId).getAbsolutePath()
-                        : null;
-                final int[] status = new int[1];
-                final HardwareBuffer lowResHwBuf = nativePersistBuffer(
-                        srcHwBuf, highResPath, lowResPath,
-                        mPersistInfoProvider.lowResScaleFactor(),
-                        COMPRESS_QUALITY, needLowResHwBuf, status);
-                if (status[0] != NATIVE_PERSIST_FALLBACK) {
-                    final boolean ok = (status[0] == NATIVE_PERSIST_OK);
-                    if (mLowResSnapshotConsumer != null) {
-                        mLowResSnapshotConsumer.accept(new LowResSnapshotSupplier() {
-                            @Override
-                            public TaskSnapshot getLowResSnapshot() {
-                                if (!ok) {
-                                    abort();
-                                    return null;
+            // TaskSnapshot.getHardwareBuffer() is deprecated and returns null in Android 17;
+            // obtain a ref-counted HardwareBuffer via wrapToBitmap() and close it in finally.
+            final Bitmap wrappedHw = !Flags.onlyCacheLowResTaskSnapshot()
+                    && !TaskSnapshotConvertUtil.mustPersistByHardwareRender(mSnapshot)
+                    ? mSnapshot.wrapToBitmap()
+                    : null;
+            final HardwareBuffer srcHwBuf =
+                    wrappedHw != null ? wrappedHw.getHardwareBuffer() : null;
+            if (wrappedHw != null) {
+                wrappedHw.recycle();
+            }
+            if (srcHwBuf != null) {
+                try {
+                    final boolean needLowResFile = mLowResSnapshotConsumer != null
+                            || mPersistInfoProvider.enableLowResSnapshots();
+                    final boolean needLowResHwBuf = mLowResSnapshotConsumer != null
+                            && mKnownLowResSnapshot == null;
+                    final String highResPath = mPersistInfoProvider
+                            .getHighResolutionBitmapFile(mId, mUserId).getAbsolutePath();
+                    final String lowResPath = needLowResFile
+                            ? mPersistInfoProvider
+                                    .getLowResolutionBitmapFile(mId, mUserId).getAbsolutePath()
+                            : null;
+                    final int[] status = new int[1];
+                    final HardwareBuffer lowResHwBuf = nativePersistBuffer(
+                            srcHwBuf, highResPath, lowResPath,
+                            mPersistInfoProvider.lowResScaleFactor(),
+                            COMPRESS_QUALITY, needLowResHwBuf, status);
+                    if (status[0] != NATIVE_PERSIST_FALLBACK) {
+                        final boolean ok = (status[0] == NATIVE_PERSIST_OK);
+                        if (mLowResSnapshotConsumer != null) {
+                            mLowResSnapshotConsumer.accept(new LowResSnapshotSupplier() {
+                                @Override
+                                public TaskSnapshot getLowResSnapshot() {
+                                    if (!ok) {
+                                        abort();
+                                        return null;
+                                    }
+                                    if (mKnownLowResSnapshot != null) {
+                                        if (lowResHwBuf != null && !lowResHwBuf.isClosed()) {
+                                            lowResHwBuf.close();
+                                        }
+                                        return mKnownLowResSnapshot;
+                                    }
+                                    if (lowResHwBuf == null) {
+                                        return null;
+                                    }
+                                    return new TaskSnapshot(
+                                            mSnapshot.getId(),
+                                            mSnapshot.getCaptureTime(),
+                                            mSnapshot.getTopActivityComponent(),
+                                            lowResHwBuf,
+                                            mSnapshot.getColorSpace(),
+                                            mSnapshot.getOrientation(),
+                                            mSnapshot.getRotation(),
+                                            mSnapshot.getTaskSize(),
+                                            mSnapshot.getContentInsets(),
+                                            mSnapshot.getLetterboxInsets(),
+                                            true /* isLowResolution */,
+                                            mSnapshot.isRealSnapshot(),
+                                            mSnapshot.getWindowingMode(),
+                                            mSnapshot.getAppearance(),
+                                            mSnapshot.isTranslucent(),
+                                            mSnapshot.hasImeSurface(),
+                                            mSnapshot.getUiMode(),
+                                            mSnapshot.getDensityDpi());
                                 }
-                                if (mKnownLowResSnapshot != null) {
+
+                                @Override
+                                public void abort() {
                                     if (lowResHwBuf != null && !lowResHwBuf.isClosed()) {
                                         lowResHwBuf.close();
                                     }
-                                    return mKnownLowResSnapshot;
+                                    removeKnownLowResSnapshot();
                                 }
-                                if (lowResHwBuf == null) {
-                                    return null;
-                                }
-                                return new TaskSnapshot(
-                                        mSnapshot.getId(),
-                                        mSnapshot.getCaptureTime(),
-                                        mSnapshot.getTopActivityComponent(),
-                                        lowResHwBuf,
-                                        mSnapshot.getColorSpace(),
-                                        mSnapshot.getOrientation(),
-                                        mSnapshot.getRotation(),
-                                        mSnapshot.getTaskSize(),
-                                        mSnapshot.getContentInsets(),
-                                        mSnapshot.getLetterboxInsets(),
-                                        true /* isLowResolution */,
-                                        mSnapshot.isRealSnapshot(),
-                                        mSnapshot.getWindowingMode(),
-                                        mSnapshot.getAppearance(),
-                                        mSnapshot.isTranslucent(),
-                                        mSnapshot.hasImeSurface(),
-                                        mSnapshot.getUiMode(),
-                                        mSnapshot.getDensityDpi());
+                            });
+                        } else {
+                            if (lowResHwBuf != null && !lowResHwBuf.isClosed()) {
+                                lowResHwBuf.close();
                             }
-
-                            @Override
-                            public void abort() {
-                                if (lowResHwBuf != null && !lowResHwBuf.isClosed()) {
-                                    lowResHwBuf.close();
-                                }
-                                removeKnownLowResSnapshot();
-                            }
-                        });
-                    } else {
-                        if (lowResHwBuf != null && !lowResHwBuf.isClosed()) {
-                            lowResHwBuf.close();
+                            removeKnownLowResSnapshot();
                         }
-                        removeKnownLowResSnapshot();
+                        return ok;
                     }
-                    return ok;
+                } finally {
+                    if (!srcHwBuf.isClosed()) {
+                        srcHwBuf.close();
+                    }
                 }
             }
 

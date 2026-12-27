@@ -46,4 +46,26 @@ public abstract class ContentProviderRecordInternal {
     void setHasExternalProcessHandles(boolean value) {
         mHasExternalProcessHandles = value;
     }
+
+    /** Yasvara Wave 4: Keep persistent Rust OOM graph edges synced on lazy provider host attach/detach. */
+    protected final void onHostProcessChanged(
+            @android.annotation.Nullable ProcessRecordInternal oldHost,
+            @android.annotation.Nullable ProcessRecordInternal newHost) {
+        if (oldHost == newHost) {
+            return;
+        }
+        for (int i = numberOfConnections() - 1; i >= 0; i--) {
+            final ContentProviderConnectionInternal conn = getConnectionsAt(i);
+            if (conn == null) {
+                continue;
+            }
+            final ProcessRecordInternal client = conn.getClient();
+            if (oldHost != null) {
+                OomAdjusterNative.onRemoveEdge(client, oldHost);
+            }
+            if (newHost != null) {
+                OomAdjusterNative.onAddEdge(client, newHost);
+            }
+        }
+    }
 }

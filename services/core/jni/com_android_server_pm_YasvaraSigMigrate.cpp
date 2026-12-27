@@ -14,7 +14,7 @@ namespace android {
 
 namespace {
 
-static jlong nativeEvaluateMigration(JNIEnv* /* env */, jclass /* clazz */, jint inputFlags) {
+static jlong nativeEvaluateMigration(jint inputFlags) {
     YasvaraSigMigrationDecision decision{};
     yasvara_sig_evaluate_migration(static_cast<uint32_t>(inputFlags), &decision);
     // Pack verdict (bits 0..3), reason_mask (bits 4..19), hardening_mask (bits 20..31) into jlong.

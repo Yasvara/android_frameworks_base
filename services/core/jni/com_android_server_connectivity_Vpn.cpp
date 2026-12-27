@@ -94,18 +94,22 @@ error:
 static int get_interface_name(char *name, int tun)
 {
     ifreq ifr4;
+    memset(&ifr4, 0, sizeof(ifr4));
     if (ioctl(tun, TUNGETIFF, &ifr4)) {
         ALOGE("Cannot get interface name: %s", strerror(errno));
         return SYSTEM_ERROR;
     }
-    strncpy(name, ifr4.ifr_name, IFNAMSIZ);
+    strncpy(name, ifr4.ifr_name, IFNAMSIZ - 1);
+    name[IFNAMSIZ - 1] = '\0';
     return 0;
 }
 
 static int get_interface_index(const char *name)
 {
     ifreq ifr4;
-    strncpy(ifr4.ifr_name, name, IFNAMSIZ);
+    memset(&ifr4, 0, sizeof(ifr4));
+    strncpy(ifr4.ifr_name, name, IFNAMSIZ - 1);
+    ifr4.ifr_name[IFNAMSIZ - 1] = '\0';
     if (ioctl(inet4, SIOGIFINDEX, &ifr4)) {
         ALOGE("Cannot get index of %s: %s", name, strerror(errno));
         return SYSTEM_ERROR;
@@ -115,6 +119,9 @@ static int get_interface_index(const char *name)
 
 static int set_addresses(const char *name, const char *addresses)
 {
+    if (name == nullptr || addresses == nullptr) {
+        return BAD_ARGUMENT;
+    }
     int index = get_interface_index(name);
     if (index < 0) {
         return index;
@@ -122,7 +129,8 @@ static int set_addresses(const char *name, const char *addresses)
 
     ifreq ifr4;
     memset(&ifr4, 0, sizeof(ifr4));
-    strncpy(ifr4.ifr_name, name, IFNAMSIZ);
+    strncpy(ifr4.ifr_name, name, IFNAMSIZ - 1);
+    ifr4.ifr_name[IFNAMSIZ - 1] = '\0';
     ifr4.ifr_addr.sa_family = AF_INET;
     ifr4.ifr_netmask.sa_family = AF_INET;
 
@@ -131,12 +139,13 @@ static int set_addresses(const char *name, const char *addresses)
     ifr6.ifr6_ifindex = index;
 
     char address[65];
-    int prefix;
-    int chars;
+    int prefix = -1;
+    int chars = 0;
     int count = 0;
 
-    while (sscanf(addresses, " %64[^/]/%d %n", address, &prefix, &chars) == 2) {
+    while (sscanf(addresses, " %64[^/]/%d %n", address, &prefix, &chars) == 2 && chars > 0) {
         addresses += chars;
+        chars = 0;
 
         if (strchr(address, ':')) {
             // Add an IPv6 address.
@@ -160,14 +169,18 @@ static int set_addresses(const char *name, const char *addresses)
             }
 
             if (count) {
-                snprintf(ifr4.ifr_name, sizeof(ifr4.ifr_name), "%s:%d", name, count);
+                int written = snprintf(ifr4.ifr_name, sizeof(ifr4.ifr_name), "%s:%d", name, count);
+                if (written < 0 || static_cast<size_t>(written) >= sizeof(ifr4.ifr_name)) {
+                    count = BAD_ARGUMENT;
+                    break;
+                }
             }
             if (ioctl(inet4, SIOCSIFADDR, &ifr4)) {
                 count = (errno == EINVAL) ? BAD_ARGUMENT : SYSTEM_ERROR;
                 break;
             }
 
-            in_addr_t mask = prefix ? (~0 << (32 - prefix)) : 0;
+            in_addr_t mask = prefix ? (~0U << (32 - prefix)) : 0U;
             *as_in_addr(&ifr4.ifr_netmask) = htonl(mask);
             if (ioctl(inet4, SIOCSIFNETMASK, &ifr4)) {
                 count = (errno == EINVAL) ? BAD_ARGUMENT : SYSTEM_ERROR;
@@ -193,7 +206,9 @@ static int set_addresses(const char *name, const char *addresses)
 static int reset_interface(const char *name)
 {
     ifreq ifr4;
-    strncpy(ifr4.ifr_name, name, IFNAMSIZ);
+    memset(&ifr4, 0, sizeof(ifr4));
+    strncpy(ifr4.ifr_name, name, IFNAMSIZ - 1);
+    ifr4.ifr_name[IFNAMSIZ - 1] = '\0';
     ifr4.ifr_flags = 0;
 
     if (ioctl(inet4, SIOCSIFFLAGS, &ifr4) && errno != ENODEV) {
@@ -206,7 +221,9 @@ static int reset_interface(const char *name)
 static int check_interface(const char *name)
 {
     ifreq ifr4;
-    strncpy(ifr4.ifr_name, name, IFNAMSIZ);
+    memset(&ifr4, 0, sizeof(ifr4));
+    strncpy(ifr4.ifr_name, name, IFNAMSIZ - 1);
+    ifr4.ifr_name[IFNAMSIZ - 1] = '\0';
     ifr4.ifr_flags = 0;
 
     if (ioctl(inet4, SIOCGIFFLAGS, &ifr4) && errno != ENODEV) {

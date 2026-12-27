@@ -61,6 +61,16 @@ class InsetsStateController {
     @NonNull
     @TrackedField(proto = INSETS_STATE)
     private final InsetsState mState = new InsetsState();
+    // Yasvara: Reusable scratch buffers under WindowManagerGlobalLock (re-entrancy guarded).
+    private static final InsetsState EMPTY_INSETS_STATE = new InsetsState();
+    @NonNull
+    private final InsetsState mTmpAboveInsetsState = new InsetsState();
+    @NonNull
+    private final ArraySet<WindowState> mTmpInsetsChangedWindows = new ArraySet<>();
+    @NonNull
+    private final ArrayList<WindowState> mTmpDisplayFramesChangedWindows = new ArrayList<>();
+    private boolean mInUpdateAboveInsetsState;
+    private boolean mInDisplayFramesUpdated;
     @NonNull
     private final DisplayContent mDisplayContent;
     @NonNull
@@ -233,33 +243,62 @@ class InsetsStateController {
      * @param notifyInsetsChange {@code true} if the clients should be notified about the change.
      */
     void updateAboveInsetsState(boolean notifyInsetsChange) {
-        final var aboveInsetsState = new InsetsState();
-        aboveInsetsState.set(mState,
-                displayCutout() | systemGestures() | mandatorySystemGestures());
-        final var insetsChangedWindows = new ArraySet<WindowState>();
+        final boolean useScratch = !mInUpdateAboveInsetsState;
+        final InsetsState aboveInsetsState =
+                useScratch ? mTmpAboveInsetsState : new InsetsState();
+        final ArraySet<WindowState> insetsChangedWindows =
+                useScratch ? mTmpInsetsChangedWindows : new ArraySet<>();
+        if (useScratch) {
+            mInUpdateAboveInsetsState = true;
+            aboveInsetsState.set(EMPTY_INSETS_STATE, true);
+            insetsChangedWindows.clear();
+        }
+        try {
+            aboveInsetsState.set(mState,
+                    displayCutout() | systemGestures() | mandatorySystemGestures());
 
-        // This method will iterate on the entire hierarchy in top to bottom z-order manner. The
-        // aboveInsetsState will be modified as per the insets provided by the WindowState being
-        // visited.
-        mDisplayContent.updateAboveInsetsState(aboveInsetsState,
-                null /* localInsetsSourcesFromParent */, insetsChangedWindows);
+            // This method will iterate on the entire hierarchy in top to bottom z-order manner.
+            // The aboveInsetsState will be modified as per the insets provided by the WindowState
+            // being visited.
+            mDisplayContent.updateAboveInsetsState(aboveInsetsState,
+                    null /* localInsetsSourcesFromParent */, insetsChangedWindows);
 
-        if (notifyInsetsChange) {
-            for (int i = insetsChangedWindows.size() - 1; i >= 0; i--) {
-                mDispatchInsetsChanged.accept(insetsChangedWindows.valueAt(i));
+            if (notifyInsetsChange) {
+                for (int i = insetsChangedWindows.size() - 1; i >= 0; i--) {
+                    mDispatchInsetsChanged.accept(insetsChangedWindows.valueAt(i));
+                }
+            }
+        } finally {
+            if (useScratch) {
+                insetsChangedWindows.clear();
+                aboveInsetsState.set(EMPTY_INSETS_STATE, true);
+                mInUpdateAboveInsetsState = false;
             }
         }
     }
 
     void onDisplayFramesUpdated(boolean notifyInsetsChange) {
-        final ArrayList<WindowState> insetsChangedWindows = new ArrayList<>();
-        mDisplayContent.forAllWindows(w -> {
-            w.mAboveInsetsState.set(mState, displayCutout());
-            insetsChangedWindows.add(w);
-        }, true /* traverseTopToBottom */);
-        if (notifyInsetsChange) {
-            for (int i = insetsChangedWindows.size() - 1; i >= 0; i--) {
-                mDispatchInsetsChanged.accept(insetsChangedWindows.get(i));
+        final boolean useScratch = !mInDisplayFramesUpdated;
+        final ArrayList<WindowState> insetsChangedWindows =
+                useScratch ? mTmpDisplayFramesChangedWindows : new ArrayList<>();
+        if (useScratch) {
+            mInDisplayFramesUpdated = true;
+            insetsChangedWindows.clear();
+        }
+        try {
+            mDisplayContent.forAllWindows(w -> {
+                w.mAboveInsetsState.set(mState, displayCutout());
+                insetsChangedWindows.add(w);
+            }, true /* traverseTopToBottom */);
+            if (notifyInsetsChange) {
+                for (int i = insetsChangedWindows.size() - 1; i >= 0; i--) {
+                    mDispatchInsetsChanged.accept(insetsChangedWindows.get(i));
+                }
+            }
+        } finally {
+            if (useScratch) {
+                insetsChangedWindows.clear();
+                mInDisplayFramesUpdated = false;
             }
         }
     }

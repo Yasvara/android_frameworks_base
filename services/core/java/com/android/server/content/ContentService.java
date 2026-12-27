@@ -475,9 +475,14 @@ public final class ContentService extends IContentService.Stub {
             // No concerns raised above, so caller has access; let's collect the
             // notifications that should be dispatched
             synchronized (mRootNode) {
-                final int segmentCount = ObserverNode.countUriSegments(uri);
-                mRootNode.collectObserversLocked(uri, segmentCount, 0, observer,
-                        observerWantsSelfNotifications, flags, resolvedUserId, collector);
+                if (mRootNode.isNativeBacked()) {
+                    mRootNode.collectObserversFastLocked(uri, observer,
+                            observerWantsSelfNotifications, flags, resolvedUserId, collector);
+                } else {
+                    final int segmentCount = ObserverNode.countUriSegments(uri);
+                    mRootNode.collectObserversLocked(uri, segmentCount, 0, observer,
+                            observerWantsSelfNotifications, flags, resolvedUserId, collector);
+                }
             }
         }
 
@@ -1635,6 +1640,9 @@ public final class ContentService extends IContentService.Stub {
             public final boolean notifyForDescendants;
             private final int userHandle;
             private final Object observersLock;
+            final Uri mUri;
+            int mHandle = -1;
+            boolean mAlreadyDead;
 
             public ObserverEntry(IContentObserver o, boolean n, Object observersLock,
                                  int _uid, int _pid, int _userHandle, Uri uri) {
@@ -1644,9 +1652,11 @@ public final class ContentService extends IContentService.Stub {
                 pid = _pid;
                 userHandle = _userHandle;
                 notifyForDescendants = n;
+                mUri = uri;
 
                 final int entries = sObserverDeathDispatcher.linkToDeath(observer, this);
                 if (entries == -1) {
+                    mAlreadyDead = true;
                     binderDied();
                 } else if (entries == TOO_MANY_OBSERVERS_THRESHOLD) {
                     boolean alreadyDetected;
@@ -1692,16 +1702,111 @@ public final class ContentService extends IContentService.Stub {
             }
         }
 
-        private String mName;
+        private final String mName;
+        private final boolean mIsRoot;
+        private boolean mNativeInitAttempted;
+        @Nullable private YasvaraContentObserver mNativeTrie;
+        private ObserverEntry[] mEntrySlab;
+        private int[] mFreeHandles;
+        private int mFreeTop;
+        private int mNextHandle = 1;
+        private int mLiveEntryCount;
+        private ArrayMap<IBinder, Object> mBinderToEntries;
+
         private ArrayList<ObserverNode> mChildren = new ArrayList<ObserverNode>();
         private ArrayList<ObserverEntry> mObservers = new ArrayList<ObserverEntry>();
 
         public ObserverNode(String name) {
             mName = name;
+            mIsRoot = "".equals(name);
+        }
+
+        boolean isNativeBacked() {
+            return mIsRoot && mNativeTrie != null;
+        }
+
+        private void ensureNativeInitializedLocked() {
+            if (!mIsRoot || mNativeInitAttempted) {
+                return;
+            }
+            mNativeInitAttempted = true;
+            final YasvaraContentObserver trie = YasvaraContentObserver.create();
+            if (trie != null) {
+                mNativeTrie = trie;
+                mEntrySlab = new ObserverEntry[256];
+                mFreeHandles = new int[64];
+                mBinderToEntries = new ArrayMap<>();
+            }
+        }
+
+        private int allocHandleLocked() {
+            if (mFreeTop > 0) {
+                return mFreeHandles[--mFreeTop];
+            }
+            final int h = mNextHandle++;
+            if (h >= mEntrySlab.length) {
+                mEntrySlab = Arrays.copyOf(mEntrySlab, mEntrySlab.length << 1);
+            }
+            return h;
+        }
+
+        private void freeHandleLocked(int h) {
+            if (mFreeTop >= mFreeHandles.length) {
+                mFreeHandles = Arrays.copyOf(mFreeHandles, mFreeHandles.length << 1);
+            }
+            mFreeHandles[mFreeTop++] = h;
+        }
+
+        @SuppressWarnings("unchecked")
+        private void indexBinderEntryLocked(IBinder binder, ObserverEntry entry) {
+            final Object existing = mBinderToEntries.get(binder);
+            if (existing == null) {
+                mBinderToEntries.put(binder, entry);
+            } else if (existing instanceof ObserverEntry) {
+                final ArrayList<ObserverEntry> list = new ArrayList<>(2);
+                list.add((ObserverEntry) existing);
+                list.add(entry);
+                mBinderToEntries.put(binder, list);
+            } else {
+                ((ArrayList<ObserverEntry>) existing).add(entry);
+            }
+        }
+
+        private void removeNativeEntryLocked(ObserverEntry entry, IContentObserver observer) {
+            final int h = entry.mHandle;
+            if (h > 0 && h < mEntrySlab.length && mEntrySlab[h] == entry) {
+                mNativeTrie.removeHandle(h);
+                mEntrySlab[h] = null;
+                entry.mHandle = -1;
+                freeHandleLocked(h);
+                mLiveEntryCount--;
+            }
+            sObserverDeathDispatcher.unlinkToDeath(observer, entry);
         }
 
         public void dumpLocked(FileDescriptor fd, PrintWriter pw, String[] args,
                                String name, String prefix, int[] counts, SparseIntArray pidCounts) {
+            if (mIsRoot && mNativeTrie != null) {
+                counts[0] += mNativeTrie.nodeCount();
+                for (int i = 1; i < mNextHandle; i++) {
+                    final ObserverEntry entry = mEntrySlab[i];
+                    if (entry != null) {
+                        counts[1]++;
+                        final String auth = entry.mUri != null ? entry.mUri.getAuthority() : "";
+                        final String path = entry.mUri != null ? entry.mUri.getPath() : null;
+                        final String inner;
+                        if (path == null || path.isEmpty() || "/".equals(path)) {
+                            inner = auth != null ? auth : "";
+                        } else if (path.startsWith("/")) {
+                            inner = (auth != null ? auth : "") + path;
+                        } else {
+                            inner = (auth != null ? auth : "") + "/" + path;
+                        }
+                        entry.dumpLocked(fd, pw, args, inner, prefix, pidCounts);
+                    }
+                }
+                return;
+            }
             String innerName = null;
             if (mObservers.size() > 0) {
                 if ("".equals(name)) {
@@ -1754,6 +1859,34 @@ public final class ContentService extends IContentService.Stub {
         public void addObserverLocked(Uri uri, IContentObserver observer,
                                       boolean notifyForDescendants, Object observersLock,
                                       int uid, int pid, int userHandle) {
+            if (mIsRoot) {
+                ensureNativeInitializedLocked();
+                if (mNativeTrie != null) {
+                    final String authority = (uri != null) ? uri.getAuthority() : null;
+                    if (authority == null || authority.isEmpty()) {
+                        throw new IllegalArgumentException(
+                                "Invalid Uri (" + uri + ") used for observer");
+                    }
+                    final ObserverEntry entry = new ObserverEntry(observer, notifyForDescendants,
+                            observersLock, uid, pid, userHandle, uri);
+                    if (entry.mAlreadyDead) {
+                        return;
+                    }
+                    final int handle = allocHandleLocked();
+                    if (!mNativeTrie.insert(handle, authority, uri.getEncodedPath(),
+                            userHandle, notifyForDescendants)) {
+                        freeHandleLocked(handle);
+                        sObserverDeathDispatcher.unlinkToDeath(observer, entry);
+                        throw new IllegalArgumentException(
+                                "Invalid Uri (" + uri + ") used for observer");
+                    }
+                    entry.mHandle = handle;
+                    mEntrySlab[handle] = entry;
+                    mLiveEntryCount++;
+                    indexBinderEntryLocked(observer.asBinder(), entry);
+                    return;
+                }
+            }
             addObserverLocked(uri, 0, observer, notifyForDescendants, observersLock,
                     uid, pid, userHandle);
         }
@@ -1790,7 +1923,21 @@ public final class ContentService extends IContentService.Stub {
                     observersLock, uid, pid, userHandle);
         }
 
+        @SuppressWarnings("unchecked")
         public boolean removeObserverLocked(IContentObserver observer) {
+            if (mIsRoot && mNativeTrie != null) {
+                final IBinder observerBinder = observer.asBinder();
+                final Object existing = mBinderToEntries.remove(observerBinder);
+                if (existing instanceof ObserverEntry) {
+                    removeNativeEntryLocked((ObserverEntry) existing, observer);
+                } else if (existing instanceof ArrayList) {
+                    final ArrayList<ObserverEntry> list = (ArrayList<ObserverEntry>) existing;
+                    for (int i = 0, n = list.size(); i < n; i++) {
+                        removeNativeEntryLocked(list.get(i), observer);
+                    }
+                }
+                return mLiveEntryCount == 0;
+            }
             int size = mChildren.size();
             for (int i = 0; i < size; i++) {
                 boolean empty = mChildren.get(i).removeObserverLocked(observer);
@@ -1818,6 +1965,47 @@ public final class ContentService extends IContentService.Stub {
                 return true;
             }
             return false;
+        }
+
+        void collectObserversFastLocked(Uri uri, IContentObserver observer,
+                boolean observerWantsSelfNotifications, int flags,
+                int targetUserHandle, ContentObserverCollector collector) {
+            if (uri == null || mNativeTrie == null || mLiveEntryCount == 0) {
+                return;
+            }
+            final String authority = uri.getAuthority();
+            if (authority == null || authority.isEmpty()) {
+                return;
+            }
+            final IBinder senderBinder = (observer == null) ? null : observer.asBinder();
+            int senderHandle = -1;
+            if (senderBinder != null) {
+                final Object obj = mBinderToEntries.get(senderBinder);
+                if (obj instanceof ObserverEntry) {
+                    senderHandle = ((ObserverEntry) obj).mHandle;
+                }
+            }
+            final int matched = mNativeTrie.collect(authority, uri.getEncodedPath(),
+                    targetUserHandle, flags, senderHandle, observerWantsSelfNotifications);
+            if (matched <= 0) {
+                return;
+            }
+            final int[] handles = mNativeTrie.getLastScratchBuffer();
+            final int slabLen = mEntrySlab.length;
+            for (int i = 0; i < matched; i++) {
+                final int h = handles[i];
+                final ObserverEntry entry = (h > 0 && h < slabLen) ? mEntrySlab[h] : null;
+                if (entry == null) {
+                    continue;
+                }
+                final boolean selfChange =
+                        (senderBinder != null && entry.observer.asBinder() == senderBinder);
+                if (selfChange && !observerWantsSelfNotifications) {
+                    continue;
+                }
+                collector.collect(entry.observer, entry.uid, selfChange, uri, flags,
+                        targetUserHandle);
+            }
         }
 
         private void collectMyObserversLocked(Uri uri, boolean leaf, IContentObserver observer,
@@ -1872,6 +2060,11 @@ public final class ContentService extends IContentService.Stub {
         public void collectObserversLocked(Uri uri, int index,
                 IContentObserver observer, boolean observerWantsSelfNotifications, int flags,
                 int targetUserHandle, ContentObserverCollector collector) {
+            if (mIsRoot && index == 0 && mNativeTrie != null) {
+                collectObserversFastLocked(uri, observer, observerWantsSelfNotifications, flags,
+                        targetUserHandle, collector);
+                return;
+            }
             collectObserversLocked(uri, countUriSegments(uri), index, observer,
                     observerWantsSelfNotifications, flags, targetUserHandle, collector);
         }
@@ -1882,6 +2075,11 @@ public final class ContentService extends IContentService.Stub {
         public void collectObserversLocked(Uri uri, int segmentCount, int index,
                 IContentObserver observer, boolean observerWantsSelfNotifications, int flags,
                 int targetUserHandle, ContentObserverCollector collector) {
+            if (mIsRoot && index == 0 && mNativeTrie != null) {
+                collectObserversFastLocked(uri, observer, observerWantsSelfNotifications, flags,
+                        targetUserHandle, collector);
+                return;
+            }
             String segment = null;
             if (index >= segmentCount) {
                 // This is the leaf node, notify all observers

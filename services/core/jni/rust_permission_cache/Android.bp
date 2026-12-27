@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: The Yasvara Project
+// SPDX-License-Identifier: Apache-2.0
+
+package {
+    default_applicable_licenses: ["frameworks_base_license"],
+}
+
+rust_ffi_static {
+    name: "libyasvara_permission_cache",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "yasvara_permission_cache",
+    crate_root: "src/lib.rs",
+    srcs: [
+        "src/lib.rs",
+        "src/hash.rs",
+        "src/table.rs",
+        "src/ffi.rs",
+    ],
+    compile_multilib: "64",
+    export_include_dirs: ["include"],
+    flags: [
+        "-D",
+        "warnings",
+    ],
+    apex_available: [
+        "//apex_available:platform",
+        "//apex_available:anyapex",
+    ],
+    visibility: ["//frameworks/base/services:__subpackages__"],
+}
+
+rust_test_host {
+    name: "libyasvara_permission_cache_test",
+    crate_name: "yasvara_permission_cache",
+    crate_root: "src/lib.rs",
+    srcs: [
+        "src/lib.rs",
+        "src/hash.rs",
+        "src/table.rs",
+        "src/ffi.rs",
+    ],
+    edition: "2021",
+    flags: [
+        "-D",
+        "warnings",
+    ],
+    test_suites: ["general-tests"],
+}

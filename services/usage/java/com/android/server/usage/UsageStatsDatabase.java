@@ -1077,8 +1077,26 @@ public class UsageStatsDatabase {
                 if (beginTime < expiryTime) {
                     try {
                         final AtomicFile af = new AtomicFile(f);
+                        // Fast probe with skipEvents=true avoids EventList allocation &
+                        // re-serialization for files that have no chooser counts to prune.
+                        final IntervalStats probeStats = new IntervalStats();
+                        readLocked(af, probeStats, /* skipEvents= */ true);
+                        boolean hasChooserCounts = false;
+                        final int probePkgCount = probeStats.packageStats.size();
+                        for (int i = 0; i < probePkgCount; i++) {
+                            final UsageStats pkgStats = probeStats.packageStats.valueAt(i);
+                            if (pkgStats.mChooserCounts != null
+                                    && !pkgStats.mChooserCounts.isEmpty()) {
+                                hasChooserCounts = true;
+                                break;
+                            }
+                        }
+                        if (!hasChooserCounts) {
+                            continue;
+                        }
+
                         final IntervalStats stats = new IntervalStats();
-                        readLocked(af, stats, false);
+                        readLocked(af, stats, /* skipEvents= */ false);
                         final int pkgCount = stats.packageStats.size();
                         for (int i = 0; i < pkgCount; i++) {
                             UsageStats pkgStats = stats.packageStats.valueAt(i);

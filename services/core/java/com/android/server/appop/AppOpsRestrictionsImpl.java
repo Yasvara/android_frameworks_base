@@ -87,9 +87,55 @@ public class AppOpsRestrictionsImpl implements AppOpsRestrictions {
         }
 
         if (changed) {
+            syncNativeRestrictionMask();
             AppOpsManager.invalidateAppOpModeCache();
         }
         return changed;
+    }
+
+    private void syncNativeRestrictionMask() {
+        long m0 = 0L;
+        long m1 = 0L;
+        long m2 = 0L;
+        final int globalSize = mGlobalRestrictions.size();
+        for (int i = 0; i < globalSize; i++) {
+            final SparseBooleanArray ops = mGlobalRestrictions.valueAt(i);
+            final int n = ops.size();
+            for (int j = 0; j < n; j++) {
+                if (ops.valueAt(j)) {
+                    final int c = ops.keyAt(j);
+                    if (c >= 0 && c < 64) {
+                        m0 |= (1L << c);
+                    } else if (c >= 64 && c < 128) {
+                        m1 |= (1L << (c - 64));
+                    } else if (c >= 128 && c < 192) {
+                        m2 |= (1L << (c - 128));
+                    }
+                }
+            }
+        }
+        final int userTokenSize = mUserRestrictions.size();
+        for (int i = 0; i < userTokenSize; i++) {
+            final SparseArray<SparseBooleanArray> byUser = mUserRestrictions.valueAt(i);
+            final int uSize = byUser.size();
+            for (int u = 0; u < uSize; u++) {
+                final SparseBooleanArray ops = byUser.valueAt(u);
+                final int n = ops.size();
+                for (int j = 0; j < n; j++) {
+                    if (ops.valueAt(j)) {
+                        final int c = ops.keyAt(j);
+                        if (c >= 0 && c < 64) {
+                            m0 |= (1L << c);
+                        } else if (c >= 64 && c < 128) {
+                            m1 |= (1L << (c - 64));
+                        } else if (c >= 128 && c < 192) {
+                            m2 |= (1L << (c - 128));
+                        }
+                    }
+                }
+            }
+        }
+        YasvaraAppOps.setRestrictionMask(m0, m1, m2);
     }
 
     @Override
@@ -110,6 +156,7 @@ public class AppOpsRestrictionsImpl implements AppOpsRestrictions {
     public boolean clearGlobalRestrictions(Object clientToken) {
         boolean changed = mGlobalRestrictions.remove(clientToken) != null;
         if (changed) {
+            syncNativeRestrictionMask();
             AppOpsManager.invalidateAppOpModeCache();
         }
         return changed;
@@ -131,6 +178,7 @@ public class AppOpsRestrictionsImpl implements AppOpsRestrictions {
                     excludedPackageTags);
         }
         if (changed) {
+            syncNativeRestrictionMask();
             AppOpsManager.invalidateAppOpModeCache();
         }
         return changed;
@@ -203,6 +251,7 @@ public class AppOpsRestrictionsImpl implements AppOpsRestrictions {
         changed |= mUserRestrictionExcludedPackageTags.remove(clientToken) != null;
         notifyAllUserRestrictions(allUserRestrictedCodes);
         if (changed) {
+            syncNativeRestrictionMask();
             AppOpsManager.invalidateAppOpModeCache();
         }
         return changed;
@@ -259,6 +308,7 @@ public class AppOpsRestrictionsImpl implements AppOpsRestrictions {
         }
 
         if (changed) {
+            syncNativeRestrictionMask();
             AppOpsManager.invalidateAppOpModeCache();
         }
         return changed;

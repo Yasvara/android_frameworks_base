@@ -41,6 +41,16 @@ public class KernelWakelockReader {
     private static final String sWakelockFile = "/proc/wakelocks";
     private static final String sWakeupSourceFile = "/d/wakeup_sources";
     private static final String sSysClassWakeupDir = "/sys/class/wakeup";
+    private static volatile int sUseSystemSuspend = -1;
+
+    private static boolean useSystemSuspend() {
+        int cached = sUseSystemSuspend;
+        if (cached < 0) {
+            cached = new File(sSysClassWakeupDir).exists() ? 1 : 0;
+            sUseSystemSuspend = cached;
+        }
+        return cached == 1;
+    }
 
     private static final int[] PROC_WAKELOCKS_FORMAT = new int[]{
             Process.PROC_TAB_TERM | Process.PROC_OUT_STRING                 // 0: name
@@ -76,7 +86,7 @@ public class KernelWakelockReader {
      * @return the updated data.
      */
     public KernelWakelockStats readKernelWakelockStats(KernelWakelockStats staleStats) {
-        boolean useSystemSuspend = (new File(sSysClassWakeupDir)).exists();
+        boolean useSystemSuspend = useSystemSuspend();
 
         if (useSystemSuspend) {
             // static read/write lock protection for sKernelWakelockUpdateVersion
@@ -271,7 +281,15 @@ public class KernelWakelockReader {
                                          PROC_WAKELOCKS_FORMAT,
                         nameStringArray, wlData, null);
 
-                name = nameStringArray[0].trim();
+                final String rawName = nameStringArray[0];
+                if (rawName != null) {
+                    final int rawLen = rawName.length();
+                    name = (rawLen > 0
+                            && (rawName.charAt(0) <= ' ' || rawName.charAt(rawLen - 1) <= ' '))
+                            ? rawName.trim() : rawName;
+                } else {
+                    name = "";
+                }
                 count = (int) wlData[1];
 
                 if (wakeup_sources) {

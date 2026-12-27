@@ -201,6 +201,76 @@ mod tests {
         assert_eq!(&out_rgb, &[150, 100, 150, 150, 100, 150]);
     }
 
+    #[test]
+    fn downscale_bilinear_rgba8888_zero_lsb_drift_vs_scalar() {
+        let cases: &[(usize, usize)] = &[
+            (1, 1),
+            (3, 2),
+            (5, 3),
+            (13, 13),
+            (17, 7),
+            (32, 11),
+            (73, 29),
+            (128, 64),
+            (199, 83),
+            (320, 121),
+            (4, 15),
+        ];
+        let fy_values: &[u32] = &[0, 1, 63, 127, 128, 193, 255, 256];
+
+        for &(src_w, dst_w) in cases {
+            let mut r0 = vec![0u8; src_w * 4];
+            let mut r1 = vec![0u8; src_w * 4];
+            for i in 0..src_w {
+                // High-contrast pseudo-random pattern covering extreme 0/255 edges and rounding halves.
+                r0[i * 4] = ((i * 53 + 17) & 0xFF) as u8;
+                r0[i * 4 + 1] = ((i * 97 + 251) & 0xFF) as u8;
+                r0[i * 4 + 2] = if (i & 1) == 0 { 0 } else { 255 };
+                r0[i * 4 + 3] = ((i * 37 + 128) & 0xFF) as u8;
+
+                r1[i * 4] = ((i * 89 + 211) & 0xFF) as u8;
+                r1[i * 4 + 1] = ((i * 41 + 3) & 0xFF) as u8;
+                r1[i * 4 + 2] = if (i & 1) == 0 { 255 } else { 0 };
+                r1[i * 4 + 3] = ((i * 61 + 7) & 0xFF) as u8;
+            }
+
+            for &fy in fy_values {
+                let mut got_rgb = vec![0xAAu8; dst_w * 3];
+                let mut got_rgba = vec![0x55u8; dst_w * 4];
+                let mut exp_rgb = vec![0xAAu8; dst_w * 3];
+                let mut exp_rgba = vec![0x55u8; dst_w * 4];
+
+                neon::downscale_bilinear_rgba8888_row(
+                    &r0,
+                    &r1,
+                    src_w,
+                    fy,
+                    Some(&mut got_rgb),
+                    Some(&mut got_rgba),
+                    dst_w,
+                );
+                neon::downscale_bilinear_rgba8888_row_scalar(
+                    &r0,
+                    &r1,
+                    src_w,
+                    fy,
+                    Some(&mut exp_rgb),
+                    Some(&mut exp_rgba),
+                    dst_w,
+                );
+
+                assert_eq!(
+                    got_rgb, exp_rgb,
+                    "RGB mismatch for src_w={src_w} dst_w={dst_w} fy={fy}"
+                );
+                assert_eq!(
+                    got_rgba, exp_rgba,
+                    "RGBA mismatch for src_w={src_w} dst_w={dst_w} fy={fy}"
+                );
+            }
+        }
+    }
+
     unsafe extern "C" fn vec_writer(
         ctx: *mut core::ffi::c_void,
         data: *const u8,

@@ -6,8 +6,6 @@
 //! Uses hand-written AArch64 NEON + ARMv8 CRC32C intrinsics with strictly
 //! zero SVE/SVE2, zero external crates, and zero heap allocations.
 
-#![no_std]
-
 #[cfg(target_arch = "aarch64")]
 use core::arch::aarch64::{
     vaddq_s32, vaddvq_s32, vceqq_u8, vdupq_n_s32, vld1q_u8, vld2q_s32, vminvq_u8, vsubq_s32,
@@ -15,12 +13,6 @@ use core::arch::aarch64::{
 
 #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
 use core::arch::aarch64::{__crc32cb, __crc32cd, __crc32ch, __crc32cw};
-
-#[cfg(not(test))]
-#[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! {
-    loop {}
-}
 
 /// C-ABI mirror of `IncFsDataBlock`.
 #[repr(C)]

@@ -33,6 +33,7 @@ import com.android.internal.annotations.VisibleForTesting
 import com.android.internal.util.IntPair
 import com.android.server.appop.AppOpsCheckingServiceInterface
 import com.android.server.appop.AppOpsCheckingServiceInterface.AppOpsModeChangedListener
+import com.android.server.appop.YasvaraAppOps
 import com.android.server.permission.access.AccessCheckingService
 import com.android.server.permission.access.GetStateScope
 import com.android.server.permission.access.appop.AppOpModes.MODE_ALLOWED
@@ -217,27 +218,45 @@ class AppOpService(private val service: AccessCheckingService) : AppOpsCheckingS
     }
 
     override fun getUidMode(uid: Int, deviceId: String, op: Int, isPccUid: Boolean): Int {
+        val useFastCache =
+            deviceId == VirtualDeviceManager.PERSISTENT_DEVICE_ID_DEFAULT &&
+                !isPccUid &&
+                YasvaraAppOps.isReady()
+        var cacheEpoch = 0L
+        if (useFastCache) {
+            val cached = YasvaraAppOps.checkUidMode(uid, op)
+            if (cached >= 0) {
+                return cached
+            }
+            cacheEpoch = YasvaraAppOps.getEpoch()
+        }
+
         val appId = UserHandle.getAppId(uid)
         val userId = UserHandle.getUserId(uid)
         val appOpName = AppOpsManager.opToPublicName(op)
         val permissionName = uidAppOpToPermissionNames[op]
 
-        if (permissionName == null) {
-            return service.getState { with(appIdPolicy) { getAppOpMode(appId, userId, appOpName) } }
+        val mode =
+            if (permissionName == null) {
+                service.getState { with(appIdPolicy) { getAppOpMode(appId, userId, appOpName) } }
+            } else {
+                val isRuntimePermission = op in runtimeAppOpToPermissionNames
+                service.getState {
+                    getUidModeWithPermissionState(
+                        appId,
+                        userId,
+                        deviceId,
+                        appOpName,
+                        permissionName,
+                        isRuntimePermission,
+                        isPccUid,
+                    )
+                }
+            }
+        if (useFastCache && cacheEpoch != 0L) {
+            YasvaraAppOps.putUidModeIfEpoch(uid, op, mode, cacheEpoch)
         }
-
-        val isRuntimePermission = op in runtimeAppOpToPermissionNames
-        return service.getState {
-            getUidModeWithPermissionState(
-                appId,
-                userId,
-                deviceId,
-                appOpName,
-                permissionName,
-                isRuntimePermission,
-                isPccUid,
-            )
-        }
+        return mode
     }
 
     private fun getUidModes(uid: Int): ArrayMap<String, Int>? {
@@ -371,12 +390,27 @@ class AppOpService(private val service: AccessCheckingService) : AppOpsCheckingS
     }
 
     override fun getPackageMode(packageName: String, op: Int, userId: Int, isPccUid: Boolean): Int {
+        val useFastCache = !isPccUid && YasvaraAppOps.isReady()
+        var cacheEpoch = 0L
+        if (useFastCache) {
+            val cached = YasvaraAppOps.checkPkgMode(userId, packageName, op)
+            if (cached >= 0) {
+                return cached
+            }
+            cacheEpoch = YasvaraAppOps.getEpoch()
+        }
+
         val opName = AppOpsManager.opToPublicName(op)
         val permissionName = packageAppOpToPermissionNames[op]
-        return service.getState {
-            getPackageModeWithPermissionState(packageName, userId, permissionName, isPccUid)
-                ?: with(packagePolicy) { getAppOpMode(packageName, userId, opName) }
+        val mode =
+            service.getState {
+                getPackageModeWithPermissionState(packageName, userId, permissionName, isPccUid)
+                    ?: with(packagePolicy) { getAppOpMode(packageName, userId, opName) }
+            }
+        if (useFastCache && cacheEpoch != 0L) {
+            YasvaraAppOps.putPkgModeIfEpoch(userId, packageName, op, mode, cacheEpoch)
         }
+        return mode
     }
 
     private fun GetStateScope.getPackageModeWithPermissionState(

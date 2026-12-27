@@ -733,19 +733,17 @@ public final class YasvaraPrivacyPolicy {
                 IBinder serviceBinder) {
             final long ident = Binder.clearCallingIdentity();
             final Parcel cbData = Parcel.obtain();
-            final Parcel cbReply = Parcel.obtain();
             try {
                 cbData.writeInterfaceToken(DESC_GMS_CALLBACKS);
                 cbData.writeInt(0); // ConnectionResult.SUCCESS
                 cbData.writeStrongBinder(serviceBinder);
                 cbData.writeInt(1); // ConnectionInfo present
                 writeConnectionInfo(cbData);
-                callback.transact(TX_GMS_CB_POST_INIT_WITH_INFO, cbData, cbReply, 0);
-                cbReply.readException();
+                callback.transact(TX_GMS_CB_POST_INIT_WITH_INFO, cbData, null,
+                        IBinder.FLAG_ONEWAY);
             } catch (RemoteException | RuntimeException e) {
                 Slog.w(TAG, "ClearcutNoOpSink: failed delivering IGmsCallbacks", e);
             } finally {
-                cbReply.recycle();
                 cbData.recycle();
                 Binder.restoreCallingIdentity(ident);
             }

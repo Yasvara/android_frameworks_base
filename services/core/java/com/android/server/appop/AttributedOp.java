@@ -66,6 +66,12 @@ final class AttributedOp {
     // @GuardedBy("mAppOpsService")
     private @Nullable LongSparseArray<AppOpsManager.NoteOpEvent> mRejectEvents;
 
+    /** Off-heap HW CRC32C hash of {@link #tag} (0 for null/empty tag). */
+    private final long mNativeTagHash;
+
+    /** 35-bit mask of active (uidStateIdx, flagIdx) buckets stored off-heap in rust_appops. */
+    private long mNativeBucketMask;
+
     /**
      * Currently in progress startOp events
      *
@@ -90,6 +96,42 @@ final class AttributedOp {
         this.tag = tag;
         this.persistentDeviceId = persistentDeviceId;
         this.parent = parent;
+        this.mNativeTagHash = android.companion.virtual.VirtualDeviceManager
+                .PERSISTENT_DEVICE_ID_DEFAULT.equals(persistentDeviceId)
+                ? YasvaraAppOps.hashTag(tag) : 0L;
+    }
+
+    /**
+     * Completes Java-side bucket bookkeeping and historical accounting after a combined native
+     * {@code YasvaraAppOps.noteOpFast} access record succeeded off-heap.
+     */
+    @SuppressWarnings("GuardedBy") // Lock is held on mAppOpsService
+    void onNativeAccessRecorded(long accessTime, @AppOpsManager.UidState int uidState,
+            @AppOpsManager.OpFlags int flags, int bucketBit, int accessCount) {
+        mNativeBucketMask |= (1L << bucketBit);
+        if (mAccessEvents != null) {
+            mAccessEvents.remove(makeKey(uidState, flags));
+        }
+        mAppOpsService.mHistoricalRegistry.incrementOpAccessedCount(parent.op, parent.uid,
+                parent.packageName, persistentDeviceId, tag, uidState, flags, accessTime,
+                AppOpsManager.ATTRIBUTION_FLAGS_NONE, AppOpsManager.ATTRIBUTION_CHAIN_ID_NONE,
+                accessCount, false);
+    }
+
+    /**
+     * Completes Java-side bucket bookkeeping and historical accounting after a combined native
+     * {@code YasvaraAppOps.noteOpFast} reject record succeeded off-heap.
+     */
+    @SuppressWarnings("GuardedBy") // Lock is held on mAppOpsService
+    void onNativeRejectRecorded(long rejectTime, @AppOpsManager.UidState int uidState,
+            @AppOpsManager.OpFlags int flags, int bucketBit, int rejectedCount) {
+        mNativeBucketMask |= (1L << bucketBit);
+        if (mRejectEvents != null) {
+            mRejectEvents.remove(makeKey(uidState, flags));
+        }
+        mAppOpsService.mHistoricalRegistry.incrementOpRejectedCount(parent.op, parent.uid,
+                parent.packageName, persistentDeviceId, tag, uidState, flags,
+                rejectTime, rejectedCount);
     }
 
     /**
@@ -134,6 +176,23 @@ final class AttributedOp {
             @Nullable String proxyPackageName, @Nullable String proxyAttributionTag,
             @Nullable String proxyDeviceId, @AppOpsManager.UidState int uidState,
             @AppOpsManager.OpFlags int flags) {
+        if (proxyUid == Process.INVALID_UID
+                && android.companion.virtual.VirtualDeviceManager
+                        .PERSISTENT_DEVICE_ID_DEFAULT.equals(persistentDeviceId)) {
+            final int bit = YasvaraAppOps.uidStateToBucketBit(uidState, flags);
+            final int pkgId = parent.nativePkgId;
+            if (bit >= 0 && pkgId != 0
+                    && YasvaraAppOps.recordAccess(parent.uid, pkgId, mNativeTagHash, parent.op,
+                            uidState, flags, noteTime, duration, 1, false)
+                            == YasvaraAppOps.STATUS_OK) {
+                mNativeBucketMask |= (1L << bit);
+                if (mAccessEvents != null) {
+                    mAccessEvents.remove(makeKey(uidState, flags));
+                }
+                return;
+            }
+        }
+
         long key = makeKey(uidState, flags);
 
         if (mAccessEvents == null) {
@@ -181,6 +240,21 @@ final class AttributedOp {
     @SuppressWarnings("GuardedBy") // Lock is held on mAppOpsService
     public void rejected(long noteTime, @AppOpsManager.UidState int uidState,
             @AppOpsManager.OpFlags int flags) {
+        if (android.companion.virtual.VirtualDeviceManager
+                .PERSISTENT_DEVICE_ID_DEFAULT.equals(persistentDeviceId)) {
+            final int bit = YasvaraAppOps.uidStateToBucketBit(uidState, flags);
+            final int pkgId = parent.nativePkgId;
+            if (bit >= 0 && pkgId != 0
+                    && YasvaraAppOps.recordReject(parent.uid, pkgId, mNativeTagHash, parent.op,
+                            uidState, flags, noteTime, 1) == YasvaraAppOps.STATUS_OK) {
+                mNativeBucketMask |= (1L << bit);
+                if (mRejectEvents != null) {
+                    mRejectEvents.remove(makeKey(uidState, flags));
+                }
+                return;
+            }
+        }
+
         long key = makeKey(uidState, flags);
 
         if (mRejectEvents == null) {
@@ -329,24 +403,45 @@ final class AttributedOp {
                 mInProgressEvents.removeAt(indexOfToken);
             }
 
-            if (mAccessEvents == null) {
-                mAccessEvents = new LongSparseArray<>(1);
-            }
-
-            AppOpsManager.OpEventProxyInfo proxyCopy = event.getProxy() != null
-                    ? new AppOpsManager.OpEventProxyInfo(event.getProxy()) : null;
-
             long accessDurationMillis =
                     SystemClock.elapsedRealtime() - event.getStartElapsedTime();
-            AppOpsManager.NoteOpEvent finishedEvent = new AppOpsManager.NoteOpEvent(
-                    event.getStartTime(),
-                    accessDurationMillis, proxyCopy);
-            mAccessEvents.put(makeKey(event.getUidState(), event.getFlags()),
-                    finishedEvent);
+            boolean recordedOffHeap = false;
+            if (event.getProxy() == null
+                    && android.companion.virtual.VirtualDeviceManager
+                            .PERSISTENT_DEVICE_ID_DEFAULT.equals(persistentDeviceId)) {
+                final int bit = YasvaraAppOps.uidStateToBucketBit(
+                        event.getUidState(), event.getFlags());
+                final int pkgId = parent.nativePkgId;
+                if (bit >= 0 && pkgId != 0
+                        && YasvaraAppOps.recordAccess(parent.uid, pkgId, mNativeTagHash,
+                                parent.op, event.getUidState(), event.getFlags(),
+                                event.getStartTime(), accessDurationMillis, 0, true)
+                                == YasvaraAppOps.STATUS_OK) {
+                    mNativeBucketMask |= (1L << bit);
+                    if (mAccessEvents != null) {
+                        mAccessEvents.remove(makeKey(event.getUidState(), event.getFlags()));
+                    }
+                    recordedOffHeap = true;
+                }
+            }
+            if (!recordedOffHeap) {
+                if (mAccessEvents == null) {
+                    mAccessEvents = new LongSparseArray<>(1);
+                }
+
+                AppOpsManager.OpEventProxyInfo proxyCopy = event.getProxy() != null
+                        ? new AppOpsManager.OpEventProxyInfo(event.getProxy()) : null;
+
+                AppOpsManager.NoteOpEvent finishedEvent = new AppOpsManager.NoteOpEvent(
+                        event.getStartTime(),
+                        accessDurationMillis, proxyCopy);
+                mAccessEvents.put(makeKey(event.getUidState(), event.getFlags()),
+                        finishedEvent);
+            }
 
             mAppOpsService.mHistoricalRegistry.increaseOpAccessDuration(parent.op, parent.uid,
                     parent.packageName, persistentDeviceId, tag, event.getUidState(),
-                    event.getFlags(), finishedEvent.getNoteTime(), finishedEvent.getDuration(),
+                    event.getFlags(), event.getStartTime(), accessDurationMillis,
                     event.getAttributionFlags(), event.getAttributionChainId());
 
             if (!isPausing) {
@@ -611,6 +706,52 @@ final class AttributedOp {
             }
         }
 
+        if (opToAdd.mNativeBucketMask != 0L) {
+            if (android.companion.virtual.VirtualDeviceManager
+                            .PERSISTENT_DEVICE_ID_DEFAULT.equals(persistentDeviceId)
+                    && android.companion.virtual.VirtualDeviceManager
+                            .PERSISTENT_DEVICE_ID_DEFAULT.equals(opToAdd.persistentDeviceId)
+                    && parent.uid == opToAdd.parent.uid
+                    && parent.nativePkgId == opToAdd.parent.nativePkgId
+                    && parent.op == opToAdd.parent.op
+                    && parent.nativePkgId != 0) {
+                mNativeBucketMask = YasvaraAppOps.mergeEvents(parent.uid, parent.nativePkgId,
+                        mNativeTagHash, mNativeBucketMask, opToAdd.mNativeTagHash,
+                        opToAdd.mNativeBucketMask, parent.op);
+            } else {
+                final long[] buf = YasvaraAppOps.acquireFlushBuffer();
+                final int count = YasvaraAppOps.flushEvents(opToAdd.parent.uid,
+                        opToAdd.parent.nativePkgId, opToAdd.mNativeTagHash, opToAdd.parent.op,
+                        opToAdd.mNativeBucketMask, buf);
+                for (int i = 0; i < count; i++) {
+                    final int base = i * 5;
+                    final int st = (int) (buf[base] >> 32);
+                    final int fl = (int) (buf[base] & 0xFFFFFFFFL);
+                    final long key = makeKey(st, fl);
+                    final long presence = buf[base + 4];
+                    if ((presence & 1L) != 0L) {
+                        if (mAccessEvents == null) {
+                            mAccessEvents = new LongSparseArray<>(count);
+                        }
+                        final AppOpsManager.NoteOpEvent cur = mAccessEvents.get(key);
+                        if (cur == null || buf[base + 1] > cur.getNoteTime()) {
+                            mAccessEvents.put(key, new AppOpsManager.NoteOpEvent(
+                                    buf[base + 1], buf[base + 2], null));
+                        }
+                    }
+                    if ((presence & 2L) != 0L) {
+                        if (mRejectEvents == null) {
+                            mRejectEvents = new LongSparseArray<>(count);
+                        }
+                        final AppOpsManager.NoteOpEvent cur = mRejectEvents.get(key);
+                        if (cur == null || buf[base + 3] > cur.getNoteTime()) {
+                            mRejectEvents.put(key, new AppOpsManager.NoteOpEvent(
+                                    buf[base + 3], -1L, null));
+                        }
+                    }
+                }
+            }
+        }
         mAccessEvents = add(mAccessEvents, opToAdd.mAccessEvents);
         mRejectEvents = add(mRejectEvents, opToAdd.mRejectEvents);
     }
@@ -637,7 +778,8 @@ final class AttributedOp {
         return false;
     }
     boolean hasAnyTime() {
-        return (mAccessEvents != null && mAccessEvents.size() > 0)
+        return mNativeBucketMask != 0L
+                || (mAccessEvents != null && mAccessEvents.size() > 0)
                 || (mRejectEvents != null && mRejectEvents.size() > 0);
     }
 
@@ -661,6 +803,40 @@ final class AttributedOp {
 
     @NonNull AppOpsManager.AttributedOpEntry createAttributedOpEntryLocked() {
         LongSparseArray<AppOpsManager.NoteOpEvent> accessEvents = deepClone(mAccessEvents);
+        LongSparseArray<AppOpsManager.NoteOpEvent> rejectEvents = deepClone(mRejectEvents);
+
+        if (mNativeBucketMask != 0L && parent.nativePkgId != 0) {
+            final long[] buf = YasvaraAppOps.acquireFlushBuffer();
+            final int count = YasvaraAppOps.flushEvents(parent.uid, parent.nativePkgId,
+                    mNativeTagHash, parent.op, mNativeBucketMask, buf);
+            for (int i = 0; i < count; i++) {
+                final int base = i * 5;
+                final int uidState = (int) (buf[base] >> 32);
+                final int flags = (int) (buf[base] & 0xFFFFFFFFL);
+                final long key = makeKey(uidState, flags);
+                final long presence = buf[base + 4];
+                if ((presence & 1L) != 0L) {
+                    if (accessEvents == null) {
+                        accessEvents = new LongSparseArray<>(count);
+                    }
+                    final AppOpsManager.NoteOpEvent existing = accessEvents.get(key);
+                    if (existing == null || buf[base + 1] > existing.getNoteTime()) {
+                        accessEvents.put(key, new AppOpsManager.NoteOpEvent(
+                                buf[base + 1], buf[base + 2], null));
+                    }
+                }
+                if ((presence & 2L) != 0L) {
+                    if (rejectEvents == null) {
+                        rejectEvents = new LongSparseArray<>(count);
+                    }
+                    final AppOpsManager.NoteOpEvent existing = rejectEvents.get(key);
+                    if (existing == null || buf[base + 3] > existing.getNoteTime()) {
+                        rejectEvents.put(key, new AppOpsManager.NoteOpEvent(
+                                buf[base + 3], -1L, null));
+                    }
+                }
+            }
+        }
 
         // Add in progress events as access events
         if (isRunning()) {
@@ -680,8 +856,6 @@ final class AttributedOp {
                                 event.getProxy()));
             }
         }
-
-        LongSparseArray<AppOpsManager.NoteOpEvent> rejectEvents = deepClone(mRejectEvents);
 
         return new AppOpsManager.AttributedOpEntry(parent.op, isRunning(), accessEvents,
                 rejectEvents);

@@ -220,6 +220,34 @@ public abstract class ServiceRecordInternal extends Binder {
         final ProcessRecordInternal oldHost = mHostProcess;
         mHostProcess = process;
 
+        // Yasvara Wave 4: Keep persistent Rust OOM graph edges synchronized on lazy host attach/detach.
+        for (int j = getConnectionsSize() - 1; j >= 0; j--) {
+            final ArrayList<? extends ConnectionRecordInternal> clist = getConnectionAt(j);
+            if (clist == null) {
+                continue;
+            }
+            for (int k = clist.size() - 1; k >= 0; k--) {
+                final ConnectionRecordInternal cr = clist.get(k);
+                if (cr.hasFlag(android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS)) {
+                    continue;
+                }
+                if (oldHost != null) {
+                    final ProcessRecordInternal oldClient =
+                            (oldHost.isSdkSandbox && cr.getAttributedClient() != null)
+                                    ? cr.getAttributedClient()
+                                    : cr.getClient();
+                    OomAdjusterNative.onRemoveEdge(oldClient, oldHost);
+                }
+                if (process != null) {
+                    final ProcessRecordInternal newClient =
+                            (process.isSdkSandbox && cr.getAttributedClient() != null)
+                                    ? cr.getAttributedClient()
+                                    : cr.getClient();
+                    OomAdjusterNative.onAddEdge(newClient, process);
+                }
+            }
+        }
+
         if (oldHost != null) {
             oldHost.getServices().onServiceHostProcessChanged(this);
         }

@@ -141,17 +141,33 @@ public class ProcessProviderRecordInternal {
     @GuardedBy("mServiceLock")
     void addProviderConnection(ContentProviderConnectionInternal connection) {
         mConProviders.add(connection);
+        if (connection != null) {
+            OomAdjusterNative.onAddEdge(connection.getClient(),
+                    connection.getProvider() != null ? connection.getProvider().getHostProcess() : null);
+        }
     }
 
     /** Removes a content provider connection from this process's list of connections. */
     @GuardedBy("mServiceLock")
     boolean removeProviderConnection(ContentProviderConnectionInternal connection) {
-        return mConProviders.remove(connection);
+        final boolean removed = mConProviders.remove(connection);
+        if (removed && connection != null) {
+            OomAdjusterNative.onRemoveEdge(connection.getClient(),
+                    connection.getProvider() != null ? connection.getProvider().getHostProcess() : null);
+        }
+        return removed;
     }
 
     /** Removes all content provider connections from this process. */
     @GuardedBy("mServiceLock")
     protected void clearProviderConnection() {
+        for (int i = 0, size = mConProviders.size(); i < size; i++) {
+            final ContentProviderConnectionInternal c = mConProviders.get(i);
+            if (c != null) {
+                OomAdjusterNative.onRemoveEdge(c.getClient(),
+                        c.getProvider() != null ? c.getProvider().getHostProcess() : null);
+            }
+        }
         mConProviders.clear();
     }
 }

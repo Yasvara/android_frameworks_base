@@ -132,46 +132,59 @@ public class RankingHelper {
                     mProxyByGroupTmp.put(groupKey, record);
                 }
             }
-            // assign global sort key:
-            //   is_recently_intrusive:group_rank:is_group_summary:group_sort_key:rank
+            // assign packed primitive global sort key (zero StringBuilder allocations):
+            //   criticality:group_rank:is_group_summary:group_sort_key:rank
             for (int i = 0; i < N; i++) {
                 final NotificationRecord record = notificationList.get(i);
-                NotificationRecord groupProxy = mProxyByGroupTmp.get(record.getGroupKey());
-                String groupSortKey = record.getNotification().getSortKey();
-
-                // We need to make sure the developer provided group sort key (gsk) is handled
-                // correctly:
-                //   gsk="" < gsk=non-null-string < gsk=null
-                //
-                // We enforce this by using different prefixes for these three cases.
-                String groupSortKeyPortion;
-                if (groupSortKey == null) {
-                    groupSortKeyPortion = "nsk";
-                } else if (groupSortKey.equals("")) {
-                    groupSortKeyPortion = "esk";
-                } else {
-                    groupSortKeyPortion = "gsk=" + groupSortKey;
-                }
-
-                // 60 is the size of the sorting key when {@code groupeSortKey is empty}
-                StringBuilder sb = new StringBuilder(60);
-                sb.append("crtcl=0x");
-                appendLowHexDigits(sb, record.getCriticality());
-                sb.append(":intrsv=2:grnk=0x");
-                appendLowHexDigits(sb, groupProxy.getAuthoritativeRank());
-                sb.append(":gsmry=");
-                sb.append(record.getNotification().isGroupSummary() ? '0' : '1');
-                sb.append(":");
-                sb.append(groupSortKeyPortion);
-                sb.append(":rnk=0x");
-                appendLowHexDigits(sb, record.getAuthoritativeRank());
-                record.setGlobalSortKey(sb.toString());
+                final NotificationRecord groupProxy = mProxyByGroupTmp.get(record.getGroupKey());
+                record.setPackedGlobalSortKey(
+                        record.getCriticality(),
+                        groupProxy.getAuthoritativeRank(),
+                        record.getNotification().isGroupSummary(),
+                        record.getNotification().getSortKey(),
+                        record.getAuthoritativeRank());
             }
             mProxyByGroupTmp.clear();
         }
 
         // Do a second ranking pass, using group proxies
         Collections.sort(notificationList, mFinalComparator);
+    }
+
+    /** Formats the legacy global sort key string lazily (e.g. for dumpsys or prefix tie-breaks). */
+    static String formatGlobalSortKey(
+            int criticality,
+            int groupProxyRank,
+            boolean isGroupSummary,
+            String groupSortKey,
+            int authoritativeRank) {
+        // We need to make sure the developer provided group sort key (gsk) is handled
+        // correctly:
+        //   gsk="" < gsk=non-null-string < gsk=null
+        //
+        // We enforce this by using different prefixes for these three cases.
+        String groupSortKeyPortion;
+        if (groupSortKey == null) {
+            groupSortKeyPortion = "nsk";
+        } else if (groupSortKey.isEmpty()) {
+            groupSortKeyPortion = "esk";
+        } else {
+            groupSortKeyPortion = "gsk=" + groupSortKey;
+        }
+
+        // 60 is the size of the sorting key when {@code groupSortKey is empty}
+        StringBuilder sb = new StringBuilder(60);
+        sb.append("crtcl=0x");
+        appendLowHexDigits(sb, criticality);
+        sb.append(":intrsv=2:grnk=0x");
+        appendLowHexDigits(sb, groupProxyRank);
+        sb.append(":gsmry=");
+        sb.append(isGroupSummary ? '0' : '1');
+        sb.append(":");
+        sb.append(groupSortKeyPortion);
+        sb.append(":rnk=0x");
+        appendLowHexDigits(sb, authoritativeRank);
+        return sb.toString();
     }
 
     public int indexOf(ArrayList<NotificationRecord> notificationList, NotificationRecord target) {

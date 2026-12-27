@@ -132,7 +132,7 @@ public class PermissionManagerService extends IPermissionManager.Stub {
     private final AttributionSourceRegistry mAttributionSourceRegistry;
 
     @GuardedBy("mLock")
-    private CheckPermissionDelegate mCheckPermissionDelegate;
+    private volatile CheckPermissionDelegate mCheckPermissionDelegate;
 
     @Nullable
     private HotwordDetectionServiceProvider mHotwordDetectionServiceProvider;
@@ -228,10 +228,7 @@ public class PermissionManagerService extends IPermissionManager.Stub {
             return PackageManager.PERMISSION_DENIED;
         }
 
-        final CheckPermissionDelegate checkPermissionDelegate;
-        synchronized (mLock) {
-            checkPermissionDelegate = mCheckPermissionDelegate;
-        }
+        final CheckPermissionDelegate checkPermissionDelegate = mCheckPermissionDelegate;
 
         if (checkPermissionDelegate == null) {
             return mPermissionManagerServiceImpl.checkPermission(packageName, permissionName,
@@ -251,10 +248,7 @@ public class PermissionManagerService extends IPermissionManager.Stub {
 
         String persistentDeviceId = getPersistentDeviceId(deviceId);
 
-        final CheckPermissionDelegate checkPermissionDelegate;
-        synchronized (mLock) {
-            checkPermissionDelegate = mCheckPermissionDelegate;
-        }
+        final CheckPermissionDelegate checkPermissionDelegate = mCheckPermissionDelegate;
         if (checkPermissionDelegate == null) {
             return mPermissionManagerServiceImpl.checkUidPermission(uid, permissionName,
                     persistentDeviceId);
@@ -335,6 +329,8 @@ public class PermissionManagerService extends IPermissionManager.Stub {
     private void setCheckPermissionDelegateInternal(CheckPermissionDelegate delegate) {
         synchronized (mLock) {
             mCheckPermissionDelegate = delegate;
+            com.android.server.permission.YasvaraPermissionCache.setHasCheckPermissionDelegate(
+                    delegate != null);
         }
     }
 

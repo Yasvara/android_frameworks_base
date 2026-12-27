@@ -96,37 +96,9 @@ static jlong nativeGetCpuDelayTimeForPid(JNIEnv* /* env */, jclass /* clazz */, 
     return static_cast<jlong>(wait_ns / 1000000ULL);
 }
 
-static jboolean nativeReadSystemCpuTotals(JNIEnv* env, jclass /* clazz */, jlongArray out7) {
-    if (out7 == nullptr || env->GetArrayLength(out7) < 7) {
-        return JNI_FALSE;
-    }
-    uint8_t buf[512];
-    ssize_t len = readProcFile("/proc/stat", buf, sizeof(buf));
-    if (len <= 0) {
-        return JNI_FALSE;
-    }
-    YasvaraProcStatTotals totals{};
-    if (!yasvara_proc_stats_parse_proc_stat(buf, static_cast<size_t>(len), &totals)) {
-        return JNI_FALSE;
-    }
-    const uint64_t jiffyMs = static_cast<uint64_t>(getJiffyMillis());
-    jlong vals[7] = {
-        static_cast<jlong>(totals.user * jiffyMs),
-        static_cast<jlong>(totals.nice * jiffyMs),
-        static_cast<jlong>(totals.system * jiffyMs),
-        static_cast<jlong>(totals.idle * jiffyMs),
-        static_cast<jlong>(totals.iowait * jiffyMs),
-        static_cast<jlong>(totals.irq * jiffyMs),
-        static_cast<jlong>(totals.softirq * jiffyMs),
-    };
-    env->SetLongArrayRegion(out7, 0, 7, vals);
-    return JNI_TRUE;
-}
-
 static const JNINativeMethod gMethods[] = {
     {"nativeGetCpuTimeForPid", "(I)J", (void*)nativeGetCpuTimeForPid},
     {"nativeGetCpuDelayTimeForPid", "(I)J", (void*)nativeGetCpuDelayTimeForPid},
-    {"nativeReadSystemCpuTotals", "([J)Z", (void*)nativeReadSystemCpuTotals},
 };
 
 }  // namespace

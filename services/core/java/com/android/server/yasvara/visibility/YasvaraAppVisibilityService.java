@@ -19,6 +19,7 @@ import android.content.pm.ResolveInfo;
 import android.hardware.usb.UsbManager;
 import android.os.Binder;
 import android.os.Handler;
+import android.os.Process;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.security.yasvara.YasvaraRiskCacheReset;
@@ -48,6 +49,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1322,7 +1324,28 @@ public final class YasvaraAppVisibilityService extends IYasvaraAppVisibility.Stu
             protectedForAkar.add(overrideCallers[i]);
         }
         final int[] syncUids = toIntArray(protectedForAkar);
-        mHandler.post(() -> YasvaraRootService.syncTabirProtectedUids(syncUids));
+        mHandler.post(() -> {
+            YasvaraRootService.syncTabirProtectedUids(syncUids);
+            syncTabirCacertsHideUids(syncUids);
+        });
+    }
+
+    private static final String CACERTS_HIDE_SWITCH = "/sys/kernel/yasvara_hide/cacerts_uids";
+
+    private static void syncTabirCacertsHideUids(int[] appIds) {
+        StringBuilder sb = new StringBuilder(appIds.length * 6 + 1);
+        for (int i = 0; i < appIds.length; i++) {
+            int id = appIds[i];
+            if (id < Process.FIRST_APPLICATION_UID || id > Process.LAST_APPLICATION_UID) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(id);
+        }
+        sb.append('\n');
+        try (FileOutputStream fos = new FileOutputStream(CACERTS_HIDE_SWITCH)) {
+            fos.write(sb.toString().getBytes(StandardCharsets.US_ASCII));
+        } catch (IOException e) {
+            Slog.w(TAG, "Failed syncing Tabir cacerts hide UIDs", e);
+        }
     }
 
     private boolean isModule(ApplicationInfo app, boolean allowApkZipScan) {

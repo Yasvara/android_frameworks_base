@@ -724,8 +724,48 @@ private:
     // Read a cgroup file into a stack buffer without heap allocation.  Returns bytes read (>= 0)
     // on complete read, -1 on I/O error, or -2 if the file exceeds `cap` bytes.
     ssize_t readCgroupToStack(CgroupFile file, char* buf, size_t cap) const {
-        std::string path = cgroupPath(file);
-        base::unique_fd fd(TEMP_FAILURE_RETRY(open(path.c_str(), O_RDONLY | O_CLOEXEC)));
+        const char* leaf = nullptr;
+        switch (file) {
+            case CgroupFile::kUnknown:
+                leaf = nullptr;
+                break;
+            case CgroupFile::kMemoryStat:
+                leaf = "memory.stat";
+                break;
+            case CgroupFile::kMemoryEvent:
+                leaf = "memory.events.local";
+                break;
+            case CgroupFile::kMemoryHigh:
+                leaf = "memory.high";
+                break;
+            case CgroupFile::kSwapCurrent:
+                leaf = "memory.swap.current";
+                break;
+            case CgroupFile::kSwapMax:
+                leaf = "memory.swap.max";
+                break;
+        }
+        char stackPath[128];
+        std::string fallbackPath;
+        const char* openPath = "/dev/null";
+        if (leaf != nullptr) {
+            const std::string& root = mCgroupRoot.native();
+            int n;
+            if (root.empty()) {
+                n = snprintf(stackPath, sizeof(stackPath), "%s", leaf);
+            } else {
+                const bool hasSlash = (root.back() == '/');
+                n = snprintf(stackPath, sizeof(stackPath), hasSlash ? "%s%s" : "%s/%s",
+                             root.c_str(), leaf);
+            }
+            if (n > 0 && static_cast<size_t>(n) < sizeof(stackPath)) {
+                openPath = stackPath;
+            } else {
+                fallbackPath = cgroupPath(file);
+                openPath = fallbackPath.c_str();
+            }
+        }
+        base::unique_fd fd(TEMP_FAILURE_RETRY(open(openPath, O_RDONLY | O_CLOEXEC)));
         if (fd < 0) return -1;
         size_t total = 0;
         while (total < cap) {

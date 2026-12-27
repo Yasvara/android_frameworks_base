@@ -109,7 +109,11 @@ final class ContentProviderRecord extends ContentProviderRecordInternal
     }
 
     public void setProcess(ProcessRecord proc) {
+        final ProcessRecord oldProc = this.mProc;
         this.mProc = proc;
+        if (oldProc != proc) {
+            onHostProcessChanged(oldProc, proc);
+        }
         if (ActivityManagerService.TRACK_PROCSTATS_ASSOCIATIONS) {
             for (int iconn = mConnections.size() - 1; iconn >= 0; iconn--) {
                 final ContentProviderConnection conn = mConnections.get(iconn);

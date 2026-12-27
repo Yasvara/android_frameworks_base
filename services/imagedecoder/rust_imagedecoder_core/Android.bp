@@ -7,9 +7,9 @@ package {
 
 rust_ffi_static {
     name: "libyasvara_imagedecoder_core",
+    defaults: ["yasvara_hw_rust_defaults"],
     crate_name: "yasvara_imagedecoder_core",
     srcs: ["src/lib.rs"],
-    edition: "2021",
     prefer_rlib: true,
     no_stdlibs: true,
     stdlibs: [
@@ -18,19 +18,9 @@ rust_ffi_static {
     ],
     export_include_dirs: ["include"],
     flags: [
-        "-C",
-        "opt-level=3",
-        "-C",
-        "codegen-units=1",
+        "-D",
+        "warnings",
     ],
-    arch: {
-        arm64: {
-            flags: [
-                "-C",
-                "target-feature=+crc",
-            ],
-        },
-    },
     host_supported: true,
 }
 

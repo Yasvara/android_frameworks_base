@@ -170,6 +170,12 @@ import com.android.internal.util.DumpUtils;
 import com.android.internal.util.FrameworkStatsLog;
 import com.android.internal.util.Preconditions;
 import com.android.internal.util.XmlUtils;
+import com.android.internal.util.function.DodecFunction;
+import com.android.internal.util.function.HexConsumer;
+import com.android.internal.util.function.HexFunction;
+import com.android.internal.util.function.NonaFunction;
+import com.android.internal.util.function.QuadFunction;
+import com.android.internal.util.function.UndecFunction;
 import com.android.internal.util.function.pooled.PooledLambda;
 import com.android.modules.utils.TypedXmlPullParser;
 import com.android.modules.utils.TypedXmlSerializer;
@@ -308,7 +314,8 @@ public class AppOpsService extends IAppOpsService.Stub {
             = new AppOpsManagerInternalImpl();
     @Nullable private final DevicePolicyManagerInternal dpmi =
             LocalServices.getService(DevicePolicyManagerInternal.class);
-    @Nullable private VirtualDeviceManagerInternal mVirtualDeviceManagerInternal;
+    @Nullable private volatile VirtualDeviceManagerInternal mVirtualDeviceManagerInternal;
+    private volatile int mIsAutomotiveCache = -1;
 
     /** Map of virtual device id -> persistent device id. */
     private final SparseArray<String> mKnownDeviceIds = new SparseArray<>();
@@ -593,9 +600,11 @@ public class AppOpsService extends IAppOpsService.Stub {
 
         public void clear() {
             mAppOpsCheckingService.removeUid(uid);
+            YasvaraAppOps.removeUid(uid);
             for (int i = 0; i < pkgOps.size(); i++) {
                 String packageName = pkgOps.keyAt(i);
                 mAppOpsCheckingService.removePackage(packageName, UserHandle.getUserId(uid));
+                YasvaraAppOps.removePkg(UserHandle.getUserId(uid), packageName);
             }
         }
 
@@ -618,6 +627,7 @@ public class AppOpsService extends IAppOpsService.Stub {
     final static class Ops extends SparseArray<Op> {
         final String packageName;
         final UidState uidState;
+        final int nativePkgId;
 
         /**
          * The restriction properties of the package. If {@code null} it could not have been read
@@ -637,6 +647,7 @@ public class AppOpsService extends IAppOpsService.Stub {
         Ops(String _packageName, UidState _uidState) {
             packageName = _packageName;
             uidState = _uidState;
+            nativePkgId = YasvaraAppOps.internPkg(_packageName);
         }
     }
 
@@ -657,6 +668,7 @@ public class AppOpsService extends IAppOpsService.Stub {
         int uid;
         final UidState uidState;
         final @NonNull String packageName;
+        final int nativePkgId;
 
         /**
          * Map to retrieve {@link AttributedOp} for a particular device and attribution tag.
@@ -671,6 +683,7 @@ public class AppOpsService extends IAppOpsService.Stub {
             this.uid = uid;
             this.uidState = uidState;
             this.packageName = packageName.intern();
+            this.nativePkgId = YasvaraAppOps.internPkg(this.packageName);
             // We keep an invariant that the persistent device will always have an entry in
             // mDeviceAttributedOps.
             mDeviceAttributedOps.put(PERSISTENT_DEVICE_ID_DEFAULT,
@@ -1158,6 +1171,7 @@ public class AppOpsService extends IAppOpsService.Stub {
     }
 
     private void onPackageReplaced(String pkgName, int uid) {
+        YasvaraAppOps.verifyCacheInvalidatePkg(uid, pkgName);
         AndroidPackage pkg = getPackageManagerInternal().getPackage(pkgName);
         if (pkg == null) {
             return;
@@ -1169,6 +1183,7 @@ public class AppOpsService extends IAppOpsService.Stub {
     }
 
     public void systemReady() {
+        YasvaraAppOps.ensureInitialized();
         mVirtualDeviceManagerInternal = LocalServices.getService(
                 VirtualDeviceManagerInternal.class);
         mAppOpsCheckingService.systemReady();
@@ -1485,6 +1500,11 @@ public class AppOpsService extends IAppOpsService.Stub {
         // Remove any package state if such.
         removedOps = uidState.pkgOps.remove(packageName);
         mAppOpsCheckingService.removePackage(packageName, UserHandle.getUserId(uid));
+        YasvaraAppOps.removePkg(UserHandle.getUserId(uid), packageName);
+        YasvaraAppOps.verifyCacheInvalidatePkg(uid, packageName);
+        if (removedOps != null) {
+            YasvaraAppOps.evictPkgEvents(uid, removedOps.nativePkgId);
+        }
 
         if (removedOps != null) {
             scheduleFastWriteLocked();
@@ -3131,6 +3151,36 @@ public class AppOpsService extends IAppOpsService.Stub {
      */
     private @Mode int getAppOpMode(int code, int uid, @NonNull String packageName,
             @Nullable String attributionTag, int virtualDeviceId, boolean raw, boolean isCheckOp) {
+        // Lock-free wait-free off-heap fast path (zero synchronized(this), zero allocations).
+        if (virtualDeviceId == Context.DEVICE_ID_DEFAULT
+                && uid != Process.ROOT_UID
+                && !Process.isPrivateComputeCoreUid(uid)
+                && YasvaraAppOps.isReady()
+                && !YasvaraAppOps.isOpRestricted(code)
+                && !(code == OP_CAMERA && isAutomotive())) {
+            final VirtualDeviceManagerInternal vdm = mVirtualDeviceManagerInternal;
+            if (!android.companion.virtualdevice.flags.Flags.vdmAppOps()
+                    || vdm == null
+                    || !vdm.isAppOpRestricted(uid, virtualDeviceId, code)) {
+                final int verifiedFlags = YasvaraAppOps.verifyCacheCheck(
+                        uid, packageName, attributionTag);
+                if (verifiedFlags >= 0) {
+                    if (isOpRestrictedDueToSuspend(code, packageName, uid)) {
+                        return MODE_IGNORED;
+                    }
+                    if (isOpAllowedForUid(uid)) {
+                        return MODE_ALLOWED;
+                    }
+                    final int switchCode = AppOpsManager.opToSwitch(code);
+                    final int fastMode = YasvaraAppOps.checkOp(
+                            uid, UserHandle.getUserId(uid), packageName, switchCode);
+                    if (fastMode >= 0 && (raw || fastMode != MODE_FOREGROUND)) {
+                        return fastMode;
+                    }
+                }
+            }
+        }
+
         PackageVerificationResult pvr;
         try {
             pvr = verifyAndGetBypass(uid, packageName, attributionTag);
@@ -3411,25 +3461,47 @@ public class AppOpsService extends IAppOpsService.Stub {
             String proxyPackageName, @Nullable String proxyAttributionTag, int proxyVirtualDeviceId,
             @OpFlags int flags, boolean shouldCollectAsyncNotedOp, @Nullable String message,
             boolean shouldCollectMessage, int notedCount) {
-        PackageVerificationResult pvr;
-        boolean proxyTrusted = (flags & OP_FLAG_UNTRUSTED_PROXIED) == 0;
-        try {
-            pvr = verifyAndGetBypass(uid, packageName, attributionTag, proxyUid, proxyPackageName,
-                    proxyTrusted);
-            if (!pvr.isAttributionTagValid) {
-                attributionTag = null;
+        RestrictionBypass bypass = null;
+        boolean isAttributionTagValid = false;
+        boolean verifiedFast = false;
+        if (proxyUid == Process.INVALID_UID
+                && uid != Process.ROOT_UID
+                && !Process.isPrivateComputeCoreUid(uid)
+                && YasvaraAppOps.isReady()) {
+            final int cachedFlags = YasvaraAppOps.verifyCacheCheck(
+                    uid, packageName, attributionTag);
+            if (cachedFlags >= 0) {
+                bypass = YasvaraAppOps.unpackBypass(cachedFlags);
+                isAttributionTagValid = (cachedFlags & YasvaraAppOps.VERIFY_FLAG_ATTR_VALID) != 0;
+                if (!isAttributionTagValid) {
+                    attributionTag = null;
+                }
+                verifiedFast = true;
             }
-        } catch (SecurityException e) {
-            logVerifyAndGetBypassFailure(uid, e, "noteOperation");
-            // TODO(b/333931259): Remove extra logging after this issue is diagnosed.
-            if (code == OP_BLUETOOTH_CONNECT) {
-                Slog.e(TAG, "noting OP_BLUETOOTH_CONNECT returned MODE_ERRORED as"
-                        + " verifyAndGetBypass returned a SecurityException for package: "
-                        + packageName + " and uid: " + uid + " and attributionTag: "
-                        + attributionTag, e);
+        }
+        if (!verifiedFast) {
+            PackageVerificationResult pvr;
+            boolean proxyTrusted = (flags & OP_FLAG_UNTRUSTED_PROXIED) == 0;
+            try {
+                pvr = verifyAndGetBypass(uid, packageName, attributionTag, proxyUid,
+                        proxyPackageName, proxyTrusted);
+                bypass = pvr.bypass;
+                isAttributionTagValid = pvr.isAttributionTagValid;
+                if (!isAttributionTagValid) {
+                    attributionTag = null;
+                }
+            } catch (SecurityException e) {
+                logVerifyAndGetBypassFailure(uid, e, "noteOperation");
+                // TODO(b/333931259): Remove extra logging after this issue is diagnosed.
+                if (code == OP_BLUETOOTH_CONNECT) {
+                    Slog.e(TAG, "noting OP_BLUETOOTH_CONNECT returned MODE_ERRORED as"
+                            + " verifyAndGetBypass returned a SecurityException for package: "
+                            + packageName + " and uid: " + uid + " and attributionTag: "
+                            + attributionTag, e);
+                }
+                return new SyncNotedAppOp(AppOpsManager.MODE_ERRORED, code, attributionTag,
+                        packageName);
             }
-            return new SyncNotedAppOp(AppOpsManager.MODE_ERRORED, code, attributionTag,
-                    packageName);
         }
         if (isOpRestrictedDueToSuspend(code, packageName, uid)) {
             return new SyncNotedAppOp(AppOpsManager.MODE_IGNORED, code, attributionTag,
@@ -3442,7 +3514,7 @@ public class AppOpsService extends IAppOpsService.Stub {
 
         synchronized (this) {
             final Ops ops = getOpsLocked(uid, packageName, attributionTag,
-                    pvr.isAttributionTagValid, pvr.bypass, /* edit */ true);
+                    isAttributionTagValid, bypass, /* edit */ true);
             if (ops == null) {
                 scheduleOpNotedIfNeededLocked(code, uid, packageName, attributionTag,
                         virtualDeviceId, flags, AppOpsManager.MODE_IGNORED);
@@ -3456,8 +3528,8 @@ public class AppOpsService extends IAppOpsService.Stub {
                             + " uid: " + uid
                             + " packageName: " + packageName
                             + " attributionTag: " + attributionTag
-                            + " pvr.isAttributionTagValid: " + pvr.isAttributionTagValid
-                            + " pvr.bypass: " + pvr.bypass);
+                            + " pvr.isAttributionTagValid: " + isAttributionTagValid
+                            + " pvr.bypass: " + bypass);
                     Slog.e(TAG, "mUidStates.get(" + uid + "): " + mUidStates.get(uid));
                 }
                 return new SyncNotedAppOp(AppOpsManager.MODE_ERRORED, code, attributionTag,
@@ -3475,7 +3547,7 @@ public class AppOpsService extends IAppOpsService.Stub {
             final int switchCode = AppOpsManager.opToSwitch(code);
             final UidState uidState = ops.uidState;
             if (isOpRestrictedLocked(uid, code, packageName, attributionTag, virtualDeviceId,
-                    pvr.bypass, false)) {
+                    bypass, false)) {
                 attributedOp.rejected(uidState.getState(), flags, notedCount);
                 scheduleOpNotedIfNeededLocked(code, uid, packageName, attributionTag,
                         virtualDeviceId, flags, AppOpsManager.MODE_IGNORED);
@@ -3487,54 +3559,109 @@ public class AppOpsService extends IAppOpsService.Stub {
 
                 // If there is a non-default per UID policy (we set UID op mode only if
                 // non-default) it takes over, otherwise use the per package policy.
-            } else if (getUidMode(uidState.uid,
-                    getPersistentDeviceIdForOp(virtualDeviceId, switchCode), switchCode)
-                    != AppOpsManager.opToDefaultMode(switchCode)) {
-                final int uidMode =
-                        uidState.evalMode(
-                                code,
-                                getUidMode(
-                                        uidState.uid,
-                                        getPersistentDeviceIdForOp(virtualDeviceId, switchCode),
-                                        switchCode));
-                if (uidMode != AppOpsManager.MODE_ALLOWED) {
-                    if (DEBUG) Slog.d(TAG, "noteOperation: uid reject #" + uidMode + " for code "
-                            + switchCode + " (" + code + ") uid " + uid + " package "
-                            + packageName + " flags: " + AppOpsManager.flagsToString(flags));
-                    attributedOp.rejected(uidState.getState(), flags, notedCount);
-                    scheduleOpNotedIfNeededLocked(code, uid, packageName, attributionTag,
-                            virtualDeviceId, flags, uidMode);
-                    // TODO(b/333931259): Remove extra logging after this issue is diagnosed.
-                    if (code == OP_BLUETOOTH_CONNECT && uidMode == MODE_ERRORED) {
-                        Slog.e(TAG, "noting OP_BLUETOOTH_CONNECT returned MODE_ERRORED as"
-                                + " uid mode is MODE_ERRORED");
-                    }
-                    return new SyncNotedAppOp(uidMode, code, attributionTag, packageName);
-                }
             } else {
-                final Op switchOp = switchCode != code ? getOpLocked(ops, switchCode, uid, true)
-                        : op;
-                final int mode =
-                        switchOp.uidState.evalMode(
-                                switchOp.op,
-                                mAppOpsCheckingService.getPackageMode(
-                                        switchOp.packageName,
-                                        switchOp.op,
-                                        UserHandle.getUserId(switchOp.uid),
-                                        isPccUidAndPccOnlyFlagEnabled(switchOp.uid)));
-                if (mode != AppOpsManager.MODE_ALLOWED) {
-                    if (DEBUG) Slog.d(TAG, "noteOperation: reject #" + mode + " for code "
-                            + switchCode + " (" + code + ") uid " + uid + " package "
-                            + packageName + " flags: " + AppOpsManager.flagsToString(flags));
-                    attributedOp.rejected(uidState.getState(), flags, notedCount);
-                    scheduleOpNotedIfNeededLocked(code, uid, packageName, attributionTag,
-                            virtualDeviceId, flags, mode);
-                    // TODO(b/333931259): Remove extra logging after this issue is diagnosed.
-                    if (code == OP_BLUETOOTH_CONNECT && mode == MODE_ERRORED) {
-                        Slog.e(TAG, "noting OP_BLUETOOTH_CONNECT returned MODE_ERRORED as"
-                                + " package mode is MODE_ERRORED");
+                // Single-JNI fused fast path: wait-free UID+pkg mode resolve + off-heap EventRing
+                // LSE update in one crossing (preserves SamarHooks, YasvaraPrivacyPolicy,
+                // isOpRestrictedLocked, noted watchers, historical registry, and fg eval fallback).
+                if (virtualDeviceId == Context.DEVICE_ID_DEFAULT
+                        && proxyUid == Process.INVALID_UID
+                        && uid != Process.ROOT_UID
+                        && !Process.isPrivateComputeCoreUid(uid)
+                        && switchCode == code
+                        && op.nativePkgId != 0
+                        && YasvaraAppOps.isReady()) {
+                    final int curUidState = uidState.getState();
+                    final int bucketBit = YasvaraAppOps.uidStateToBucketBit(curUidState, flags);
+                    if (bucketBit >= 0) {
+                        final long noteTime = System.currentTimeMillis();
+                        final long packed = YasvaraAppOps.noteOpFast(
+                                uid, UserHandle.getUserId(uid), packageName, attributionTag,
+                                code, switchCode, curUidState, flags, noteTime, -1L, notedCount);
+                        final int fastMode = (int) (packed & 0xFFL);
+                        final boolean fastRecorded = (packed & (1L << 8)) != 0;
+                        final boolean fastNeedsFgEval = (packed & (1L << 9)) != 0;
+                        if (fastMode != 0xFF && !fastNeedsFgEval && fastRecorded) {
+                            if (fastMode != AppOpsManager.MODE_ALLOWED) {
+                                if (DEBUG) Slog.d(TAG, "noteOperation: fast reject #" + fastMode
+                                        + " for code " + switchCode + " (" + code + ") uid " + uid
+                                        + " package " + packageName + " flags: "
+                                        + AppOpsManager.flagsToString(flags));
+                                attributedOp.onNativeRejectRecorded(
+                                        noteTime, curUidState, flags, bucketBit, notedCount);
+                                scheduleOpNotedIfNeededLocked(code, uid, packageName,
+                                        attributionTag, virtualDeviceId, flags, fastMode);
+                                if (code == OP_BLUETOOTH_CONNECT && fastMode == MODE_ERRORED) {
+                                    Slog.e(TAG, "noting OP_BLUETOOTH_CONNECT returned MODE_ERRORED"
+                                            + " as fast mode is MODE_ERRORED");
+                                }
+                                return new SyncNotedAppOp(fastMode, code, attributionTag,
+                                        packageName);
+                            }
+                            if (DEBUG) {
+                                Slog.d(TAG,
+                                        "noteOperation: allowing (fast) code " + code + " uid "
+                                                + uid + " package " + packageName
+                                                + (attributionTag == null ? ""
+                                                : "." + attributionTag) + " flags: "
+                                                + AppOpsManager.flagsToString(flags));
+                            }
+                            scheduleOpNotedIfNeededLocked(code, uid, packageName, attributionTag,
+                                    virtualDeviceId, flags, AppOpsManager.MODE_ALLOWED);
+                            attributedOp.onNativeAccessRecorded(
+                                    noteTime, curUidState, flags, bucketBit, notedCount);
+                            if (shouldCollectAsyncNotedOp) {
+                                collectAsyncNotedOp(uid, packageName, code, attributionTag, flags,
+                                        message, shouldCollectMessage, notedCount);
+                            }
+                            return new SyncNotedAppOp(AppOpsManager.MODE_ALLOWED, code,
+                                    attributionTag, packageName);
+                        }
                     }
-                    return new SyncNotedAppOp(mode, code, attributionTag, packageName);
+                }
+
+                final int rawUidMode = getUidMode(uidState.uid,
+                        getPersistentDeviceIdForOp(virtualDeviceId, switchCode), switchCode);
+                if (rawUidMode != AppOpsManager.opToDefaultMode(switchCode)) {
+                    final int uidMode = uidState.evalMode(code, rawUidMode);
+                    if (uidMode != AppOpsManager.MODE_ALLOWED) {
+                        if (DEBUG) Slog.d(TAG, "noteOperation: uid reject #" + uidMode + " for code "
+                                + switchCode + " (" + code + ") uid " + uid + " package "
+                                + packageName + " flags: " + AppOpsManager.flagsToString(flags));
+                        attributedOp.rejected(uidState.getState(), flags, notedCount);
+                        scheduleOpNotedIfNeededLocked(code, uid, packageName, attributionTag,
+                                virtualDeviceId, flags, uidMode);
+                        // TODO(b/333931259): Remove extra logging after this issue is diagnosed.
+                        if (code == OP_BLUETOOTH_CONNECT && uidMode == MODE_ERRORED) {
+                            Slog.e(TAG, "noting OP_BLUETOOTH_CONNECT returned MODE_ERRORED as"
+                                    + " uid mode is MODE_ERRORED");
+                        }
+                        return new SyncNotedAppOp(uidMode, code, attributionTag, packageName);
+                    }
+                } else {
+                    final Op switchOp = switchCode != code ? getOpLocked(ops, switchCode, uid, true)
+                            : op;
+                    final int mode =
+                            switchOp.uidState.evalMode(
+                                    switchOp.op,
+                                    mAppOpsCheckingService.getPackageMode(
+                                            switchOp.packageName,
+                                            switchOp.op,
+                                            UserHandle.getUserId(switchOp.uid),
+                                            isPccUidAndPccOnlyFlagEnabled(switchOp.uid)));
+                    if (mode != AppOpsManager.MODE_ALLOWED) {
+                        if (DEBUG) Slog.d(TAG, "noteOperation: reject #" + mode + " for code "
+                                + switchCode + " (" + code + ") uid " + uid + " package "
+                                + packageName + " flags: " + AppOpsManager.flagsToString(flags));
+                        attributedOp.rejected(uidState.getState(), flags, notedCount);
+                        scheduleOpNotedIfNeededLocked(code, uid, packageName, attributionTag,
+                                virtualDeviceId, flags, mode);
+                        // TODO(b/333931259): Remove extra logging after this issue is diagnosed.
+                        if (code == OP_BLUETOOTH_CONNECT && mode == MODE_ERRORED) {
+                            Slog.e(TAG, "noting OP_BLUETOOTH_CONNECT returned MODE_ERRORED as"
+                                    + " package mode is MODE_ERRORED");
+                        }
+                        return new SyncNotedAppOp(mode, code, attributionTag, packageName);
+                    }
                 }
             }
             if (DEBUG) {
@@ -3724,6 +3851,10 @@ public class AppOpsService extends IAppOpsService.Stub {
                         && shouldCollectMessage) {
                     reportRuntimeAppOpAccessMessageAsyncLocked(uid, packageName, opCode,
                             attributionTag, message);
+                }
+
+                if (mAsyncOpWatchers.isEmpty()) {
+                    return;
                 }
 
                 Pair<String, Integer> key = getAsyncNotedOpsKey(packageName, uid);
@@ -5043,7 +5174,13 @@ public class AppOpsService extends IAppOpsService.Stub {
                     && isPackageNullOrSystem(proxyPackageName, proxyUid));
         }
 
+        final int rawUid = uid;
         uid = resolveSpecialUidIfNeeded(uid, packageName);
+        final boolean canCacheVerify = proxyUid == Process.INVALID_UID
+                && !Process.isPrivateComputeCoreUid(rawUid)
+                && packageName != null
+                && YasvaraAppOps.isReady();
+        final long verifyEpoch = canCacheVerify ? YasvaraAppOps.getEpoch() : 0L;
 
         // Do not check if uid/packageName/attributionTag is already known.
         synchronized (this) {
@@ -5053,8 +5190,12 @@ public class AppOpsService extends IAppOpsService.Stub {
 
                 if (ops != null && (attributionTag == null || ops.knownAttributionTags.contains(
                         attributionTag)) && ops.bypass != null) {
-                    return new PackageVerificationResult(ops.bypass,
-                            ops.validAttributionTags.contains(attributionTag));
+                    final boolean attrValid = ops.validAttributionTags.contains(attributionTag);
+                    if (canCacheVerify && verifyEpoch != 0L) {
+                        YasvaraAppOps.verifyCachePut(rawUid, packageName, attributionTag,
+                                YasvaraAppOps.packBypassFlags(ops.bypass, attrValid), verifyEpoch);
+                    }
+                    return new PackageVerificationResult(ops.bypass, attrValid);
                 }
             }
         }
@@ -5088,9 +5229,15 @@ public class AppOpsService extends IAppOpsService.Stub {
             // We only allow bypassing the attribution tag verification if the proxy is a
             // system app (or is null), in order to prevent abusive apps clogging the appops
             // system with unlimited attribution tags via proxy calls.
+            final boolean nonAppAttrValid =
+                    isProxyTrusted && isPackageNullOrSystem(proxyPackageName, proxyUid);
+            if (canCacheVerify && verifyEpoch != 0L) {
+                YasvaraAppOps.verifyCachePut(rawUid, packageName, attributionTag,
+                        YasvaraAppOps.packBypassFlags(RestrictionBypass.UNRESTRICTED,
+                                nonAppAttrValid), verifyEpoch);
+            }
             return new PackageVerificationResult(RestrictionBypass.UNRESTRICTED,
-                    /* isAttributionTagValid */ isProxyTrusted
-                    && isPackageNullOrSystem(proxyPackageName, proxyUid));
+                    /* isAttributionTagValid */ nonAppAttrValid);
         }
 
         int userId = UserHandle.getUserId(uid);
@@ -5142,6 +5289,10 @@ public class AppOpsService extends IAppOpsService.Stub {
             String otherUidMessage = DEBUG ? " but it is really " + pkgUid : " but it is not";
             throw new SecurityException("Specified package \"" + packageName + "\" under uid " + uid
                     + otherUidMessage);
+        }
+        if (canCacheVerify && verifyEpoch != 0L) {
+            YasvaraAppOps.verifyCachePut(rawUid, packageName, attributionTag,
+                    YasvaraAppOps.packBypassFlags(bypass, isAttributionTagValid), verifyEpoch);
         }
         return new PackageVerificationResult(bypass, isAttributionTagValid);
     }
@@ -5338,7 +5489,17 @@ public class AppOpsService extends IAppOpsService.Stub {
     }
 
     private boolean isAutomotive() {
-        return mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE);
+        int cached = mIsAutomotiveCache;
+        if (cached >= 0) {
+            return cached != 0;
+        }
+        final PackageManager pm = mContext.getPackageManager();
+        if (pm == null) {
+            return false;
+        }
+        final boolean auto = pm.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE);
+        mIsAutomotiveCache = auto ? 1 : 0;
+        return auto;
     }
 
     private boolean isOpRestrictedLocked(int uid, int code, String packageName,
@@ -7188,7 +7349,10 @@ public class AppOpsService extends IAppOpsService.Stub {
             }
             Ops removedOps = uidState.pkgOps.remove(packageName);
             mAppOpsCheckingService.removePackage(packageName, UserHandle.getUserId(uid));
+            YasvaraAppOps.removePkg(UserHandle.getUserId(uid), packageName);
+            YasvaraAppOps.verifyCacheInvalidatePkg(uid, packageName);
             if (removedOps != null) {
+                YasvaraAppOps.evictPkgEvents(uid, removedOps.nativePkgId);
                 scheduleFastWriteLocked();
             }
         }
@@ -7990,6 +8154,46 @@ public class AppOpsService extends IAppOpsService.Stub {
     private final class CheckOpsDelegateDispatcher {
         private final @Nullable CheckOpsDelegate mPolicy;
         private final @Nullable CheckOpsDelegate mCheckOpsDelegate;
+        private final HexFunction<Integer, Integer, String, String, Integer, Boolean, Integer>
+                mCheckOpSuper = AppOpsService.this::checkOperationImpl;
+        private final HexFunction<Integer, Integer, String, String, Integer, Boolean, Integer>
+                mCheckOpDelegate = this::checkDelegateOperationImpl;
+        private final QuadFunction<Integer, Integer, Integer, String, Integer>
+                mCheckAudioSuper = AppOpsService.this::checkAudioOperationImpl;
+        private final QuadFunction<Integer, Integer, Integer, String, Integer>
+                mCheckAudioDelegate = this::checkDelegateAudioOperationImpl;
+        private final NonaFunction<Integer, Integer, String, String, Integer, Boolean, String,
+                Boolean, Integer, SyncNotedAppOp>
+                mNoteOpSuper = AppOpsService.this::noteOperationImpl;
+        private final NonaFunction<Integer, Integer, String, String, Integer, Boolean, String,
+                Boolean, Integer, SyncNotedAppOp>
+                mNoteOpDelegate = this::noteDelegateOperationImpl;
+        private final HexFunction<Integer, AttributionSource, Boolean, String, Boolean,
+                Boolean, SyncNotedAppOp>
+                mNoteProxySuper = AppOpsService.this::noteProxyOperationImpl;
+        private final HexFunction<Integer, AttributionSource, Boolean, String, Boolean,
+                Boolean, SyncNotedAppOp>
+                mNoteProxyDelegate = this::noteDelegateProxyOperationImpl;
+        private final DodecFunction<IBinder, Integer, Integer, String, String, Integer, Boolean,
+                Boolean, String, Boolean, Integer, Integer, SyncNotedAppOp>
+                mStartOpSuper = AppOpsService.this::startOperationImpl;
+        private final DodecFunction<IBinder, Integer, Integer, String, String, Integer, Boolean,
+                Boolean, String, Boolean, Integer, Integer, SyncNotedAppOp>
+                mStartOpDelegate = this::startDelegateOperationImpl;
+        private final UndecFunction<IBinder, Integer, AttributionSource, Boolean,
+                Boolean, String, Boolean, Boolean, Integer, Integer, Integer, SyncNotedAppOp>
+                mStartProxySuper = AppOpsService.this::startProxyOperationImpl;
+        private final UndecFunction<IBinder, Integer, AttributionSource, Boolean,
+                Boolean, String, Boolean, Boolean, Integer, Integer, Integer, SyncNotedAppOp>
+                mStartProxyDelegate = this::startDelegateProxyOperationImpl;
+        private final HexConsumer<IBinder, Integer, Integer, String, String, Integer>
+                mFinishOpSuper = AppOpsService.this::finishOperationImpl;
+        private final HexConsumer<IBinder, Integer, Integer, String, String, Integer>
+                mFinishOpDelegate = this::finishDelegateOperationImpl;
+        private final QuadFunction<IBinder, Integer, AttributionSource, Boolean, Void>
+                mFinishProxySuper = AppOpsService.this::finishProxyOperationImpl;
+        private final QuadFunction<IBinder, Integer, AttributionSource, Boolean, Void>
+                mFinishProxyDelegate = this::finishDelegateProxyOperationImpl;
 
         CheckOpsDelegateDispatcher(@Nullable CheckOpsDelegate policy,
                 @Nullable CheckOpsDelegate checkOpsDelegate) {
@@ -8002,12 +8206,10 @@ public class AppOpsService extends IAppOpsService.Stub {
             if (mPolicy != null) {
                 if (mCheckOpsDelegate != null) {
                     return mPolicy.checkOperation(code, uid, packageName, attributionTag,
-                            virtualDeviceId, raw, this::checkDelegateOperationImpl
-                    );
+                            virtualDeviceId, raw, mCheckOpDelegate);
                 } else {
                     return mPolicy.checkOperation(code, uid, packageName, attributionTag,
-                            virtualDeviceId, raw, AppOpsService.this::checkOperationImpl
-                    );
+                            virtualDeviceId, raw, mCheckOpSuper);
                 }
             } else if (mCheckOpsDelegate != null) {
                 return checkDelegateOperationImpl(code, uid, packageName, attributionTag,
@@ -8019,17 +8221,17 @@ public class AppOpsService extends IAppOpsService.Stub {
         private int checkDelegateOperationImpl(int code, int uid, String packageName,
                  @Nullable String attributionTag, int virtualDeviceId, boolean raw) {
             return mCheckOpsDelegate.checkOperation(code, uid, packageName, attributionTag,
-                    virtualDeviceId, raw, AppOpsService.this::checkOperationImpl);
+                    virtualDeviceId, raw, mCheckOpSuper);
         }
 
         public int checkAudioOperation(int code, int usage, int uid, String packageName) {
             if (mPolicy != null) {
                 if (mCheckOpsDelegate != null) {
                     return mPolicy.checkAudioOperation(code, usage, uid, packageName,
-                            this::checkDelegateAudioOperationImpl);
+                            mCheckAudioDelegate);
                 } else {
                     return mPolicy.checkAudioOperation(code, usage, uid, packageName,
-                            AppOpsService.this::checkAudioOperationImpl);
+                            mCheckAudioSuper);
                 }
             } else if (mCheckOpsDelegate != null) {
                 return checkDelegateAudioOperationImpl(code, usage, uid, packageName);
@@ -8040,7 +8242,7 @@ public class AppOpsService extends IAppOpsService.Stub {
         private int checkDelegateAudioOperationImpl(int code, int usage, int uid,
                 String packageName) {
             return mCheckOpsDelegate.checkAudioOperation(code, usage, uid, packageName,
-                    AppOpsService.this::checkAudioOperationImpl);
+                    mCheckAudioSuper);
         }
 
         public SyncNotedAppOp noteOperation(int code, int uid, String packageName,
@@ -8050,13 +8252,11 @@ public class AppOpsService extends IAppOpsService.Stub {
                 if (mCheckOpsDelegate != null) {
                     return mPolicy.noteOperation(code, uid, packageName, attributionTag,
                             virtualDeviceId, shouldCollectAsyncNotedOp, message,
-                            shouldCollectMessage, notedCount, this::noteDelegateOperationImpl
-                    );
+                            shouldCollectMessage, notedCount, mNoteOpDelegate);
                 } else {
                     return mPolicy.noteOperation(code, uid, packageName, attributionTag,
                             virtualDeviceId, shouldCollectAsyncNotedOp, message,
-                            shouldCollectMessage, notedCount, AppOpsService.this::noteOperationImpl
-                    );
+                            shouldCollectMessage, notedCount, mNoteOpSuper);
                 }
             } else if (mCheckOpsDelegate != null) {
                 return noteDelegateOperationImpl(code, uid, packageName, attributionTag,
@@ -8074,8 +8274,7 @@ public class AppOpsService extends IAppOpsService.Stub {
                 boolean shouldCollectMessage, int notedCount) {
             return mCheckOpsDelegate.noteOperation(code, uid, packageName, featureId,
                     virtualDeviceId, shouldCollectAsyncNotedOp, message, shouldCollectMessage,
-                    notedCount, AppOpsService.this::noteOperationImpl
-            );
+                    notedCount, mNoteOpSuper);
         }
 
         public SyncNotedAppOp noteProxyOperation(int code, AttributionSource attributionSource,
@@ -8085,11 +8284,11 @@ public class AppOpsService extends IAppOpsService.Stub {
                 if (mCheckOpsDelegate != null) {
                     return mPolicy.noteProxyOperation(code, attributionSource,
                             shouldCollectAsyncNotedOp, message, shouldCollectMessage,
-                            skipProxyOperation, this::noteDelegateProxyOperationImpl);
+                            skipProxyOperation, mNoteProxyDelegate);
                 } else {
                     return mPolicy.noteProxyOperation(code, attributionSource,
                             shouldCollectAsyncNotedOp, message, shouldCollectMessage,
-                            skipProxyOperation, AppOpsService.this::noteProxyOperationImpl);
+                            skipProxyOperation, mNoteProxySuper);
                 }
             } else if (mCheckOpsDelegate != null) {
                 return noteDelegateProxyOperationImpl(code,
@@ -8097,7 +8296,7 @@ public class AppOpsService extends IAppOpsService.Stub {
                         shouldCollectMessage, skipProxyOperation);
             }
             return noteProxyOperationImpl(code, attributionSource, shouldCollectAsyncNotedOp,
-                    message, shouldCollectMessage,skipProxyOperation);
+                    message, shouldCollectMessage, skipProxyOperation);
         }
 
         private SyncNotedAppOp noteDelegateProxyOperationImpl(int code,
@@ -8106,7 +8305,7 @@ public class AppOpsService extends IAppOpsService.Stub {
                 boolean skipProxyOperation) {
             return mCheckOpsDelegate.noteProxyOperation(code, attributionSource,
                     shouldCollectAsyncNotedOp, message, shouldCollectMessage, skipProxyOperation,
-                    AppOpsService.this::noteProxyOperationImpl);
+                    mNoteProxySuper);
         }
 
         public SyncNotedAppOp startOperation(IBinder token, int code, int uid,
@@ -8119,25 +8318,21 @@ public class AppOpsService extends IAppOpsService.Stub {
                     return mPolicy.startOperation(token, code, uid, packageName, attributionTag,
                             virtualDeviceId, startIfModeDefault, shouldCollectAsyncNotedOp, message,
                             shouldCollectMessage, attributionFlags, attributionChainId,
-                            this::startDelegateOperationImpl
-                    );
+                            mStartOpDelegate);
                 } else {
                     return mPolicy.startOperation(token, code, uid, packageName, attributionTag,
                             virtualDeviceId, startIfModeDefault, shouldCollectAsyncNotedOp, message,
                             shouldCollectMessage, attributionFlags, attributionChainId,
-                            AppOpsService.this::startOperationImpl
-                    );
+                            mStartOpSuper);
                 }
             } else if (mCheckOpsDelegate != null) {
                 return startDelegateOperationImpl(token, code, uid, packageName, attributionTag,
                         virtualDeviceId, startIfModeDefault, shouldCollectAsyncNotedOp, message,
-                        shouldCollectMessage, attributionFlags, attributionChainId
-                );
+                        shouldCollectMessage, attributionFlags, attributionChainId);
             }
             return startOperationImpl(token, code, uid, packageName, attributionTag,
                     virtualDeviceId, startIfModeDefault, shouldCollectAsyncNotedOp, message,
-                    shouldCollectMessage, attributionFlags, attributionChainId
-            );
+                    shouldCollectMessage, attributionFlags, attributionChainId);
         }
 
         private SyncNotedAppOp startDelegateOperationImpl(IBinder token, int code, int uid,
@@ -8147,8 +8342,7 @@ public class AppOpsService extends IAppOpsService.Stub {
                 @AttributionFlags int attributionFlags, int attributionChainId) {
             return mCheckOpsDelegate.startOperation(token, code, uid, packageName, attributionTag,
                     virtualDeviceId, startIfModeDefault, shouldCollectAsyncNotedOp, message,
-                    shouldCollectMessage, attributionFlags, attributionChainId,
-                    AppOpsService.this::startOperationImpl);
+                    shouldCollectMessage, attributionFlags, attributionChainId, mStartOpSuper);
         }
 
         public SyncNotedAppOp startProxyOperation(@NonNull IBinder clientId, int code,
@@ -8161,14 +8355,12 @@ public class AppOpsService extends IAppOpsService.Stub {
                     return mPolicy.startProxyOperation(clientId, code, attributionSource,
                             startIfModeDefault, shouldCollectAsyncNotedOp, message,
                             shouldCollectMessage, skipProxyOperation, proxyAttributionFlags,
-                            proxiedAttributionFlags, attributionChainId,
-                            this::startDelegateProxyOperationImpl);
+                            proxiedAttributionFlags, attributionChainId, mStartProxyDelegate);
                 } else {
                     return mPolicy.startProxyOperation(clientId, code, attributionSource,
                             startIfModeDefault, shouldCollectAsyncNotedOp, message,
                             shouldCollectMessage, skipProxyOperation, proxyAttributionFlags,
-                            proxiedAttributionFlags, attributionChainId,
-                            AppOpsService.this::startProxyOperationImpl);
+                            proxiedAttributionFlags, attributionChainId, mStartProxySuper);
                 }
             } else if (mCheckOpsDelegate != null) {
                 return startDelegateProxyOperationImpl(clientId, code, attributionSource,
@@ -8189,7 +8381,7 @@ public class AppOpsService extends IAppOpsService.Stub {
             return mCheckOpsDelegate.startProxyOperation(clientId, code, attributionSource,
                     startIfModeDefault, shouldCollectAsyncNotedOp, message, shouldCollectMessage,
                     skipProxyOperation, proxyAttributionFlags, proxiedAttributionFlsgs,
-                    attributionChainId, AppOpsService.this::startProxyOperationImpl);
+                    attributionChainId, mStartProxySuper);
         }
 
         public void finishOperation(IBinder clientId, int code, int uid, String packageName,
@@ -8197,10 +8389,10 @@ public class AppOpsService extends IAppOpsService.Stub {
             if (mPolicy != null) {
                 if (mCheckOpsDelegate != null) {
                     mPolicy.finishOperation(clientId, code, uid, packageName, attributionTag,
-                            virtualDeviceId, this::finishDelegateOperationImpl);
+                            virtualDeviceId, mFinishOpDelegate);
                 } else {
                     mPolicy.finishOperation(clientId, code, uid, packageName, attributionTag,
-                            virtualDeviceId, AppOpsService.this::finishOperationImpl);
+                            virtualDeviceId, mFinishOpSuper);
                 }
             } else if (mCheckOpsDelegate != null) {
                 finishDelegateOperationImpl(clientId, code, uid, packageName, attributionTag,
@@ -8214,7 +8406,7 @@ public class AppOpsService extends IAppOpsService.Stub {
         private void finishDelegateOperationImpl(IBinder clientId, int code, int uid,
                 String packageName, String attributionTag, int virtualDeviceId) {
             mCheckOpsDelegate.finishOperation(clientId, code, uid, packageName, attributionTag,
-                    virtualDeviceId, AppOpsService.this::finishOperationImpl);
+                    virtualDeviceId, mFinishOpSuper);
         }
 
         public void finishProxyOperation(@NonNull IBinder clientId, int code,
@@ -8222,10 +8414,10 @@ public class AppOpsService extends IAppOpsService.Stub {
             if (mPolicy != null) {
                 if (mCheckOpsDelegate != null) {
                     mPolicy.finishProxyOperation(clientId, code, attributionSource,
-                            skipProxyOperation, this::finishDelegateProxyOperationImpl);
+                            skipProxyOperation, mFinishProxyDelegate);
                 } else {
                     mPolicy.finishProxyOperation(clientId, code, attributionSource,
-                            skipProxyOperation, AppOpsService.this::finishProxyOperationImpl);
+                            skipProxyOperation, mFinishProxySuper);
                 }
             } else if (mCheckOpsDelegate != null) {
                 finishDelegateProxyOperationImpl(clientId, code, attributionSource,
@@ -8238,7 +8430,7 @@ public class AppOpsService extends IAppOpsService.Stub {
         private Void finishDelegateProxyOperationImpl(@NonNull IBinder clientId, int code,
                 @NonNull AttributionSource attributionSource, boolean skipProxyOperation) {
             mCheckOpsDelegate.finishProxyOperation(clientId, code, attributionSource,
-                    skipProxyOperation, AppOpsService.this::finishProxyOperationImpl);
+                    skipProxyOperation, mFinishProxySuper);
             return null;
         }
     }

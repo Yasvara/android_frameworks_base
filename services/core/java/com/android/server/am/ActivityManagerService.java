@@ -6419,6 +6419,7 @@ public class ActivityManagerService extends IActivityManager.Stub
             IStorageManager storageManager = InstallLocationUtils.getStorageManager();
             storageManager.commitChanges();
         } catch (Exception e) {
+            Slog.e(TAG, "Checkpoint commit failed; rebooting", e);
             PowerManager pm = (PowerManager)
                      mInjector.getContext().getSystemService(Context.POWER_SERVICE);
             pm.reboot("Checkpoint commit failed");

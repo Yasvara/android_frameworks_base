@@ -2415,6 +2415,8 @@ public abstract class OomAdjuster {
         boolean success = true;
         int changes = 0;
         applyOomAdjLSP(state, isBatchingOomAdj);
+        // Yasvara Wave 4: Keep Rust OOM graph high-priority skip bitset in sync.
+        OomAdjusterNative.syncHighPrio(state);
         final @SchedGroup int curSchedGroup = state.getCurrentSchedulingGroup();
         final @SchedGroup int oldSchedGroup = state.getSetSchedGroup();
         if (state.getWaitingToKill() != null && !state.getReceivers().isReceivingBroadcast()
@@ -2435,6 +2437,10 @@ public abstract class OomAdjuster {
             }
             int processGroup = schedGroupToThreadGroup(curSchedGroup);
             setAppAndChildProcessGroup(state, processGroup);
+            // Yasvara Wave 3C: Hardware L3 MPAM isolation (bg/restricted -> 2/6 ways, fg -> 6/6 ways).
+            OomAdjusterNative.nativeSetMpamGroup(state.getPid(),
+                    curSchedGroup == SCHED_GROUP_BACKGROUND
+                            || curSchedGroup == SCHED_GROUP_RESTRICTED);
             try {
                 final int renderThreadTid = state.getRenderThreadTid();
                 if (curSchedGroup == SCHED_GROUP_TOP_APP) {

@@ -233,6 +233,13 @@ public final class NotificationRecord {
 
     private int mAuthoritativeRank;
     private String mGlobalSortKey;
+    private boolean mHasPackedSortKey;
+    private int mSortCriticality;
+    private int mSortGroupProxyRank;
+    private boolean mSortIsGroupSummary;
+    @Nullable
+    private String mSortGroupSortKey;
+    private int mSortAuthoritativeRank;
     private int mPackageVisibility;
     private int mSystemImportance = IMPORTANCE_UNSPECIFIED;
     private int mAssistantImportance = IMPORTANCE_UNSPECIFIED;
@@ -722,7 +729,7 @@ public final class NotificationRecord {
         pw.println(prefix + "mCanceledAfterLifetimeExtension=" + mCanceledAfterLifetimeExtension);
         pw.println(prefix + "mIntercept=" + mIntercept);
         pw.println(prefix + "mHidden==" + mHidden);
-        pw.println(prefix + "mGlobalSortKey=" + mGlobalSortKey);
+        pw.println(prefix + "mGlobalSortKey=" + getGlobalSortKey());
         pw.println(prefix + "mRankingTimeMs=" + mRankingTimeMs);
         pw.println(prefix + "mCreationTimeMs=" + mCreationTimeMs);
         pw.println(prefix + "mVisibleSinceMs=" + mVisibleSinceMs);
@@ -1660,9 +1667,56 @@ public final class NotificationRecord {
 
     public void setGlobalSortKey(String globalSortKey) {
         mGlobalSortKey = globalSortKey;
+        mHasPackedSortKey = false;
+        mSortGroupSortKey = null;
+    }
+
+    void setPackedGlobalSortKey(int criticality, int groupProxyRank, boolean isGroupSummary,
+            @Nullable String groupSortKey, int authoritativeRank) {
+        mGlobalSortKey = null;
+        mHasPackedSortKey = true;
+        mSortCriticality = criticality & 0xFFFF;
+        mSortGroupProxyRank = groupProxyRank & 0xFFFF;
+        mSortIsGroupSummary = isGroupSummary;
+        mSortGroupSortKey = groupSortKey;
+        mSortAuthoritativeRank = authoritativeRank & 0xFFFF;
+    }
+
+    boolean hasGlobalSortKey() {
+        return mHasPackedSortKey || mGlobalSortKey != null;
+    }
+
+    boolean hasPackedGlobalSortKey() {
+        return mHasPackedSortKey;
+    }
+
+    int getSortCriticality() {
+        return mSortCriticality;
+    }
+
+    int getSortGroupProxyRank() {
+        return mSortGroupProxyRank;
+    }
+
+    boolean isSortGroupSummary() {
+        return mSortIsGroupSummary;
+    }
+
+    @Nullable
+    String getSortGroupSortKey() {
+        return mSortGroupSortKey;
+    }
+
+    int getSortAuthoritativeRank() {
+        return mSortAuthoritativeRank;
     }
 
     public String getGlobalSortKey() {
+        if (mGlobalSortKey == null && mHasPackedSortKey) {
+            mGlobalSortKey = RankingHelper.formatGlobalSortKey(
+                    mSortCriticality, mSortGroupProxyRank, mSortIsGroupSummary,
+                    mSortGroupSortKey, mSortAuthoritativeRank);
+        }
         return mGlobalSortKey;
     }
 

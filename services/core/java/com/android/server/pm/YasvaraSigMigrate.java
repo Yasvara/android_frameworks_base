@@ -14,6 +14,8 @@ import android.util.Slog;
 
 import com.android.internal.pm.parsing.pkg.ParsedPackage;
 
+import dalvik.annotation.optimization.CriticalNative;
+
 /**
  * Policy evaluator and cryptographic fingerprinting bridge backed by native Rust
  * {@code libyasvara_sig_migrate} for per-installation "Install with Different Signature".
@@ -195,6 +197,7 @@ final class YasvaraSigMigrate {
                 + " | hardening=0x" + Integer.toHexString(hardeningMask));
     }
 
+    @CriticalNative
     private static native long nativeEvaluateMigration(int inputFlags);
 
     @Nullable

@@ -76,6 +76,7 @@ import com.android.server.SystemConfig
 import com.android.server.companion.virtual.VirtualDeviceManagerInternal
 import com.android.server.ondeviceintelligence.OnDeviceIntelligenceManagerLocal
 import com.android.server.permission.PermissionBpfMap
+import com.android.server.permission.YasvaraPermissionCache
 import com.android.server.permission.access.AccessCheckingService
 import com.android.server.permission.access.AccessState
 import com.android.server.permission.access.GetStateScope
@@ -187,6 +188,14 @@ class PermissionService(private val service: AccessCheckingService) :
         onPermissionFlagsChangedListener = OnPermissionFlagsChangedListener()
         policy.addOnPermissionFlagsChangedListener(onPermissionFlagsChangedListener)
         devicePolicy.addOnPermissionFlagsChangedListener(onPermissionFlagsChangedListener)
+
+        if (YasvaraPermissionCache.ensureInitialized()) {
+            service.getState {
+                with(policy) { getPermissions() }.forEachIndexed { _, permissionName, _ ->
+                    YasvaraPermissionCache.getOrInternPermissionId(permissionName)
+                }
+            }
+        }
     }
 
     override fun getAllPermissionGroups(flags: Int): List<PermissionGroupInfo> {
@@ -554,8 +563,9 @@ class PermissionService(private val service: AccessCheckingService) :
 
     override fun checkUidPermission(uid: Int, permissionName: String, deviceId: String): Int {
         val callingUid = Binder.getCallingUid()
+        val callingAppId = UserHandle.getAppId(callingUid)
         if (YasvaraTabirPolicy.shouldHideUid(
-                UserHandle.getAppId(callingUid),
+                callingAppId,
                 UserHandle.getAppId(uid),
             )
         ) {
@@ -579,6 +589,10 @@ class PermissionService(private val service: AccessCheckingService) :
                 uid
             }
         val appId = UserHandle.getAppId(appUid)
+        val isUnfilteredCaller =
+            callingAppId < Process.FIRST_APPLICATION_UID ||
+                appId < Process.FIRST_APPLICATION_UID ||
+                callingAppId == appId
         val packageState =
             if (Flags.checkUidPermissionNonInstalledAppsEnabled()) {
                 val packageNames =
@@ -589,13 +603,7 @@ class PermissionService(private val service: AccessCheckingService) :
                     }
                 // Skip filtered snapshot creation for simple cases always unfiltered by
                 // AppsFilterBase.shouldFilterApplication() in order to reduce memory allocation.
-                val callingUid = Binder.getCallingUid()
-                val callingAppId = UserHandle.getAppId(callingUid)
-                if (
-                    callingAppId < Process.FIRST_APPLICATION_UID ||
-                        appId < Process.FIRST_APPLICATION_UID ||
-                        callingAppId == appId
-                ) {
+                if (isUnfilteredCaller) {
                     service.getState {
                         packageNames?.firstNotNullOfOrNullIndexed { _, packageName ->
                             state.externalState.packageStates[packageName]
@@ -633,6 +641,41 @@ class PermissionService(private val service: AccessCheckingService) :
 
         if (packageState != null) {
             val isPccUid = Process.isPrivateComputeCoreUid(uid)
+            val isInstantApp = packageState.getUserStateOrDefault(userId).isInstantApp
+            val canUseCache =
+                !isPccUid &&
+                    !isInstantApp &&
+                    isUnfilteredCaller &&
+                    deviceId == VirtualDeviceManager.PERSISTENT_DEVICE_ID_DEFAULT &&
+                    !YasvaraPermissionCache.hasCheckPermissionDelegate() &&
+                    YasvaraPermissionCache.isReady()
+            if (canUseCache) {
+                val permId = YasvaraPermissionCache.getOrInternPermissionId(permissionName)
+                if (permId < YasvaraPermissionCache.PERM_ID_OVERFLOW) {
+                    val cached = YasvaraPermissionCache.check(userId, packageState.appId, permId)
+                    if (cached != YasvaraPermissionCache.RESULT_MISS) {
+                        return cached
+                    }
+                    val cacheEpoch = YasvaraPermissionCache.getEpoch()
+                    val isPermissionGranted = service.getState {
+                        isPermissionGranted(packageState, userId, permissionName, deviceId, isPccUid)
+                    }
+                    val result =
+                        if (isPermissionGranted) {
+                            PackageManager.PERMISSION_GRANTED
+                        } else {
+                            PackageManager.PERMISSION_DENIED
+                        }
+                    YasvaraPermissionCache.putIfEpoch(
+                        userId,
+                        packageState.appId,
+                        permId,
+                        result,
+                        cacheEpoch,
+                    )
+                    return result
+                }
+            }
             val isPermissionGranted = service.getState {
                 isPermissionGranted(packageState, userId, permissionName, deviceId, isPccUid)
             }
@@ -668,10 +711,46 @@ class PermissionService(private val service: AccessCheckingService) :
             return PackageManager.PERMISSION_DENIED
         }
 
+        val callingUid = Binder.getCallingUid()
         val packageState =
-            packageManagerLocal.withFilteredSnapshot(Binder.getCallingUid(), userId).use {
+            packageManagerLocal.withFilteredSnapshot(callingUid, userId).use {
                 it.getPackageState(packageName)
             } ?: return PackageManager.PERMISSION_DENIED
+
+        val appId = packageState.appId
+        val callingAppId = UserHandle.getAppId(callingUid)
+        val isUnfilteredCaller =
+            callingAppId < Process.FIRST_APPLICATION_UID ||
+                appId < Process.FIRST_APPLICATION_UID ||
+                callingAppId == appId
+        val isInstantApp = packageState.getUserStateOrDefault(userId).isInstantApp
+        if (
+            !isInstantApp &&
+                isUnfilteredCaller &&
+                deviceId == VirtualDeviceManager.PERSISTENT_DEVICE_ID_DEFAULT &&
+                !YasvaraPermissionCache.hasCheckPermissionDelegate() &&
+                YasvaraPermissionCache.isReady()
+        ) {
+            val permId = YasvaraPermissionCache.getOrInternPermissionId(permissionName)
+            if (permId < YasvaraPermissionCache.PERM_ID_OVERFLOW) {
+                val cached = YasvaraPermissionCache.check(userId, appId, permId)
+                if (cached != YasvaraPermissionCache.RESULT_MISS) {
+                    return cached
+                }
+                val cacheEpoch = YasvaraPermissionCache.getEpoch()
+                val isPermissionGranted = service.getState {
+                    isPermissionGranted(packageState, userId, permissionName, deviceId)
+                }
+                val result =
+                    if (isPermissionGranted) {
+                        PackageManager.PERMISSION_GRANTED
+                    } else {
+                        PackageManager.PERMISSION_DENIED
+                    }
+                YasvaraPermissionCache.putIfEpoch(userId, appId, permId, result, cacheEpoch)
+                return result
+            }
+        }
 
         val isPermissionGranted = service.getState {
             isPermissionGranted(packageState, userId, permissionName, deviceId)

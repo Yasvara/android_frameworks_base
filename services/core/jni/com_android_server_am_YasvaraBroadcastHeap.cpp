@@ -58,13 +58,7 @@ static void nativeDestroy(JNIEnv* /* env */, jclass /* clazz */, jlong handle) {
     delete arena;
 }
 
-static void nativeUpsert(
-    JNIEnv* /* env */,
-    jclass /* clazz */,
-    jlong handle,
-    jint queueId,
-    jlong runnableAt,
-    jint flags) {
+static void nativeUpsert(jlong handle, jint queueId, jlong runnableAt, jint flags) {
     auto* arena = reinterpret_cast<NativeHeapArena*>(handle);
     if (arena == nullptr || queueId < 0) {
         return;
@@ -77,7 +71,7 @@ static void nativeUpsert(
         static_cast<uint8_t>(flags & 0xFF));
 }
 
-static void nativeRemove(JNIEnv* /* env */, jclass /* clazz */, jlong handle, jint queueId) {
+static void nativeRemove(jlong handle, jint queueId) {
     auto* arena = reinterpret_cast<NativeHeapArena*>(handle);
     if (arena == nullptr || queueId < 0) {
         return;
@@ -85,7 +79,7 @@ static void nativeRemove(JNIEnv* /* env */, jclass /* clazz */, jlong handle, ji
     yasvara_broadcast_heap_remove(arena->mem, arena->len, static_cast<uint32_t>(queueId));
 }
 
-static jint nativeFindMinUrgentId(JNIEnv* /* env */, jclass /* clazz */, jlong handle) {
+static jint nativeFindMinUrgentId(jlong handle) {
     auto* arena = reinterpret_cast<NativeHeapArena*>(handle);
     if (arena == nullptr) {
         return -1;
@@ -94,54 +88,12 @@ static jint nativeFindMinUrgentId(JNIEnv* /* env */, jclass /* clazz */, jlong h
     return static_cast<jint>(yasvara_broadcast_heap_find_min_urgent(arena->mem, arena->len, &ts));
 }
 
-static void nativeUidTablePut(
-    JNIEnv* /* env */,
-    jclass /* clazz */,
-    jlong handle,
-    jint uid,
-    jint nameHash,
-    jint queueId) {
-    auto* arena = reinterpret_cast<NativeHeapArena*>(handle);
-    if (arena == nullptr || queueId < 0) {
-        return;
-    }
-    yasvara_broadcast_uid_table_put(
-        arena->mem,
-        arena->len,
-        static_cast<uint32_t>(uid),
-        static_cast<uint32_t>(nameHash),
-        static_cast<uint32_t>(queueId));
-}
-
-static jint nativeUidTableGet(
-    JNIEnv* /* env */, jclass /* clazz */, jlong handle, jint uid, jint nameHash) {
-    auto* arena = reinterpret_cast<NativeHeapArena*>(handle);
-    if (arena == nullptr) {
-        return -1;
-    }
-    return static_cast<jint>(yasvara_broadcast_uid_table_get(
-        arena->mem, arena->len, static_cast<uint32_t>(uid), static_cast<uint32_t>(nameHash)));
-}
-
-static void nativeUidTableRemove(
-    JNIEnv* /* env */, jclass /* clazz */, jlong handle, jint uid, jint nameHash) {
-    auto* arena = reinterpret_cast<NativeHeapArena*>(handle);
-    if (arena == nullptr) {
-        return;
-    }
-    yasvara_broadcast_uid_table_remove(
-        arena->mem, arena->len, static_cast<uint32_t>(uid), static_cast<uint32_t>(nameHash));
-}
-
 static const JNINativeMethod gMethods[] = {
     {"nativeCreate", "(I)J", (void*)nativeCreate},
     {"nativeDestroy", "(J)V", (void*)nativeDestroy},
     {"nativeUpsert", "(JIJI)V", (void*)nativeUpsert},
     {"nativeRemove", "(JI)V", (void*)nativeRemove},
     {"nativeFindMinUrgentId", "(J)I", (void*)nativeFindMinUrgentId},
-    {"nativeUidTablePut", "(JIII)V", (void*)nativeUidTablePut},
-    {"nativeUidTableGet", "(JII)I", (void*)nativeUidTableGet},
-    {"nativeUidTableRemove", "(JII)V", (void*)nativeUidTableRemove},
 };
 
 }  // namespace

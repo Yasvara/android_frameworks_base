@@ -157,6 +157,76 @@ const SHA256_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+#[cfg(all(target_arch = "aarch64", target_feature = "sha2"))]
+#[inline]
+fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64]) {
+    use std::arch::aarch64::*;
+    // SAFETY: `target_feature = "sha2"` is statically enabled on android_arm64 (SM8735 / Cortex-A720);
+    // `state` has 8 u32s, `block` has 64 bytes, and `SHA256_K` has 64 u32s.
+    unsafe {
+        let abcd_init = vld1q_u32(state.as_ptr());
+        let efgh_init = vld1q_u32(state.as_ptr().add(4));
+        let mut abcd = abcd_init;
+        let mut efgh = efgh_init;
+
+        let mut s0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block.as_ptr())));
+        let mut s1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block.as_ptr().add(16))));
+        let mut s2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block.as_ptr().add(32))));
+        let mut s3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block.as_ptr().add(48))));
+
+        let k_ptr = SHA256_K.as_ptr();
+        macro_rules! sha256_round {
+            ($s:expr, $k_off:expr) => {{
+                let tmp = vaddq_u32($s, vld1q_u32(k_ptr.add($k_off)));
+                let prev_abcd = abcd;
+                abcd = vsha256hq_u32(abcd, efgh, tmp);
+                efgh = vsha256h2q_u32(efgh, prev_abcd, tmp);
+            }};
+        }
+        macro_rules! sha256_sched {
+            ($w0:expr, $w1:expr, $w2:expr, $w3:expr) => {{
+                $w0 = vsha256su1q_u32(vsha256su0q_u32($w0, $w1), $w2, $w3);
+            }};
+        }
+
+        sha256_round!(s0, 0);
+        sha256_sched!(s0, s1, s2, s3);
+        sha256_round!(s1, 4);
+        sha256_sched!(s1, s2, s3, s0);
+        sha256_round!(s2, 8);
+        sha256_sched!(s2, s3, s0, s1);
+        sha256_round!(s3, 12);
+        sha256_sched!(s3, s0, s1, s2);
+
+        sha256_round!(s0, 16);
+        sha256_sched!(s0, s1, s2, s3);
+        sha256_round!(s1, 20);
+        sha256_sched!(s1, s2, s3, s0);
+        sha256_round!(s2, 24);
+        sha256_sched!(s2, s3, s0, s1);
+        sha256_round!(s3, 28);
+        sha256_sched!(s3, s0, s1, s2);
+
+        sha256_round!(s0, 32);
+        sha256_sched!(s0, s1, s2, s3);
+        sha256_round!(s1, 36);
+        sha256_sched!(s1, s2, s3, s0);
+        sha256_round!(s2, 40);
+        sha256_sched!(s2, s3, s0, s1);
+        sha256_round!(s3, 44);
+        sha256_sched!(s3, s0, s1, s2);
+
+        sha256_round!(s0, 48);
+        sha256_round!(s1, 52);
+        sha256_round!(s2, 56);
+        sha256_round!(s3, 60);
+
+        vst1q_u32(state.as_mut_ptr(), vaddq_u32(abcd, abcd_init));
+        vst1q_u32(state.as_mut_ptr().add(4), vaddq_u32(efgh, efgh_init));
+    }
+}
+
+#[cfg(not(all(target_arch = "aarch64", target_feature = "sha2")))]
 #[inline]
 fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 64];

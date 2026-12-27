@@ -13,10 +13,6 @@ rust_ffi_static {
     flags: [
         "-D",
         "warnings",
-        "-C",
-        "opt-level=3",
-        "-C",
-        "codegen-units=1",
     ],
     apex_available: [
         "//apex_available:platform",

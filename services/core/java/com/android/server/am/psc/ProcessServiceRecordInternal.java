@@ -603,6 +603,13 @@ public class ProcessServiceRecordInternal {
     void addConnection(@NonNull ConnectionRecordInternal connection) {
         if (mConnections.add(connection)) {
             addSdkSandboxConnectionIfNecessary(connection);
+            // Yasvara Wave 3C+4: Incrementally maintain persistent Rust OOM graph edge.
+            final ProcessRecordInternal svcHost = connection.hasFlag(ServiceInfo.FLAG_ISOLATED_PROCESS)
+                    ? connection.getService().getIsolationHostProcess()
+                    : connection.getService().getHostProcessInternal();
+            if (svcHost != null && !(svcHost.isSdkSandbox && connection.getAttributedClient() != null)) {
+                OomAdjusterNative.onAddEdge(connection.getClient(), svcHost);
+            }
 
             // Update internal state for connections with the BIND_ABOVE_CLIENT flag set.
             if (connection.hasFlag(Context.BIND_ABOVE_CLIENT) && !connection.isBindingToSelf()) {
@@ -624,6 +631,13 @@ public class ProcessServiceRecordInternal {
     void removeConnection(@NonNull ConnectionRecordInternal connection) {
         if (mConnections.remove(connection)) {
             removeSdkSandboxConnectionIfNecessary(connection);
+            // Yasvara Wave 3C+4: Incrementally remove persistent Rust OOM graph edge.
+            final ProcessRecordInternal svcHost = connection.hasFlag(ServiceInfo.FLAG_ISOLATED_PROCESS)
+                    ? connection.getService().getIsolationHostProcess()
+                    : connection.getService().getHostProcessInternal();
+            if (svcHost != null && !(svcHost.isSdkSandbox && connection.getAttributedClient() != null)) {
+                OomAdjusterNative.onRemoveEdge(connection.getClient(), svcHost);
+            }
 
             // Update internal state for connections with the BIND_ABOVE_CLIENT flag set.
             if (connection.hasFlag(Context.BIND_ABOVE_CLIENT) && !connection.isBindingToSelf()) {
@@ -650,7 +664,12 @@ public class ProcessServiceRecordInternal {
     @GuardedBy("mServiceLock")
     void removeAllConnections() {
         for (int i = 0, size = mConnections.size(); i < size; i++) {
-            removeSdkSandboxConnectionIfNecessary(mConnections.valueAt(i));
+            final ConnectionRecordInternal c = mConnections.valueAt(i);
+            removeSdkSandboxConnectionIfNecessary(c);
+            final ProcessRecordInternal svcHost = c.hasFlag(ServiceInfo.FLAG_ISOLATED_PROCESS)
+                    ? c.getService().getIsolationHostProcess()
+                    : c.getService().getHostProcessInternal();
+            OomAdjusterNative.onRemoveEdge(c.getClient(), svcHost);
         }
         mConnections.clear();
         setHasAboveClient(false);
@@ -699,14 +718,18 @@ public class ProcessServiceRecordInternal {
         if (mSdkSandboxConnections == null) {
             mSdkSandboxConnections = new ArraySet<>();
         }
-        mSdkSandboxConnections.add(connection);
+        if (mSdkSandboxConnections.add(connection)) {
+            OomAdjusterNative.onAddEdge(connection.getAttributedClient(),
+                    connection.getService().getHostProcessInternal());
+        }
     }
 
     /** Removes a connection record to a service running in an SDK sandbox. */
     @GuardedBy("mServiceLock")
     void removeSdkSandboxConnection(@NonNull ConnectionRecordInternal connection) {
-        if (mSdkSandboxConnections != null) {
-            mSdkSandboxConnections.remove(connection);
+        if (mSdkSandboxConnections != null && mSdkSandboxConnections.remove(connection)) {
+            OomAdjusterNative.onRemoveEdge(connection.getAttributedClient(),
+                    connection.getService().getHostProcessInternal());
         }
     }
 
@@ -714,6 +737,11 @@ public class ProcessServiceRecordInternal {
     @GuardedBy("mServiceLock")
     void removeAllSdkSandboxConnections() {
         if (mSdkSandboxConnections != null) {
+            for (int i = 0, size = mSdkSandboxConnections.size(); i < size; i++) {
+                final ConnectionRecordInternal c = mSdkSandboxConnections.valueAt(i);
+                OomAdjusterNative.onRemoveEdge(c.getAttributedClient(),
+                        c.getService().getHostProcessInternal());
+            }
             mSdkSandboxConnections.clear();
         }
     }

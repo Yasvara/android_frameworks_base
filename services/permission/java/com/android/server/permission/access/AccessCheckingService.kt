@@ -26,6 +26,8 @@ import android.os.SystemProperties
 import android.os.UserHandle
 import android.permission.flags.Flags
 import com.android.internal.annotations.Keep
+import com.android.server.appop.YasvaraAppOps
+import com.android.server.permission.YasvaraPermissionCache
 import com.android.server.LocalManagerRegistry
 import com.android.server.LocalServices
 import com.android.server.SystemConfig
@@ -116,6 +118,8 @@ class AccessCheckingService(context: Context) : SystemService(context) {
         persistence.initialize()
         persistence.read(state)
         this.state = state
+        YasvaraAppOps.onAccessStateMutated()
+        YasvaraPermissionCache.onAccessStateMutated()
 
         appOpService.initialize()
         permissionService.initialize()
@@ -311,6 +315,8 @@ class AccessCheckingService(context: Context) : SystemService(context) {
             MutateStateScope(oldState, newState).action()
             persistence.write(newState)
             state = newState
+            YasvaraAppOps.onAccessStateMutated()
+            YasvaraPermissionCache.onAccessStateMutated()
             with(policy) { GetStateScope(newState).onStateMutated() }
         }
     }

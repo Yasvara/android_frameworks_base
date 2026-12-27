@@ -491,7 +491,12 @@ class BroadcastQueueImpl extends BroadcastQueue {
             } else {
                 mRunnableHead = insertIntoRunnableList(mRunnableHead, queue);
             }
-            mNativeRunnableHeap.upsert(queue);
+            // Track only urgent queues in the native heap to avoid JNI overhead on normal broadcasts.
+            if (queue.isPendingUrgent()) {
+                mNativeRunnableHeap.upsert(queue);
+            } else {
+                mNativeRunnableHeap.remove(queue);
+            }
         } else if (inQueue) {
             mRunnableHead = removeFromRunnableList(mRunnableHead, queue);
             mNativeRunnableHeap.remove(queue);
@@ -558,17 +563,22 @@ class BroadcastQueueImpl extends BroadcastQueue {
             // only consider delivering from queues whose ready broadcast is urgent
             if (getRunningSize() >= mConstants.MAX_RUNNING_PROCESS_QUEUES) {
                 if (!queue.isPendingUrgent()) {
-                    // SPEC-0064: O(N/16) AArch64 NEON urgent-flag scan skips non-urgent walks.
-                    final BroadcastProcessQueue urgent = mNativeRunnableHeap.findMinUrgent();
-                    if (urgent == null) {
-                        break;
-                    }
-                    if (!usedUrgentJump && urgent.isRunnable()
-                            && urgent.getRunnableAt() > runnableAt) {
-                        usedUrgentJump = true;
-                        queue = urgent;
-                        nextQueue = urgent.runnableAtNext;
-                        runnableAt = urgent.getRunnableAt();
+                    if (mNativeRunnableHeap.isComplete()) {
+                        // SPEC-0064: O(N/16) AArch64 NEON urgent-flag scan skips non-urgent walks.
+                        final BroadcastProcessQueue urgent = mNativeRunnableHeap.findMinUrgent();
+                        if (urgent == null) {
+                            break;
+                        }
+                        if (!usedUrgentJump && urgent.isRunnable()
+                                && urgent.getRunnableAt() > runnableAt) {
+                            usedUrgentJump = true;
+                            queue = urgent;
+                            nextQueue = urgent.runnableAtNext;
+                            runnableAt = urgent.getRunnableAt();
+                        } else {
+                            queue = nextQueue;
+                            continue;
+                        }
                     } else {
                         queue = nextQueue;
                         continue;

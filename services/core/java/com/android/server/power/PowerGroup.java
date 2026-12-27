@@ -92,6 +92,9 @@ public class PowerGroup {
     /** The current wakefulness of this group */
     private int mWakefulness;
     private int mWakeLockSummary;
+    private final int[] mRawWakeLockFlagCounts =
+            new int[PowerManagerService.WAKE_LOCK_SUMMARY_NUM_BITS];
+    private int mRawWakeLockSummary;
     private boolean mButtonOn;
     private boolean mButtonPressed;
     private long mLastButtonActivityTime;
@@ -534,6 +537,42 @@ public class PowerGroup {
 
     public void setWakeLockSummaryLocked(int summary) {
         mWakeLockSummary = summary;
+    }
+
+    void clearRawWakeLockSummaryLocked() {
+        java.util.Arrays.fill(mRawWakeLockFlagCounts, 0);
+        mRawWakeLockSummary = 0;
+    }
+
+    void addRawWakeLockFlagsLocked(int flags) {
+        int remaining = flags;
+        while (remaining != 0) {
+            final int bit = Integer.numberOfTrailingZeros(remaining);
+            remaining &= remaining - 1;
+            if (bit < PowerManagerService.WAKE_LOCK_SUMMARY_NUM_BITS) {
+                if (++mRawWakeLockFlagCounts[bit] == 1) {
+                    mRawWakeLockSummary |= (1 << bit);
+                }
+            }
+        }
+    }
+
+    void removeRawWakeLockFlagsLocked(int flags) {
+        int remaining = flags;
+        while (remaining != 0) {
+            final int bit = Integer.numberOfTrailingZeros(remaining);
+            remaining &= remaining - 1;
+            if (bit < PowerManagerService.WAKE_LOCK_SUMMARY_NUM_BITS) {
+                if (--mRawWakeLockFlagCounts[bit] <= 0) {
+                    mRawWakeLockFlagCounts[bit] = 0;
+                    mRawWakeLockSummary &= ~(1 << bit);
+                }
+            }
+        }
+    }
+
+    int getRawWakeLockSummaryLocked() {
+        return mRawWakeLockSummary;
     }
 
     /**

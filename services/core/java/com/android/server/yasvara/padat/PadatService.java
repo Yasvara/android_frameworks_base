@@ -257,6 +257,7 @@ public final class PadatService extends IYasvaraPadat.Stub {
         final IntentFilter screenFilter = new IntentFilter();
         screenFilter.addAction(Intent.ACTION_SCREEN_OFF);
         screenFilter.addAction(Intent.ACTION_SCREEN_ON);
+        screenFilter.addAction(Intent.ACTION_POWER_CONNECTED);
         mContext.registerReceiverForAllUsers(new BroadcastReceiver() {
             @Override
             public void onReceive(Context ctx, Intent intent) {
@@ -267,6 +268,10 @@ public final class PadatService extends IYasvaraPadat.Stub {
                 } else if (Intent.ACTION_SCREEN_OFF.equals(act)) {
                     mScreenInteractive = false;
                     scheduleIdleMaintenanceIfEligible();
+                } else if (Intent.ACTION_POWER_CONNECTED.equals(act)) {
+                    if (!mScreenInteractive) {
+                        scheduleIdleMaintenanceIfEligible();
+                    }
                 }
             }
         }, screenFilter, null, FgThread.getHandler());
@@ -301,7 +306,7 @@ public final class PadatService extends IYasvaraPadat.Stub {
         // PadatWorker when the delayed runnable fires.
         final String prevGame = mActiveGamePkg;
         mActiveGamePkg = cleanFocus;
-        if (!inGame && !prevGame.isEmpty()) {
+        if (!prevGame.isEmpty() && !prevGame.equals(cleanFocus)) {
             schedulePostSessionSyncIfOptedIn(prevGame);
         } else if (inGame && cleanFocus.equals(mPendingSessionSyncPkg)) {
             mWorkerHandler.removeCallbacks(mPostSessionSyncRunnable);
@@ -346,6 +351,16 @@ public final class PadatService extends IYasvaraPadat.Stub {
         final AppPolicyCache ap = getCachedAppPolicy(pkg);
         if (ap == null || "off".equals(ap.mode)) return;
         if ((ap.scopeMask & (SCOPE_EXT_DATA | SCOPE_OBB | SCOPE_INTERNAL)) == 0) return;
+        // Heavy ZSTD (e.g. level 15..22) runs only while charging; defer battery sessions to
+        // idle+charging maintenance so exiting a game on battery never drains or heats the phone.
+        if (ap.algo == 2 && ap.level >= 15) {
+            final BatteryManager bm = mContext.getSystemService(BatteryManager.class);
+            if (bm == null || !bm.isCharging()) {
+                Slog.i(TAG, "Deferring heavy ZSTD:" + ap.level
+                        + " post-session sync for " + pkg + " until charging");
+                return;
+            }
+        }
         try {
             final IPadat d = requireDaemon();
             if (d == null) return;
@@ -422,9 +437,17 @@ public final class PadatService extends IYasvaraPadat.Stub {
         final int clusterKb;
         if (ap != null) {
             if ("off".equals(ap.mode) || (ap.scopeMask & SCOPE_APK_LIB) == 0) return;
-            algo = ap.algo;
-            level = ap.level;
-            clusterKb = ap.clusterKb;
+            // Never stamp heavy ZSTD (> level 3) onto realtime install staging dirs;
+            // stage fast with LZ4 16K and let idle+charging maintenance promote to ZSTD.
+            if (ap.algo == 2 && ap.level > 3) {
+                algo = 0;
+                level = 0;
+                clusterKb = 16;
+            } else {
+                algo = ap.algo;
+                level = ap.level;
+                clusterKb = ap.clusterKb;
+            }
         } else if (svc.mAutoTier1) {
             algo = 0;
             level = 0;
@@ -460,11 +483,16 @@ public final class PadatService extends IYasvaraPadat.Stub {
                 // Covers ALL opted-in presets (fast / balanced / max / custom) on APK update!
                 // Even if the installer left appPackageName null during staging, incremental sync
                 // compresses new Tier-1 files, re-stamps new codeDir/lib/oat dir inheritance,
-                // and releases newly written blocks cleanly.
+                // and releases newly written blocks cleanly. For heavy ZSTD (> level 3), use fast
+                // LZ4 16K immediately and let idle+charging maintenance promote to target ZSTD.
                 final int tier1Scopes = ap.scopeMask & SCOPE_TIER1;
                 if (tier1Scopes != 0) {
+                    final boolean heavyOffline = ap.algo == 2 && ap.level > 3;
+                    final int syncAlgo = heavyOffline ? 0 : ap.algo;
+                    final int syncLevel = heavyOffline ? 0 : ap.level;
+                    final int syncCluster = heavyOffline ? 16 : ap.clusterKb;
                     final String rep = d.syncPackageJson(
-                            pkg, ap.algo, ap.level, ap.clusterKb, tier1Scopes);
+                            pkg, syncAlgo, syncLevel, syncCluster, tier1Scopes);
                     if (rep != null && rep.contains("\"busy\"")) {
                         mWorkerHandler.postDelayed(() -> onPackageInstalledOrUpdated(pkg), 8_000L);
                     }
@@ -498,9 +526,13 @@ public final class PadatService extends IYasvaraPadat.Stub {
                 return;
             }
             if (ap != null && (ap.scopeMask & SCOPE_ART_OAT) != 0) {
-                d.applyDirProfile(oatDir.getAbsolutePath(), ap.algo, ap.level, ap.clusterKb);
+                final boolean heavyOffline = ap.algo == 2 && ap.level > 3;
+                final int syncAlgo = heavyOffline ? 0 : ap.algo;
+                final int syncLevel = heavyOffline ? 0 : ap.level;
+                final int syncCluster = heavyOffline ? 16 : ap.clusterKb;
+                d.applyDirProfile(oatDir.getAbsolutePath(), syncAlgo, syncLevel, syncCluster);
                 final String rep = d.syncPackageJson(
-                        pkg, ap.algo, ap.level, ap.clusterKb, SCOPE_ART_OAT);
+                        pkg, syncAlgo, syncLevel, syncCluster, SCOPE_ART_OAT);
                 if (rep != null && rep.contains("\"busy\"")) {
                     mWorkerHandler.postDelayed(() -> handlePackageArtifactsPostDexopt(pkg), 8_000L);
                 }

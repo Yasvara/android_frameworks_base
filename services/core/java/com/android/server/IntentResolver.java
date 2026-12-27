@@ -76,6 +76,7 @@ public abstract class IntentResolver<F, R extends Object> {
             register_intent_filter(f, intentFilter.actionsIterator(),
                     mTypedActionToFilter, "      TypedAction: ");
         }
+        mNativeDirty = true;
     }
 
     /**
@@ -139,6 +140,7 @@ public abstract class IntentResolver<F, R extends Object> {
     }
 
     public ArrayList<F> findFilters(IntentFilter matching) {
+        ensureMapsHydrated();
         if (matching.countDataSchemes() == 1) {
             // Fast case.
             return collectFilters(mSchemeToFilter.get(matching.getDataScheme(0)), matching);
@@ -187,6 +189,7 @@ public abstract class IntentResolver<F, R extends Object> {
             unregister_intent_filter(f, intentFilter.actionsIterator(),
                     mTypedActionToFilter, "      TypedAction: ");
         }
+        mNativeDirty = true;
     }
 
     boolean dumpMap(PrintWriter out, String titlePrefix, String title,
@@ -270,6 +273,7 @@ public abstract class IntentResolver<F, R extends Object> {
     }
 
     public void dumpDebug(ProtoOutputStream proto, long fieldId) {
+        ensureMapsHydrated();
         long token = proto.start(fieldId);
         writeProtoMap(proto, IntentResolverProto.FULL_MIME_TYPES, mTypeToFilter);
         writeProtoMap(proto, IntentResolverProto.BASE_MIME_TYPES, mBaseTypeToFilter);
@@ -282,6 +286,7 @@ public abstract class IntentResolver<F, R extends Object> {
 
     public boolean dump(PrintWriter out, String title, String prefix, String packageName,
             boolean printFilter, boolean collapseDuplicates) {
+        ensureMapsHydrated();
         String innerPrefix = prefix + "  ";
         String sepPrefix = "\n" + prefix;
         String curPrefix = title + "\n" + prefix;
@@ -341,6 +346,25 @@ public abstract class IntentResolver<F, R extends Object> {
      * Returns an iterator allowing filters to be removed.
      */
     public Iterator<F> filterIterator() {
+        if (mSnapshotOnly && !mMapsHydrated) {
+            final F[] arr = mNativeFilters;
+            if (arr == null || arr.length == 0) {
+                return Collections.emptyIterator();
+            }
+            return new Iterator<F>() {
+                private int mIdx = 0;
+
+                @Override
+                public boolean hasNext() {
+                    return mIdx < arr.length;
+                }
+
+                @Override
+                public F next() {
+                    return arr[mIdx++];
+                }
+            };
+        }
         return new IteratorWrapper(mFilters.iterator());
     }
 
@@ -348,6 +372,7 @@ public abstract class IntentResolver<F, R extends Object> {
      * Returns a read-only set of the filters.
      */
     public Set<F> filterSet() {
+        ensureMapsHydrated();
         return Collections.unmodifiableSet(mFilters);
     }
 
@@ -398,6 +423,59 @@ public abstract class IntentResolver<F, R extends Object> {
 
         final boolean debug = localLOGV ||
                 ((intent.getFlags() & Intent.FLAG_DEBUG_LOG_RESOLUTION) != 0);
+
+        if (!debug) {
+            if (!mSnapshotOnly && mFilters.isEmpty()) {
+                filterResults(finalList);
+                sortResults(finalList);
+                return finalList;
+            }
+            final YasvaraIntentResolverIndex.SnapshotHandle nativeHandle = ensureNativeSnapshot();
+            final F[] nativeFilters = mNativeFilters;
+            if (nativeHandle != null && nativeFilters != null) {
+                if (nativeFilters.length == 0) {
+                    filterResults(finalList);
+                    sortResults(finalList);
+                    return finalList;
+                }
+                int[] outBuf = YasvaraIntentResolverIndex.acquireResultBuf();
+                int totalInts = YasvaraIntentResolverIndex.query(
+                        nativeHandle, intent, resolvedType, defaultOnly, outBuf);
+                if (totalInts > outBuf.length) {
+                    outBuf = YasvaraIntentResolverIndex.growResultBuf(totalInts);
+                    totalInts = YasvaraIntentResolverIndex.query(
+                            nativeHandle, intent, resolvedType, defaultOnly, outBuf);
+                }
+                if (totalInts >= 0) {
+                    final Computer computer = (Computer) snapshot;
+                    final boolean excludingStopped = intent.isExcludingStopped();
+                    final String packageName = intent.getPackage();
+                    final int limit = Math.min(totalInts, outBuf.length) & ~1;
+                    for (int i = 0; i < limit; i += 2) {
+                        final F filter = nativeFilters[outBuf[i]];
+                        if (excludingStopped && isFilterStopped(computer, filter, userId)) {
+                            continue;
+                        }
+                        if (packageName != null && !isPackageForFilter(packageName, filter)) {
+                            continue;
+                        }
+                        if (!allowFilterResult(filter, finalList)) {
+                            continue;
+                        }
+                        final R oneResult = newResult(
+                                computer, filter, outBuf[i + 1], userId, customFlags);
+                        if (oneResult != null) {
+                            finalList.add(oneResult);
+                        }
+                    }
+                    filterResults(finalList);
+                    sortResults(finalList);
+                    return finalList;
+                }
+            }
+        }
+
+        ensureMapsHydrated();
 
         if (debug) Slog.v(
             TAG, "Resolving type=" + resolvedType + " scheme=" + scheme
@@ -867,6 +945,7 @@ public abstract class IntentResolver<F, R extends Object> {
     // Make <this> a copy of <orig>.  The presumption is that <this> is empty but all
     // arrays are cleared out explicitly, just to be sure.
     protected void copyFrom(IntentResolver orig) {
+        orig.ensureMapsHydrated();
         copyInto(mFilters, orig.mFilters);
         copyInto(mTypeToFilter, orig.mTypeToFilter);
         copyInto(mBaseTypeToFilter, orig.mBaseTypeToFilter);
@@ -874,7 +953,112 @@ public abstract class IntentResolver<F, R extends Object> {
         copyInto(mSchemeToFilter, orig.mSchemeToFilter);
         copyInto(mActionToFilter, orig.mActionToFilter);
         copyInto(mTypedActionToFilter, orig.mTypedActionToFilter);
+        mNativeDirty = true;
     }
+
+    /**
+     * Zero-copy snapshot share for immutable read-only resolvers (e.g.
+     * {@code ComponentResolverSnapshot}) where {@link #snapshot(Object)} is identity.
+     * Shares the immutable {@code Arc<ResolverSnapshot>} off-heap in O(1) and avoids duplicating
+     * the 6 massive Java {@code ArrayMap<String, F[]>} bucket tables on the ART heap.
+     */
+    @SuppressWarnings("unchecked")
+    protected void copyFromReadOnlySnapshot(IntentResolver<F, R> orig) {
+        final YasvaraIntentResolverIndex.SnapshotHandle origHandle = orig.ensureNativeSnapshot();
+        final F[] origFilters = orig.mNativeFilters;
+        if (origHandle != null && origFilters != null) {
+            final YasvaraIntentResolverIndex.SnapshotHandle cloned = origHandle.cloneHandle();
+            if (cloned != null) {
+                mNativeSnapshot = cloned;
+                mNativeFilters = origFilters;
+                mNativeDirty = false;
+                mSnapshotOnly = true;
+                mMapsHydrated = false;
+                return;
+            }
+        }
+        copyFrom(orig);
+    }
+
+    @Nullable
+    private YasvaraIntentResolverIndex.SnapshotHandle ensureNativeSnapshot() {
+        YasvaraIntentResolverIndex.SnapshotHandle handle = mNativeSnapshot;
+        if (!mNativeDirty && handle != null && mNativeFilters != null) {
+            return handle;
+        }
+        if (mSnapshotOnly) {
+            return handle;
+        }
+        synchronized (mNativeBuildLock) {
+            handle = mNativeSnapshot;
+            if (!mNativeDirty && handle != null && mNativeFilters != null) {
+                return handle;
+            }
+            final int n = mFilters.size();
+            final F[] filters = newArray(n);
+            for (int i = 0; i < n; i++) {
+                filters[i] = mFilters.valueAt(i);
+            }
+            final YasvaraIntentResolverIndex.SnapshotHandle built =
+                    YasvaraIntentResolverIndex.buildSnapshot(
+                            this,
+                            filters,
+                            mTypeToFilter,
+                            mBaseTypeToFilter,
+                            mWildTypeToFilter,
+                            mSchemeToFilter,
+                            mActionToFilter,
+                            mTypedActionToFilter);
+            if (built != null) {
+                mNativeFilters = filters;
+                mNativeSnapshot = built;
+                mNativeDirty = false;
+            }
+            return built;
+        }
+    }
+
+    private void ensureMapsHydrated() {
+        if (!mSnapshotOnly || mMapsHydrated) {
+            return;
+        }
+        synchronized (mNativeBuildLock) {
+            if (mMapsHydrated) {
+                return;
+            }
+            final F[] filters = mNativeFilters;
+            if (filters != null) {
+                mFilters.ensureCapacity(filters.length);
+                for (int i = 0; i < filters.length; i++) {
+                    final F f = filters[i];
+                    if (f == null) {
+                        continue;
+                    }
+                    final IntentFilter intentFilter = getIntentFilter(f);
+                    mFilters.add(f);
+                    final int numS = register_intent_filter(f, intentFilter.schemesIterator(),
+                            mSchemeToFilter, "      Scheme: ");
+                    final int numT = register_mime_types(f, "      Type: ");
+                    if (numS == 0 && numT == 0) {
+                        register_intent_filter(f, intentFilter.actionsIterator(),
+                                mActionToFilter, "      Action: ");
+                    }
+                    if (numT != 0) {
+                        register_intent_filter(f, intentFilter.actionsIterator(),
+                                mTypedActionToFilter, "      TypedAction: ");
+                    }
+                }
+            }
+            mMapsHydrated = true;
+        }
+    }
+
+    private final Object mNativeBuildLock = new Object();
+    private volatile YasvaraIntentResolverIndex.SnapshotHandle mNativeSnapshot;
+    private volatile F[] mNativeFilters;
+    private volatile boolean mNativeDirty = true;
+    private boolean mSnapshotOnly = false;
+    private volatile boolean mMapsHydrated = false;
 
     /**
      * All filters that have been registered.

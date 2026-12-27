@@ -180,8 +180,10 @@ import java.lang.annotation.RetentionPolicy;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
@@ -271,6 +273,7 @@ public final class PowerManagerService extends SystemService
     static final int WAKE_LOCK_DRAW = 1 << 7;
     static final int WAKE_LOCK_SCREEN_TIMEOUT_OVERRIDE = 1 << 8;
     static final int WAKE_LOCK_PARTIAL_SLEEP = 1 << 9;
+    static final int WAKE_LOCK_SUMMARY_NUM_BITS = 10;
 
     // Summarizes the user activity state.
     static final int USER_ACTIVITY_SCREEN_BRIGHT = 1 << 0;
@@ -429,8 +432,54 @@ public final class PowerManagerService extends SystemService
     // There should only be a few of these.
     private final ArrayList<SuspendBlocker> mSuspendBlockers = new ArrayList<>();
 
-    // Table of all wake locks acquired by applications.
-    private final ArrayList<WakeLock> mWakeLocks = new ArrayList<>();
+    // Table of all wake locks acquired by applications (insertion-ordered O(1) lookup/remove).
+    private final LinkedHashMap<IBinder, WakeLock> mWakeLocks = new LinkedHashMap<>();
+
+    // Incremental O(1) refcount summaries for wake locks (rebuilt only on topology changes).
+    private static final class WakeLockSummaryCounter {
+        private final int[] mCounts = new int[WAKE_LOCK_SUMMARY_NUM_BITS];
+        int mMask;
+
+        void clear() {
+            Arrays.fill(mCounts, 0);
+            mMask = 0;
+        }
+
+        void addFlags(int flags) {
+            int remaining = flags;
+            while (remaining != 0) {
+                final int bit = Integer.numberOfTrailingZeros(remaining);
+                remaining &= remaining - 1;
+                if (bit < WAKE_LOCK_SUMMARY_NUM_BITS) {
+                    if (++mCounts[bit] == 1) {
+                        mMask |= (1 << bit);
+                    }
+                }
+            }
+        }
+
+        void removeFlags(int flags) {
+            int remaining = flags;
+            while (remaining != 0) {
+                final int bit = Integer.numberOfTrailingZeros(remaining);
+                remaining &= remaining - 1;
+                if (bit < WAKE_LOCK_SUMMARY_NUM_BITS) {
+                    if (--mCounts[bit] <= 0) {
+                        mCounts[bit] = 0;
+                        mMask &= ~(1 << bit);
+                    }
+                }
+            }
+        }
+    }
+
+    @GuardedBy("mLock")
+    private final WakeLockSummaryCounter mGlobalWakeLockCounter = new WakeLockSummaryCounter();
+    @GuardedBy("mLock")
+    private final WakeLockSummaryCounter mInvalidGroupWakeLockCounter =
+            new WakeLockSummaryCounter();
+    @GuardedBy("mLock")
+    private boolean mWakeLockSummaryCountsDirty = true;
 
     // All active user activity listeners.
     @GuardedBy("mLock")
@@ -875,6 +924,7 @@ public final class PowerManagerService extends SystemService
 
             synchronized (mLock) {
                 mDisplayGroupIds = groupIdsByDisplayIds;
+                invalidateWakeLockSummaryCountsLocked();
                 if (mPowerGroups.contains(groupId)) {
                     Slog.e(TAG, "Tried to add already existing group:" + groupId);
                     return;
@@ -902,6 +952,7 @@ public final class PowerManagerService extends SystemService
 
             synchronized (mLock) {
                 mDisplayGroupIds = groupIdsByDisplayIds;
+                invalidateWakeLockSummaryCountsLocked();
                 if (groupId == Display.DEFAULT_DISPLAY_GROUP) {
                     Slog.wtf(TAG, "Tried to remove default display group: " + groupId);
                     return;
@@ -921,6 +972,7 @@ public final class PowerManagerService extends SystemService
 
             synchronized (mLock) {
                 mDisplayGroupIds = groupIdsByDisplayIds;
+                invalidateWakeLockSummaryCountsLocked();
                 if (!mPowerGroups.contains(groupId)) {
                     Slog.e(TAG, "Tried to change non-existent group: " + groupId);
                     return;
@@ -974,6 +1026,7 @@ public final class PowerManagerService extends SystemService
         long mScreenOffTimeout;
         // Like top-level mWakeLockSummary, but only for wake locks that affect current profile.
         int mWakeLockSummary;
+        final WakeLockSummaryCounter mWakeLockCounter = new WakeLockSummaryCounter();
         // Last user activity that happened in an app running in the profile.
         long mLastUserActivityTime;
         // Whether profile has been locked last time it timed out.
@@ -1506,6 +1559,7 @@ public final class PowerManagerService extends SystemService
     private void systemReady() {
         synchronized (mLock) {
             mSystemReady = true;
+            invalidateWakeLockSummaryCountsLocked();
             mDreamManager = getLocalService(DreamManagerInternal.class);
             mDisplayManagerInternal = getLocalService(DisplayManagerInternal.class);
             mPolicy = getLocalService(WindowManagerPolicy.class);
@@ -1577,6 +1631,7 @@ public final class PowerManagerService extends SystemService
             // Create power groups for display groups other than DEFAULT_DISPLAY_GROUP.
             addPowerGroupsForNonDefaultDisplayGroupLocked();
             mDisplayGroupIds = mDisplayManagerInternal.getGroupIdsByDisplayIds();
+            invalidateWakeLockSummaryCountsLocked();
 
             try {
                 final ForegroundProfileObserver observer = new ForegroundProfileObserver();
@@ -1856,17 +1911,17 @@ public final class PowerManagerService extends SystemService
                         + ", tag=\"" + tag + "\", ws=" + ws + ", uid=" + uid + ", pid=" + pid);
             }
 
-            WakeLock wakeLock;
-            int index = findWakeLockIndexLocked(lock);
+            WakeLock wakeLock = mWakeLocks.get(lock);
             boolean notifyAcquire;
-            if (index >= 0) {
-                wakeLock = mWakeLocks.get(index);
+            if (wakeLock != null) {
                 if (!wakeLock.hasSameProperties(flags, tag, ws, uid, pid, callback)) {
                     // Update existing wake lock.  This shouldn't happen but is harmless.
+                    unaccountWakeLockLocked(wakeLock);
                     notifyWakeLockChangingLocked(wakeLock, flags, tag, packageName,
                             uid, pid, ws, historyTag, callback);
                     wakeLock.updateProperties(flags, tag, packageName, ws, historyTag, uid, pid,
                             callback);
+                    accountWakeLockLocked(wakeLock);
                 }
                 notifyAcquire = false;
             } else {
@@ -1879,8 +1934,9 @@ public final class PowerManagerService extends SystemService
                 state.mNumWakeLocks++;
                 wakeLock = new WakeLock(lock, displayId, flags, tag, packageName, ws, historyTag,
                         uid, pid, state, callback);
-                mWakeLocks.add(wakeLock);
+                mWakeLocks.put(lock, wakeLock);
                 setWakeLockDisabledStateLocked(wakeLock);
+                accountWakeLockLocked(wakeLock);
                 notifyAcquire = true;
             }
 
@@ -2017,8 +2073,8 @@ public final class PowerManagerService extends SystemService
 
     private void releaseWakeLockInternal(IBinder lock, int flags) {
         synchronized (mLock) {
-            int index = findWakeLockIndexLocked(lock);
-            if (index < 0) {
+            WakeLock wakeLock = mWakeLocks.get(lock);
+            if (wakeLock == null) {
                 if (DEBUG_SPEW) {
                     Slog.d(TAG, "releaseWakeLockInternal: lock=" + Objects.hashCode(lock)
                             + " [not found], flags=0x" + Integer.toHexString(flags));
@@ -2026,7 +2082,6 @@ public final class PowerManagerService extends SystemService
                 return;
             }
 
-            WakeLock wakeLock = mWakeLocks.get(index);
             if (DEBUG_SPEW) {
                 Slog.d(TAG, "releaseWakeLockInternal: lock=" + Objects.hashCode(lock)
                         + " [" + wakeLock.mTag + "], flags=0x" + Integer.toHexString(flags));
@@ -2036,7 +2091,7 @@ public final class PowerManagerService extends SystemService
                 mRequestWaitForNegativeProximity = true;
             }
 
-            removeWakeLockLocked(wakeLock, index);
+            removeWakeLockLocked(wakeLock);
             wakeLock.unlinkToDeath();
             wakeLock.setDisabled(true);
             mWakelockMapper.removeWakeLock(wakeLock);
@@ -2050,11 +2105,10 @@ public final class PowerManagerService extends SystemService
                         + " [" + wakeLock.mTag + "]");
             }
 
-            int index = mWakeLocks.indexOf(wakeLock);
-            if (index < 0) {
+            if (mWakeLocks.get(wakeLock.mLock) != wakeLock) {
                 return;
             }
-            removeWakeLockDeathLocked(wakeLock, index);
+            removeWakeLockDeathLocked(wakeLock);
         }
     }
 
@@ -2101,14 +2155,15 @@ public final class PowerManagerService extends SystemService
     }
 
     @GuardedBy("mLock")
-    private void removeWakeLockNoUpdateLocked(WakeLock wakeLock, int index) {
-        removeWakeLockNoUpdateLocked(wakeLock, index,
+    private void removeWakeLockNoUpdateLocked(WakeLock wakeLock) {
+        removeWakeLockNoUpdateLocked(wakeLock,
                 ScreenTimeoutOverridePolicy.RELEASE_REASON_NOT_ACQUIRED);
     }
 
     @GuardedBy("mLock")
-    private void removeWakeLockNoUpdateLocked(WakeLock wakeLock, int index, int releaseReason) {
-        mWakeLocks.remove(index);
+    private void removeWakeLockNoUpdateLocked(WakeLock wakeLock, int releaseReason) {
+        unaccountWakeLockLocked(wakeLock);
+        mWakeLocks.remove(wakeLock.mLock);
         UidState state = wakeLock.mUidState;
         state.mNumWakeLocks--;
         if (state.mNumWakeLocks <= 0 &&
@@ -2122,16 +2177,16 @@ public final class PowerManagerService extends SystemService
     }
 
     @GuardedBy("mLock")
-    private void removeWakeLockLocked(WakeLock wakeLock, int index) {
+    private void removeWakeLockLocked(WakeLock wakeLock) {
         removeFrozenStateChangeCallbacksLocked(wakeLock);
-        removeWakeLockNoUpdateLocked(wakeLock, index);
+        removeWakeLockNoUpdateLocked(wakeLock);
         updatePowerStateLocked();
     }
 
     @GuardedBy("mLock")
-    private void removeWakeLockDeathLocked(WakeLock wakeLock, int index) {
+    private void removeWakeLockDeathLocked(WakeLock wakeLock) {
         removeFrozenStateChangeCallbacksLocked(wakeLock);
-        removeWakeLockNoUpdateLocked(wakeLock, index, RELEASE_REASON_WAKE_LOCK_DEATH);
+        removeWakeLockNoUpdateLocked(wakeLock, RELEASE_REASON_WAKE_LOCK_DEATH);
         updatePowerStateLocked();
     }
 
@@ -2149,8 +2204,8 @@ public final class PowerManagerService extends SystemService
     private void updateWakeLockWorkSourceInternal(IBinder lock, WorkSource ws, String historyTag,
             int callingUid) {
         synchronized (mLock) {
-            int index = findWakeLockIndexLocked(lock);
-            if (index < 0) {
+            WakeLock wakeLock = mWakeLocks.get(lock);
+            if (wakeLock == null) {
                 if (DEBUG_SPEW) {
                     Slog.d(TAG, "updateWakeLockWorkSourceInternal: lock=" + Objects.hashCode(lock)
                             + " [not found], ws=" + ws);
@@ -2159,18 +2214,19 @@ public final class PowerManagerService extends SystemService
                         + " from uid " + callingUid);
             }
 
-            WakeLock wakeLock = mWakeLocks.get(index);
             if (DEBUG_SPEW) {
                 Slog.d(TAG, "updateWakeLockWorkSourceInternal: lock=" + Objects.hashCode(lock)
                         + " [" + wakeLock.mTag + "], ws=" + ws);
             }
 
             if (!wakeLock.hasSameWorkSource(ws)) {
+                unaccountWakeLockLocked(wakeLock);
                 notifyWakeLockChangingLocked(wakeLock, wakeLock.mFlags, wakeLock.mTag,
                         wakeLock.mPackageName, wakeLock.mOwnerUid, wakeLock.mOwnerPid,
                         ws, historyTag, null);
                 wakeLock.mHistoryTag = historyTag;
                 wakeLock.updateWorkSource(ws);
+                accountWakeLockLocked(wakeLock);
             }
         }
     }
@@ -2178,8 +2234,8 @@ public final class PowerManagerService extends SystemService
     private void updateWakeLockCallbackInternal(IBinder lock, IWakeLockCallback callback,
             int callingUid) {
         synchronized (mLock) {
-            int index = findWakeLockIndexLocked(lock);
-            if (index < 0) {
+            WakeLock wakeLock = mWakeLocks.get(lock);
+            if (wakeLock == null) {
                 if (DEBUG_SPEW) {
                     Slog.d(TAG, "updateWakeLockCallbackInternal: lock=" + Objects.hashCode(lock)
                             + " [not found]");
@@ -2188,7 +2244,6 @@ public final class PowerManagerService extends SystemService
                         + " from uid " + callingUid);
             }
 
-            WakeLock wakeLock = mWakeLocks.get(index);
             if (DEBUG_SPEW) {
                 Slog.d(TAG, "updateWakeLockCallbackInternal: lock=" + Objects.hashCode(lock)
                         + " [" + wakeLock.mTag + "]");
@@ -2204,24 +2259,9 @@ public final class PowerManagerService extends SystemService
     }
 
     @GuardedBy("mLock")
-    private int findWakeLockIndexLocked(IBinder lock) {
-        final int count = mWakeLocks.size();
-        for (int i = 0; i < count; i++) {
-            if (mWakeLocks.get(i).mLock == lock) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    @GuardedBy("mLock")
     @VisibleForTesting
     WakeLock findWakeLockLocked(IBinder lock) {
-        int index = findWakeLockIndexLocked(lock);
-        if (index == -1) {
-            return null;
-        }
-        return mWakeLocks.get(index);
+        return mWakeLocks.get(lock);
     }
 
     @GuardedBy("mLock")
@@ -2741,9 +2781,7 @@ public final class PowerManagerService extends SystemService
                     }
                     // Report the number of wake locks that will be cleared by going to sleep.
                     int numWakeLocksCleared = 0;
-                    final int numWakeLocks = mWakeLocks.size();
-                    for (int i = 0; i < numWakeLocks; i++) {
-                        final WakeLock wakeLock = mWakeLocks.get(i);
+                    for (final WakeLock wakeLock : mWakeLocks.values()) {
                         switch (wakeLock.mFlags & PowerManager.WAKE_LOCK_LEVEL_MASK) {
                             case PowerManager.FULL_WAKE_LOCK:
                             case PowerManager.SCREEN_BRIGHT_WAKE_LOCK:
@@ -2811,6 +2849,7 @@ public final class PowerManagerService extends SystemService
         final int groupId = powerGroup.getGroupId();
         if (event == DisplayGroupPowerChangeListener.DISPLAY_GROUP_REMOVED) {
             mPowerGroups.delete(groupId);
+            invalidateWakeLockSummaryCountsLocked();
         }
         final int oldWakefulness = getGlobalWakefulnessLocked();
         final int newWakefulness = recalculateGlobalWakefulnessLocked();
@@ -3168,6 +3207,92 @@ public final class PowerManagerService extends SystemService
         }
     }
 
+    @GuardedBy("mLock")
+    private void invalidateWakeLockSummaryCountsLocked() {
+        mWakeLockSummaryCountsDirty = true;
+    }
+
+    @GuardedBy("mLock")
+    private void accountWakeLockLocked(WakeLock wakeLock) {
+        if (mWakeLockSummaryCountsDirty || wakeLock.mAccountedInSummary) {
+            return;
+        }
+        final Integer groupId = wakeLock.getPowerGroupId();
+        if (groupId == null || (groupId != Display.INVALID_DISPLAY_GROUP
+                && !mPowerGroups.contains(groupId))) {
+            return;
+        }
+        final int wakeLockFlags = getWakeLockSummaryFlags(wakeLock);
+        if (wakeLockFlags == 0) {
+            return;
+        }
+        mGlobalWakeLockCounter.addFlags(wakeLockFlags);
+        if (groupId != Display.INVALID_DISPLAY_GROUP) {
+            mPowerGroups.get(groupId).addRawWakeLockFlagsLocked(wakeLockFlags);
+        } else {
+            mInvalidGroupWakeLockCounter.addFlags(wakeLockFlags);
+        }
+        final int numProfiles = mProfilePowerState.size();
+        for (int j = 0; j < numProfiles; j++) {
+            final ProfilePowerState profile = mProfilePowerState.valueAt(j);
+            if (wakeLockAffectsUser(wakeLock, profile.mUserId)) {
+                profile.mWakeLockCounter.addFlags(wakeLockFlags);
+            }
+        }
+        wakeLock.mAccountedInSummary = true;
+        wakeLock.mAccountedSummaryFlags = wakeLockFlags;
+        wakeLock.mAccountedGroupId = groupId;
+    }
+
+    @GuardedBy("mLock")
+    private void unaccountWakeLockLocked(WakeLock wakeLock) {
+        if (!wakeLock.mAccountedInSummary) {
+            return;
+        }
+        final int wakeLockFlags = wakeLock.mAccountedSummaryFlags;
+        final int groupId = wakeLock.mAccountedGroupId;
+        wakeLock.mAccountedInSummary = false;
+        wakeLock.mAccountedSummaryFlags = 0;
+        if (mWakeLockSummaryCountsDirty || wakeLockFlags == 0) {
+            return;
+        }
+        mGlobalWakeLockCounter.removeFlags(wakeLockFlags);
+        if (groupId != Display.INVALID_DISPLAY_GROUP) {
+            final PowerGroup powerGroup = mPowerGroups.get(groupId);
+            if (powerGroup != null) {
+                powerGroup.removeRawWakeLockFlagsLocked(wakeLockFlags);
+            }
+        } else {
+            mInvalidGroupWakeLockCounter.removeFlags(wakeLockFlags);
+        }
+        final int numProfiles = mProfilePowerState.size();
+        for (int j = 0; j < numProfiles; j++) {
+            final ProfilePowerState profile = mProfilePowerState.valueAt(j);
+            if (wakeLockAffectsUser(wakeLock, profile.mUserId)) {
+                profile.mWakeLockCounter.removeFlags(wakeLockFlags);
+            }
+        }
+    }
+
+    @GuardedBy("mLock")
+    private void rebuildWakeLockSummaryCountsLocked() {
+        mGlobalWakeLockCounter.clear();
+        mInvalidGroupWakeLockCounter.clear();
+        for (int idx = 0; idx < mPowerGroups.size(); idx++) {
+            mPowerGroups.valueAt(idx).clearRawWakeLockSummaryLocked();
+        }
+        final int numProfiles = mProfilePowerState.size();
+        for (int i = 0; i < numProfiles; i++) {
+            mProfilePowerState.valueAt(i).mWakeLockCounter.clear();
+        }
+        mWakeLockSummaryCountsDirty = false;
+        for (final WakeLock wakeLock : mWakeLocks.values()) {
+            wakeLock.mAccountedInSummary = false;
+            wakeLock.mAccountedSummaryFlags = 0;
+            accountWakeLockLocked(wakeLock);
+        }
+    }
+
     /**
      * Updates the value of mWakeLockSummary to summarize the state of all active wake locks.
      * Note that most wake-locks are ignored when the system is asleep.
@@ -3178,73 +3303,38 @@ public final class PowerManagerService extends SystemService
     private void updateWakeLockSummaryLocked(int dirty) {
         if ((dirty & (DIRTY_WAKE_LOCKS | DIRTY_WAKEFULNESS | DIRTY_DISPLAY_GROUP_WAKEFULNESS))
                 != 0) {
-
-            mWakeLockSummary = 0;
-
-            final int numProfiles = mProfilePowerState.size();
-            for (int i = 0; i < numProfiles; i++) {
-                mProfilePowerState.valueAt(i).mWakeLockSummary = 0;
+            if (mWakeLockSummaryCountsDirty) {
+                rebuildWakeLockSummaryCountsLocked();
             }
 
-            for (int idx = 0; idx < mPowerGroups.size(); idx++) {
-                mPowerGroups.valueAt(idx).setWakeLockSummaryLocked(0);
-            }
-
-            int invalidGroupWakeLockSummary = 0;
-            final int numWakeLocks = mWakeLocks.size();
-            for (int i = 0; i < numWakeLocks; i++) {
-                final WakeLock wakeLock = mWakeLocks.get(i);
-                final Integer groupId = wakeLock.getPowerGroupId();
-                // a wakelock with an invalid group ID should affect all groups
-                if (groupId == null || (groupId != Display.INVALID_DISPLAY_GROUP
-                        && !mPowerGroups.contains(groupId))) {
-                    continue;
-                }
-
-                final PowerGroup powerGroup = mPowerGroups.get(groupId);
-                final int wakeLockFlags = getWakeLockSummaryFlags(wakeLock);
-                mWakeLockSummary |= wakeLockFlags;
-
-                if (groupId != Display.INVALID_DISPLAY_GROUP) {
-                    int wakeLockSummary = powerGroup.getWakeLockSummaryLocked();
-                    wakeLockSummary |= wakeLockFlags;
-                    powerGroup.setWakeLockSummaryLocked(wakeLockSummary);
-                } else {
-                    invalidGroupWakeLockSummary |= wakeLockFlags;
-                }
-
-                for (int j = 0; j < numProfiles; j++) {
-                    final ProfilePowerState profile = mProfilePowerState.valueAt(j);
-                    if (wakeLockAffectsUser(wakeLock, profile.mUserId)) {
-                        profile.mWakeLockSummary |= wakeLockFlags;
-                    }
-                }
-            }
+            mWakeLockSummary = mGlobalWakeLockCounter.mMask;
 
             // Screen wake lock or non-interactive will release all override wake locks.
             if (mScreenTimeoutOverridePolicy != null) {
                 mScreenTimeoutOverridePolicy.checkScreenWakeLock(mWakeLockSummary);
             }
 
+            final int invalidGroupWakeLockSummary = mInvalidGroupWakeLockCounter.mMask;
             for (int idx = 0; idx < mPowerGroups.size(); idx++) {
                 final PowerGroup powerGroup = mPowerGroups.valueAt(idx);
                 final int wakeLockSummary = adjustWakeLockSummary(powerGroup.getWakefulnessLocked(),
-                        invalidGroupWakeLockSummary | powerGroup.getWakeLockSummaryLocked());
+                        invalidGroupWakeLockSummary | powerGroup.getRawWakeLockSummaryLocked());
                 powerGroup.setWakeLockSummaryLocked(wakeLockSummary);
             }
 
-            mWakeLockSummary = adjustWakeLockSummary(getGlobalWakefulnessLocked(),
-                    mWakeLockSummary);
+            final int globalWakefulness = getGlobalWakefulnessLocked();
+            mWakeLockSummary = adjustWakeLockSummary(globalWakefulness, mWakeLockSummary);
 
+            final int numProfiles = mProfilePowerState.size();
             for (int i = 0; i < numProfiles; i++) {
                 final ProfilePowerState profile = mProfilePowerState.valueAt(i);
-                profile.mWakeLockSummary = adjustWakeLockSummary(getGlobalWakefulnessLocked(),
-                        profile.mWakeLockSummary);
+                profile.mWakeLockSummary = adjustWakeLockSummary(globalWakefulness,
+                        profile.mWakeLockCounter.mMask);
             }
 
             if (DEBUG_SPEW) {
                 Slog.d(TAG, "updateWakeLockSummaryLocked: mWakefulness="
-                        + PowerManagerInternal.wakefulnessToString(getGlobalWakefulnessLocked())
+                        + PowerManagerInternal.wakefulnessToString(globalWakefulness)
                         + ", mWakeLockSummary=0x" + Integer.toHexString(mWakeLockSummary));
             }
         }
@@ -3347,9 +3437,7 @@ public final class PowerManagerService extends SystemService
             mNotifyLongDispatched = now;
             final long when = now - MIN_LONG_WAKE_CHECK_INTERVAL;
             long nextCheckTime = Long.MAX_VALUE;
-            final int numWakeLocks = mWakeLocks.size();
-            for (int i = 0; i < numWakeLocks; i++) {
-                final WakeLock wakeLock = mWakeLocks.get(i);
+            for (final WakeLock wakeLock : mWakeLocks.values()) {
                 if ((wakeLock.mFlags & PowerManager.WAKE_LOCK_LEVEL_MASK)
                         == PowerManager.PARTIAL_WAKE_LOCK) {
                     if (wakeLock.mNotifiedAcquired && !wakeLock.mNotifiedLong) {
@@ -4822,6 +4910,7 @@ public final class PowerManagerService extends SystemService
                 mScreenTimeoutConstants.setMaximumScreenOffTimeoutFromDeviceAdminLocked(timeMs);
             } else if (timeMs == Long.MAX_VALUE || timeMs == 0) {
                 mProfilePowerState.delete(userId);
+                invalidateWakeLockSummaryCountsLocked();
             } else {
                 final ProfilePowerState profile = mProfilePowerState.get(userId);
                 if (profile != null) {
@@ -4829,6 +4918,7 @@ public final class PowerManagerService extends SystemService
                 } else {
                     mProfilePowerState.put(userId, new ProfilePowerState(userId, timeMs,
                             mClock.uptimeMillis()));
+                    invalidateWakeLockSummaryCountsLocked();
                     // We need to recalculate wake locks for the new profile state.
                     mDirty |= DIRTY_WAKE_LOCKS;
                 }
@@ -5043,37 +5133,34 @@ public final class PowerManagerService extends SystemService
      */
     void setForceDisableWakelocksInternal(boolean forceDisable, IntArray groupsToActUpon) {
         synchronized (mLock) {
-            List<WakeLock> wakeLocksToActUpon = mWakeLocks;
+            final Collection<WakeLock> wakeLocksToActUpon;
 
             if (groupsToActUpon.size() > 0) {
                 Slog.i(TAG,
                         "force-disable-wakelocks for power groups: "
                                 + groupsToActUpon + ", forceDisable: " + forceDisable);
-                for (int i = 0; i < mWakeLocks.size(); i++) {
-                    WakeLock wakelock = mWakeLocks.get(i);
+                final ArrayList<WakeLock> filtered = new ArrayList<>();
+                for (final WakeLock wakelock : mWakeLocks.values()) {
                     Integer powerGroupId = wakelock.getPowerGroupId();
-                    if (powerGroupId == null || !groupsToActUpon.contains(powerGroupId)) {
-                        // wakelocks we should not act upon
-                        wakeLocksToActUpon.remove(wakelock);
-                    } else {
-                        // wakelocks we should act upon:
+                    if (powerGroupId != null && groupsToActUpon.contains(powerGroupId)) {
                         mGroupsToForceDisableWakelocks.put(powerGroupId, forceDisable);
+                        filtered.add(wakelock);
                     }
                 }
+                wakeLocksToActUpon = filtered;
             } else {
                 Slog.i(TAG, "force disable all wakelocks. forceDisable: " + forceDisable);
                 mGlobalForceDisableWakelocks = forceDisable;
+                wakeLocksToActUpon = mWakeLocks.values();
             }
             updateWakeLockDisabledStatesLocked(wakeLocksToActUpon);
         }
     }
 
     @GuardedBy("mLock")
-    private void updateWakeLockDisabledStatesLocked(List<WakeLock> wakelocks) {
+    private void updateWakeLockDisabledStatesLocked(Collection<WakeLock> wakelocks) {
         boolean changed = false;
-        int numWakeLocks = wakelocks.size();
-        for (int i = 0; i < numWakeLocks; i++) {
-            final WakeLock wakeLock = wakelocks.get(i);
+        for (final WakeLock wakeLock : wakelocks) {
             if ((wakeLock.mFlags & PowerManager.WAKE_LOCK_LEVEL_MASK)
                     == PowerManager.PARTIAL_WAKE_LOCK || isScreenLock(wakeLock)) {
                 if (setWakeLockDisabledStateLocked(wakeLock)) {
@@ -5096,7 +5183,19 @@ public final class PowerManagerService extends SystemService
 
     @GuardedBy("mLock")
     private void updateWakeLockDisabledStatesLocked() {
-        updateWakeLockDisabledStatesLocked(mWakeLocks);
+        updateWakeLockDisabledStatesLocked(mWakeLocks.values());
+    }
+
+    @GuardedBy("mLock")
+    private boolean applyWakeLockDisabledStateLocked(WakeLock wakeLock, boolean disabled) {
+        if (!wakeLock.setDisabled(disabled)) {
+            return false;
+        }
+        if (mWakeLocks.get(wakeLock.mLock) == wakeLock) {
+            unaccountWakeLockLocked(wakeLock);
+            accountWakeLockLocked(wakeLock);
+        }
+        return true;
     }
 
     @GuardedBy("mLock")
@@ -5104,14 +5203,14 @@ public final class PowerManagerService extends SystemService
         boolean disabled = false;
         if (wakeLock.isAttributedUidCached()) {
             disabled = true;
-            return wakeLock.setDisabled(disabled);
+            return applyWakeLockDisabledStateLocked(wakeLock, disabled);
         }
         if (wakeLock.isFrozenLocked()) {
             if (DEBUG_SPEW) {
                 Slog.d(TAG, "Process frozen. Disabling the wakelock " + wakeLock.mTag);
             }
             disabled = true;
-            return wakeLock.setDisabled(disabled);
+            return applyWakeLockDisabledStateLocked(wakeLock, disabled);
         }
         if ((wakeLock.mFlags & PowerManager.WAKE_LOCK_LEVEL_MASK)
                 == PowerManager.PARTIAL_WAKE_LOCK) {
@@ -5156,7 +5255,7 @@ public final class PowerManagerService extends SystemService
                     && mGroupsToForceDisableWakelocks.get(wakeLock.getPowerGroupId()))) {
                 disabled = true;
             }
-            return wakeLock.setDisabled(disabled);
+            return applyWakeLockDisabledStateLocked(wakeLock, disabled);
         } else if (mDisableScreenWakeLocksWhileCached && isScreenLock(wakeLock)) {
             final int appid = UserHandle.getAppId(wakeLock.mOwnerUid);
             final UidState state = wakeLock.mUidState;
@@ -5171,7 +5270,7 @@ public final class PowerManagerService extends SystemService
                 }
                 disabled = true;
             }
-            return wakeLock.setDisabled(disabled);
+            return applyWakeLockDisabledStateLocked(wakeLock, disabled);
         }
         return false;
     }
@@ -5648,7 +5747,7 @@ public final class PowerManagerService extends SystemService
 
             pw.println();
             pw.println("Wake Locks: size=" + mWakeLocks.size());
-            for (WakeLock wl : mWakeLocks) {
+            for (WakeLock wl : mWakeLocks.values()) {
                 pw.println("  " + wl);
             }
 
@@ -6033,7 +6132,7 @@ public final class PowerManagerService extends SystemService
 
             mHandler.getLooper().dumpDebug(proto, PowerManagerServiceDumpProto.LOOPER);
 
-            for (WakeLock wl : mWakeLocks) {
+            for (WakeLock wl : mWakeLocks.values()) {
                 wl.dumpDebug(proto, PowerManagerServiceDumpProto.WAKE_LOCKS);
             }
 
@@ -6252,6 +6351,11 @@ public final class PowerManagerService extends SystemService
         public IWakeLockCallback mCallback;
 
         private boolean mIsAttributedUidCached;
+
+        // Cached incremental wake-lock summary accounting state (guarded by mLock).
+        boolean mAccountedInSummary;
+        int mAccountedSummaryFlags;
+        int mAccountedGroupId = Display.INVALID_DISPLAY_GROUP;
 
         public WakeLock(IBinder lock, int displayId, int flags, String tag, String packageName,
                 WorkSource workSource, String historyTag, int ownerUid, int ownerPid,
@@ -8274,14 +8378,13 @@ public final class PowerManagerService extends SystemService
     void handleProcessFrozenStateChange(@NonNull Object lock, int state) {
         if (lock instanceof IBinder) {
             synchronized (mLock) {
-                int index = findWakeLockIndexLocked((IBinder) lock);
-                if (index < 0) {
+                WakeLock wakelock = mWakeLocks.get((IBinder) lock);
+                if (wakelock == null) {
                     if (DEBUG_SPEW) {
                         Slog.d(TAG, "No wakelock found whose frozen state is to be changed");
                     }
                     return;
                 }
-                WakeLock wakelock = mWakeLocks.get(index);
                 wakelock.setFrozenLocked(state);
                 updateWakeLockDisabledStatesLocked(Collections.singletonList(wakelock));
             }
@@ -8524,9 +8627,7 @@ public final class PowerManagerService extends SystemService
             }
 
             synchronized (mLock) {
-                final int numWakeLocks = mWakeLocks.size();
-                for (int i = 0; i < numWakeLocks; i++) {
-                    final WakeLock wakeLock = mWakeLocks.get(i);
+                for (final WakeLock wakeLock : mWakeLocks.values()) {
                     if (wakeLock.mDisabled) {
                         continue;
                     }
@@ -8663,19 +8764,23 @@ public final class PowerManagerService extends SystemService
 
     private void releaseAllOverrideWakeLocks(int releaseReason) {
         synchronized (mLock) {
-            final int size = mWakeLocks.size();
-            boolean change = false;
-            for (int i = size - 1; i >= 0; i--) {
-                final WakeLock wakeLock = mWakeLocks.get(i);
+            ArrayList<WakeLock> toRemove = null;
+            for (final WakeLock wakeLock : mWakeLocks.values()) {
                 if ((wakeLock.mFlags & PowerManager.WAKE_LOCK_LEVEL_MASK)
                         == PowerManager.SCREEN_TIMEOUT_OVERRIDE_WAKE_LOCK) {
-                    removeFrozenStateChangeCallbacksLocked(wakeLock);
-                    removeWakeLockNoUpdateLocked(wakeLock, i, releaseReason);
-                    change = true;
+                    if (toRemove == null) {
+                        toRemove = new ArrayList<>();
+                    }
+                    toRemove.add(wakeLock);
                 }
             }
 
-            if (change) {
+            if (toRemove != null) {
+                for (int i = toRemove.size() - 1; i >= 0; i--) {
+                    final WakeLock wakeLock = toRemove.get(i);
+                    removeFrozenStateChangeCallbacksLocked(wakeLock);
+                    removeWakeLockNoUpdateLocked(wakeLock, releaseReason);
+                }
                 updatePowerStateLocked();
             }
         }

@@ -190,6 +190,11 @@ class RootWindowContainer extends WindowContainer<DisplayContent>
     private final SparseArray<DisplayBrightnessOverrideRequest> mDisplayBrightnessOverrides =
             new SparseArray<>();
     private long mUserActivityTimeout = -1;
+    // Yasvara: Track last dispatched power/brightness states to avoid per-layout Message & clone churn.
+    private int mLastSentButtonBrightnessBits =
+            Float.floatToIntBits(PowerManager.BRIGHTNESS_INVALID_FLOAT) ^ 1;
+    private long mLastSentUserActivityTimeout = Long.MIN_VALUE;
+    private boolean mLastSentBrightnessOverridesEmpty = false;
 
     // Only set while traversing the default display based on its content.
     // Affects the behavior of mirroring on secondary displays.
@@ -868,11 +873,21 @@ class RootWindowContainer extends WindowContainer<DisplayContent>
         // Post these on a handler such that we don't call into power manager service while
         // holding the window manager lock to avoid lock contention with power manager lock.
         // Send a copy of the brightness overrides as they may be cleared before being sent out.
-        mHandler.obtainMessage(SET_BUTTON_BRIGHTNESS_OVERRIDE, buttonBrightnessFloatAsIntBits, 0)
-                .sendToTarget();
-        mHandler.obtainMessage(SET_SCREEN_BRIGHTNESS_OVERRIDE, mDisplayBrightnessOverrides.clone())
-                .sendToTarget();
-        mHandler.obtainMessage(SET_USER_ACTIVITY_TIMEOUT, mUserActivityTimeout).sendToTarget();
+        if (buttonBrightnessFloatAsIntBits != mLastSentButtonBrightnessBits) {
+            mLastSentButtonBrightnessBits = buttonBrightnessFloatAsIntBits;
+            mHandler.obtainMessage(SET_BUTTON_BRIGHTNESS_OVERRIDE, buttonBrightnessFloatAsIntBits, 0)
+                    .sendToTarget();
+        }
+        final boolean overridesEmpty = mDisplayBrightnessOverrides.size() == 0;
+        if (!overridesEmpty || !mLastSentBrightnessOverridesEmpty) {
+            mLastSentBrightnessOverridesEmpty = overridesEmpty;
+            mHandler.obtainMessage(SET_SCREEN_BRIGHTNESS_OVERRIDE, mDisplayBrightnessOverrides.clone())
+                    .sendToTarget();
+        }
+        if (mUserActivityTimeout != mLastSentUserActivityTimeout) {
+            mLastSentUserActivityTimeout = mUserActivityTimeout;
+            mHandler.obtainMessage(SET_USER_ACTIVITY_TIMEOUT, mUserActivityTimeout).sendToTarget();
+        }
 
         if (mSustainedPerformanceModeCurrent != mSustainedPerformanceModeEnabled) {
             mSustainedPerformanceModeEnabled = mSustainedPerformanceModeCurrent;

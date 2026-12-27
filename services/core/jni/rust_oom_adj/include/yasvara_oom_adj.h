@@ -77,6 +77,19 @@ uint32_t yasvara_oom_adj_bfs_reachability(
 /// NEON-accelerated bitwise OR: `dst[i] |= src[i]` for `i in 0..words`.
 void yasvara_oom_adj_bitset_or(uint64_t* dst, const uint64_t* src, size_t words);
 
+/// Level 1 Persistent Incremental SoA Graph (zero-alloc, off-heap BSS arena).
+int32_t yasvara_oom_graph_alloc_node(void);
+void yasvara_oom_graph_free_node(uint32_t node_id);
+int32_t yasvara_oom_graph_add_edge(uint32_t from, uint32_t to);
+int32_t yasvara_oom_graph_remove_edge(uint32_t from, uint32_t to);
+void yasvara_oom_graph_clear_edges(uint32_t from);
+void yasvara_oom_graph_set_high_prio(uint32_t node_id, uint32_t is_high_prio);
+int32_t yasvara_oom_graph_bfs_reachable(
+    const int32_t* roots,
+    size_t roots_len,
+    int32_t* out_nodes,
+    size_t max_out);
+
 #ifdef __cplusplus
 }
 #endif

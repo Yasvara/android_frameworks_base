@@ -182,3 +182,55 @@ pub unsafe extern "C" fn yasvara_oom_adj_bitset_or(dst: *mut u64, src: *const u6
         bitset_or_neon(slice::from_raw_parts_mut(dst, words), slice::from_raw_parts(src, words));
     }
 }
+
+#[no_mangle]
+pub extern "C" fn yasvara_oom_graph_alloc_node() -> i32 {
+    crate::graph::graph_alloc_node()
+}
+
+#[no_mangle]
+pub extern "C" fn yasvara_oom_graph_free_node(node_id: u32) {
+    crate::graph::graph_free_node(node_id);
+}
+
+#[no_mangle]
+pub extern "C" fn yasvara_oom_graph_add_edge(from: u32, to: u32) -> i32 {
+    crate::graph::graph_add_edge(from, to)
+}
+
+#[no_mangle]
+pub extern "C" fn yasvara_oom_graph_remove_edge(from: u32, to: u32) -> i32 {
+    crate::graph::graph_remove_edge(from, to)
+}
+
+#[no_mangle]
+pub extern "C" fn yasvara_oom_graph_clear_edges(from: u32) {
+    crate::graph::graph_clear_edges(from);
+}
+
+#[no_mangle]
+pub extern "C" fn yasvara_oom_graph_set_high_prio(node_id: u32, is_high_prio: u32) {
+    crate::graph::graph_set_high_prio(node_id, is_high_prio != 0);
+}
+
+/// # Safety
+/// `roots` must be valid for `roots_len` elements; `out_nodes` for `max_out` elements.
+#[no_mangle]
+pub unsafe extern "C" fn yasvara_oom_graph_bfs_reachable(
+    roots: *const i32,
+    roots_len: usize,
+    out_nodes: *mut i32,
+    max_out: usize,
+) -> i32 {
+    if roots.is_null() || roots_len == 0 || out_nodes.is_null() || max_out == 0 {
+        return 0;
+    }
+    // SAFETY: Caller guarantees valid slice bounds.
+    let (r, o) = unsafe {
+        (
+            slice::from_raw_parts(roots, roots_len),
+            slice::from_raw_parts_mut(out_nodes, max_out),
+        )
+    };
+    crate::graph::graph_bfs_reachable(r, o)
+}

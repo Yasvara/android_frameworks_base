@@ -23,10 +23,4 @@ final class YasvaraProcStats {
      * returns CPU runnable wait delay in milliseconds, or {@code -1} on failure.
      */
     static native long nativeGetCpuDelayTimeForPid(int pid);
-
-    /**
-     * Reads the aggregate {@code cpu } line of {@code /proc/stat} into {@code out7}
-     * ({@code [user, nice, system, idle, iowait, irq, softirq]} in milliseconds).
-     */
-    static native boolean nativeReadSystemCpuTotals(long[] out7);
 }

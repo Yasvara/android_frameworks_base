@@ -994,16 +994,68 @@ public class OomAdjusterImpl extends OomAdjuster {
         }
     }
 
+    // Yasvara Wave 3C: Reusable scratch buffers for Level 1 Rust persistent graph BFS shadow parity.
+    private final int[] mYasvaraTmpRoots = new int[OomAdjusterNative.MAX_NODES];
+    private final int[] mYasvaraTmpOut = new int[OomAdjusterNative.MAX_NODES];
+
     /**
      * Mark all processes reachable from the {@code reachables} processes and add them to the
      * provided {@code reachables} list (targets excluded).
      */
     @GuardedBy({"mServiceLock", "mProcLock"})
     private void collectAndMarkReachableProcessesLSP(ArrayList<ProcessRecordInternal> reachables) {
+        final int initialRoots = reachables.size();
+        if (initialRoots == 0) {
+            return;
+        }
+        final boolean verifyRust =
+                android.os.SystemProperties.getBoolean("persist.yasvara.oom_rust_verify", false);
+        final boolean rustPrimary = !verifyRust
+                && initialRoots <= mYasvaraTmpRoots.length
+                && android.os.SystemProperties.getBoolean("persist.yasvara.oom_rust_primary", true);
+
+        int rustRootCount = 0;
+        if (rustPrimary || verifyRust) {
+            for (int i = 0; i < initialRoots && rustRootCount < mYasvaraTmpRoots.length; i++) {
+                final int id = reachables.get(i).mYasvaraGraphId;
+                if (id >= 0) {
+                    mYasvaraTmpRoots[rustRootCount++] = id;
+                }
+            }
+        }
+
+        // Yasvara Wave 4: Rust off-heap BSS persistent graph BFS as primary engine.
+        if (rustPrimary) {
+            if (rustRootCount > 0) {
+                final int rustFound = OomAdjusterNative.nativeGraphBfsReachable(
+                        mYasvaraTmpRoots, rustRootCount, mYasvaraTmpOut);
+                for (int i = 0; i < rustFound; i++) {
+                    final ProcessRecordInternal host =
+                            OomAdjusterNative.getNode(mYasvaraTmpOut[i]);
+                    if (host != null && !host.isReachable()) {
+                        host.setReachable(true);
+                        reachables.add(host);
+                    }
+                }
+            }
+            return;
+        }
+
         mReachableCollectingConsumer.init(reachables);
         for (int i = 0; i < reachables.size(); i++) {
             ProcessRecordInternal pr = reachables.get(i);
             forEachConnectionLSP(pr, mReachableCollectingConsumer);
+        }
+        if (verifyRust && rustRootCount > 0) {
+            final int rustFound = OomAdjusterNative.nativeGraphBfsReachable(
+                    mYasvaraTmpRoots, rustRootCount, mYasvaraTmpOut);
+            final int javaFound = reachables.size() - initialRoots;
+            if (rustFound != javaFound) {
+                android.util.Slog.d("OomAdjusterRust",
+                        "Shadow BFS delta: roots=" + initialRoots
+                                + " javaFound=" + javaFound
+                                + " rustFound=" + rustFound);
+            }
         }
     }
 

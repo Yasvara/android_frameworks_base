@@ -743,6 +743,12 @@ public abstract class ProcessRecordInternal {
     private boolean mReachable;
 
     /**
+     * Yasvara Wave 3C: Dense node ID [0..2047] in the persistent off-heap Rust OOM graph (-1 = unassigned).
+     */
+    @GuardedBy("mServiceLock")
+    int mYasvaraGraphId = -1;
+
+    /**
      * The most recent time when the last visible activity within this process became invisible.
      *
      * <p> It'll be set to 0 if there is never a visible activity, or Long.MAX_VALUE if there is

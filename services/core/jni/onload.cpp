@@ -84,6 +84,10 @@ int register_com_android_server_am_YasvaraProcStats(JNIEnv* env);
 int register_com_android_server_am_psc_OomAdjusterNative(JNIEnv* env);
 int register_com_android_server_am_YasvaraBroadcastHeap(JNIEnv* env);
 int register_com_android_server_pm_YasvaraSigMigrate(JNIEnv* env);
+int register_android_server_appop_YasvaraAppOps(JNIEnv* env);
+int register_android_server_content_YasvaraContentObserver(JNIEnv* env);
+int register_android_server_permission_YasvaraPermissionCache(JNIEnv* env);
+int register_android_server_pm_YasvaraIntentResolver(JNIEnv* env);
 
 // Note: Consider adding new JNI entrypoints for optional services to
 // LazyJniRegistrar instead, and relying on lazy registration.
@@ -161,8 +165,13 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void* /* reserved */)
     register_android_server_wm_FocusNavigator(env);
     register_com_android_internal_os_BpfMapReader(env);
     register_com_android_server_am_YasvaraProcStats(env);
+    // SPEC-0063 + Wave 3C: Level 1 Persistent Incremental Graph + NEON adjToSlot + L3 MPAM.
     register_com_android_server_am_psc_OomAdjusterNative(env);
     register_com_android_server_am_YasvaraBroadcastHeap(env);
     register_com_android_server_pm_YasvaraSigMigrate(env);
+    register_android_server_appop_YasvaraAppOps(env);
+    register_android_server_content_YasvaraContentObserver(env);
+    register_android_server_permission_YasvaraPermissionCache(env);
+    register_android_server_pm_YasvaraIntentResolver(env);
     return JNI_VERSION_1_4;
 }

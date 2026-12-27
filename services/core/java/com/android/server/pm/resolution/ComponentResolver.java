@@ -827,8 +827,7 @@ public class ComponentResolver extends ComponentResolverLocked implements
         MimeGroupsAwareIntentResolver(MimeGroupsAwareIntentResolver<F, R> orig,
                 @NonNull UserManagerService userManager) {
             mUserManager = userManager;
-            copyFrom(orig);
-            copyInto(mMimeGroupToFilter, orig.mMimeGroupToFilter);
+            copyFromReadOnlySnapshot(orig);
             mIsUpdatingMimeGroup = orig.mIsUpdatingMimeGroup;
         }
 
