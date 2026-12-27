@@ -8,13 +8,11 @@ package {
 
 rust_ffi_static {
     name: "libhwui_hotpath_rs",
+    defaults: ["yasvara_hw_rust_defaults"],
     crate_name: "hwui_hotpath_rs",
     edition: "2024",
     srcs: ["src/lib.rs"],
     export_include_dirs: ["include"],
-    flags: [
-        "-C", "opt-level=3",
-    ],
     apex_available: [
         "//apex_available:platform",
     ],

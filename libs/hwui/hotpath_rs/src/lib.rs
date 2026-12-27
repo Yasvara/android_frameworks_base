@@ -257,8 +257,9 @@ pub fn blur_horizontal(
         #[cfg(target_arch = "aarch64")]
         if interior_end > interior_start {
             use core::arch::aarch64::{
-                vcvtq_f32_u32, vcvtq_u32_f32, vdupq_n_f32, vfmaq_n_f32, vget_low_u16, vmovl_u16,
-                vmovl_u8, vqmovn_u16, vqmovn_u32,
+                vcombine_u16, vcvtq_f32_u32, vcvtq_u32_f32, vdup_n_u32, vdupq_n_f32, vfmaq_n_f32,
+                vget_lane_u32, vget_low_u16, vmovl_u16, vmovl_u8, vqmovn_u16, vqmovn_u32,
+                vreinterpret_u32_u8, vreinterpret_u8_u32,
             };
             // SAFETY: NEON baseline on AArch64; bounds checked (`x + 4 <= interior_end` and `x + k - radius + 3 < width`).
             unsafe {
@@ -266,18 +267,8 @@ pub fn blur_horizontal(
                     let mut acc = vdupq_n_f32(0.0);
                     let base_ptr = inp.as_ptr().add(x - radius);
                     for k in 0..klen {
-                        let p = base_ptr.add(k);
-                        let bytes = [
-                            *p,
-                            *p.add(1),
-                            *p.add(2),
-                            *p.add(3),
-                            0u8,
-                            0u8,
-                            0u8,
-                            0u8,
-                        ];
-                        let u8v = core::arch::aarch64::vld1_u8(bytes.as_ptr());
+                        let px4 = core::ptr::read_unaligned(base_ptr.add(k) as *const u32);
+                        let u8v = vreinterpret_u8_u32(vdup_n_u32(px4));
                         let u16v = vmovl_u8(u8v);
                         let u32v = vmovl_u16(vget_low_u16(u16v));
                         let fv = vcvtq_f32_u32(u32v);
@@ -285,10 +276,9 @@ pub fn blur_horizontal(
                     }
                     let u32_out = vcvtq_u32_f32(acc);
                     let u16_out = vqmovn_u32(u32_out);
-                    let u8_out = vqmovn_u16(core::arch::aarch64::vcombine_u16(u16_out, u16_out));
-                    let mut tmp = [0u8; 8];
-                    core::arch::aarch64::vst1_u8(tmp.as_mut_ptr(), u8_out);
-                    core::ptr::copy_nonoverlapping(tmp.as_ptr(), out.as_mut_ptr().add(x), 4);
+                    let u8_out = vqmovn_u16(vcombine_u16(u16_out, u16_out));
+                    let packed = vget_lane_u32::<0>(vreinterpret_u32_u8(u8_out));
+                    core::ptr::write_unaligned(out.as_mut_ptr().add(x) as *mut u32, packed);
                     x += 4;
                 }
             }
@@ -340,8 +330,9 @@ pub fn blur_vertical(
         #[cfg(target_arch = "aarch64")]
         {
             use core::arch::aarch64::{
-                vcombine_u16, vcvtq_f32_u32, vcvtq_u32_f32, vdupq_n_f32, vfmaq_n_f32,
-                vget_low_u16, vld1_u8, vmovl_u16, vmovl_u8, vqmovn_u16, vqmovn_u32, vst1_u8,
+                vcombine_u16, vcvtq_f32_u32, vcvtq_u32_f32, vdup_n_u32, vdupq_n_f32, vfmaq_n_f32,
+                vget_lane_u32, vget_low_u16, vmovl_u16, vmovl_u8, vqmovn_u16, vqmovn_u32,
+                vreinterpret_u32_u8, vreinterpret_u8_u32,
             };
             // SAFETY: NEON baseline on AArch64; `x + 4 <= width` and `ry < height`.
             unsafe {
@@ -349,9 +340,8 @@ pub fn blur_vertical(
                     let mut acc = vdupq_n_f32(0.0);
                     for k in 0..klen {
                         let ry = (y as isize + k as isize - radius as isize).clamp(0, max_y) as usize;
-                        let p = source.as_ptr().add(ry * width + x);
-                        let bytes = [*p, *p.add(1), *p.add(2), *p.add(3), 0, 0, 0, 0];
-                        let u8v = vld1_u8(bytes.as_ptr());
+                        let px4 = core::ptr::read_unaligned(source.as_ptr().add(ry * width + x) as *const u32);
+                        let u8v = vreinterpret_u8_u32(vdup_n_u32(px4));
                         let u16v = vmovl_u8(u8v);
                         let u32v = vmovl_u16(vget_low_u16(u16v));
                         let fv = vcvtq_f32_u32(u32v);
@@ -360,9 +350,8 @@ pub fn blur_vertical(
                     let u32_out = vcvtq_u32_f32(acc);
                     let u16_out = vqmovn_u32(u32_out);
                     let u8_out = vqmovn_u16(vcombine_u16(u16_out, u16_out));
-                    let mut tmp = [0u8; 8];
-                    vst1_u8(tmp.as_mut_ptr(), u8_out);
-                    core::ptr::copy_nonoverlapping(tmp.as_ptr(), out.as_mut_ptr().add(x), 4);
+                    let packed = vget_lane_u32::<0>(vreinterpret_u32_u8(u8_out));
+                    core::ptr::write_unaligned(out.as_mut_ptr().add(x) as *mut u32, packed);
                     x += 4;
                 }
             }

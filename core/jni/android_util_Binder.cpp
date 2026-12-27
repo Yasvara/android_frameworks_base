@@ -975,12 +975,40 @@ struct BinderProxyNativeData {
 
     // Death recipients for mObject. Reference counted only because DeathRecipients
     // hold a weak reference that can be temporarily promoted.
+    // Yasvara: Lazily allocated on first linkToDeath() to avoid heap allocs on idle BinderProxies.
+    std::mutex mListLock;
     sp<DeathRecipientList> mOrgue;  // Death recipients for mObject.
 
     // Frozen state change callbacks for mObject. Reference counted only because
     // JavaFrozenStateChangeCallback hold a weak reference that can be
     // temporarily promoted.
     sp<FrozenStateChangeCallbackList> mFrozenStateChangeCallbackList;
+
+    sp<DeathRecipientList> getOrCreateOrgue() {
+        std::lock_guard<std::mutex> lock(mListLock);
+        if (mOrgue == nullptr) {
+            mOrgue = sp<DeathRecipientList>::make();
+        }
+        return mOrgue;
+    }
+
+    sp<DeathRecipientList> getOrgue() {
+        std::lock_guard<std::mutex> lock(mListLock);
+        return mOrgue;
+    }
+
+    sp<FrozenStateChangeCallbackList> getOrCreateFrozenCallbacks() {
+        std::lock_guard<std::mutex> lock(mListLock);
+        if (mFrozenStateChangeCallbackList == nullptr) {
+            mFrozenStateChangeCallbackList = sp<FrozenStateChangeCallbackList>::make();
+        }
+        return mFrozenStateChangeCallbackList;
+    }
+
+    sp<FrozenStateChangeCallbackList> getFrozenCallbacks() {
+        std::lock_guard<std::mutex> lock(mListLock);
+        return mFrozenStateChangeCallbackList;
+    }
 
 private:
     bool mOwnsObjectTag = false;
@@ -1028,9 +1056,17 @@ jobject javaObjectForIBinder(JNIEnv* env, const sp<IBinder>& val)
         return object;
     }
 
+    // Yasvara fast-path: probe sProxyMap before allocating BinderProxyNativeData.
+    jobject existing = env->CallStaticObjectMethod(gBinderProxyOffsets.mClass,
+            gBinderProxyOffsets.mGetInstance, (jlong) 0, (jlong) val.get());
+    if (env->ExceptionCheck()) {
+        return NULL;
+    }
+    if (existing != NULL) {
+        return existing;
+    }
+
     BinderProxyNativeData* nativeData = new BinderProxyNativeData;
-    nativeData->mOrgue = sp<DeathRecipientList>::make();
-    nativeData->mFrozenStateChangeCallbackList = sp<FrozenStateChangeCallbackList>::make();
     nativeData->mObject = val;
 
     jobject object = env->CallStaticObjectMethod(gBinderProxyOffsets.mClass,
@@ -1721,7 +1757,7 @@ static void android_os_BinderProxy_linkToDeath(JNIEnv* env, jobject obj,
     LOG_DEATH_FREEZE("linkToDeath: binder=%p recipient=%p\n", target, recipient);
 
     if (!target->localBinder()) {
-        sp<DeathRecipientList> list = nd->mOrgue;
+        sp<DeathRecipientList> list = nd->getOrCreateOrgue();
         sp<JavaDeathRecipient> jdr = sp<JavaDeathRecipient>::make(env, recipient, list);
         status_t err = target->linkToDeath(jdr, NULL, flags);
         if (err != NO_ERROR) {
@@ -1755,9 +1791,10 @@ static jboolean android_os_BinderProxy_unlinkToDeath(JNIEnv* env, jobject obj,
         status_t err = NAME_NOT_FOUND;
 
         // If we find the matching recipient, proceed to unlink using that
-        DeathRecipientList* list = nd->mOrgue.get();
-        sp<JavaRecipient<IBinder::DeathRecipient> > origJDR = list->find(recipient);
-        LOG_DEATH_FREEZE("   unlink found list %p and JDR %p", list, origJDR.get());
+        sp<DeathRecipientList> list = nd->getOrgue();
+        sp<JavaRecipient<IBinder::DeathRecipient> > origJDR =
+                list != nullptr ? list->find(recipient) : nullptr;
+        LOG_DEATH_FREEZE("   unlink found list %p and JDR %p", list.get(), origJDR.get());
         if (origJDR != NULL) {
             wp<IBinder::DeathRecipient> dr;
             err = target->unlinkToDeath(origJDR, NULL, flags, &dr);
@@ -1800,7 +1837,7 @@ static void android_os_BinderProxy_addFrozenStateChangeCallback(
     LOG_DEATH_FREEZE("addFrozenStateChangeCallback: binder=%p callback=%p\n", target, callback);
 
     if (!target->localBinder()) {
-        sp<FrozenStateChangeCallbackList> list = nd->mFrozenStateChangeCallbackList;
+        sp<FrozenStateChangeCallbackList> list = nd->getOrCreateFrozenCallbacks();
         auto jfscc = sp<JavaFrozenStateChangeCallback>::make(env, callback, list);
         status_t err = target->addFrozenStateChangeCallback(jfscc);
         if (err != NO_ERROR) {
@@ -1834,9 +1871,10 @@ static jboolean android_os_BinderProxy_removeFrozenStateChangeCallback(JNIEnv* e
         status_t err = NAME_NOT_FOUND;
 
         // If we find the matching callback, proceed to unlink using that
-        FrozenStateChangeCallbackList* list = nd->mFrozenStateChangeCallbackList.get();
-        sp<JavaRecipient<IBinder::FrozenStateChangeCallback> > origJFSCC = list->find(callback);
-        LOG_DEATH_FREEZE("   removeFrozenStateChangeCallback found list %p and JFSCC %p", list,
+        sp<FrozenStateChangeCallbackList> list = nd->getFrozenCallbacks();
+        sp<JavaRecipient<IBinder::FrozenStateChangeCallback> > origJFSCC =
+                list != nullptr ? list->find(callback) : nullptr;
+        LOG_DEATH_FREEZE("   removeFrozenStateChangeCallback found list %p and JFSCC %p", list.get(),
                          origJFSCC.get());
         if (origJFSCC != NULL) {
             err = target->removeFrozenStateChangeCallback(origJFSCC);

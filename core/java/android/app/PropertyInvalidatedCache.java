@@ -1631,6 +1631,16 @@ public class PropertyInvalidatedCache<Query, Result> {
     }
 
     /**
+     * Yasvara 0-GC fast-path helper: returns the active cache nonce if enabled and valid,
+     * or {@code 0L} when caching is disabled, corked, unset, or bypassed.
+     */
+    @Hide
+    public long getCurrentValidNonce() {
+        final long currentNonce = (!isDisabled()) ? getCurrentNonce() : NONCE_DISABLED;
+        return isReservedNonce(currentNonce) ? 0L : currentNonce;
+    }
+
+    /**
      * Get a value from the cache or recompute it.
      */
     @Hide

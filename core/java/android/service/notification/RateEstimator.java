@@ -27,7 +27,8 @@ public class RateEstimator {
     private static final double RATE_ALPHA = 0.7;
     private static final double MINIMUM_DT = 0.0005;
 
-    private Long mLastEventTime;
+    private long mLastEventTime;
+    private boolean mHasLastEvent;
     private double mInterarrivalTime;
 
     public RateEstimator() {
@@ -37,16 +38,17 @@ public class RateEstimator {
 
     /** Update the estimate to account for an event that just happened. */
     public void update(long now) {
-        if (mLastEventTime != null) {
+        if (mHasLastEvent) {
             // Calculate the new inter-arrival time based on last event time.
             mInterarrivalTime = getInterarrivalEstimate(now);
         }
         mLastEventTime = now;
+        mHasLastEvent = true;
     }
 
     /** @return the estimated rate if there were a new event right now. */
     public float getRate(long now) {
-        if (mLastEventTime == null) {
+        if (!mHasLastEvent) {
             return 0f;
         }
         return (float) (1.0 / getInterarrivalEstimate(now));

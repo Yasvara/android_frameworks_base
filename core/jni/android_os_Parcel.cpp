@@ -831,7 +831,8 @@ private:
 
 // This size is chosen to be longer than most interface descriptors.
 // Ones longer than this will be allocated on the heap.
-typedef StackString<64> InterfaceDescriptorString;
+// Yasvara: bumped 64 -> 128 to avoid heap new[]/delete[] on long AIDL descriptors.
+typedef StackString<128> InterfaceDescriptorString;
 
 static void android_os_Parcel_writeInterfaceToken(JNIEnv* env, jclass clazz, jlong nativePtr,
                                                   jstring name)

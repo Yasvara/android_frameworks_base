@@ -7,6 +7,7 @@ package {
 
 rust_ffi_static {
     name: "libandroidfw_hotpath_rs",
+    defaults: ["yasvara_hw_rust_defaults"],
     crate_name: "androidfw_hotpath_rs",
     edition: "2024",
     srcs: ["src/lib.rs"],

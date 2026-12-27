@@ -936,6 +936,49 @@ public class ApplicationPackageManager extends PackageManager {
                 return maybeHasSystemFeature;
             }
         }
+        return hasSystemFeatureFast(name, version);
+    }
+
+    // Yasvara Wave 4: 0-GC lock-free Seqlock flat cache fronting mHasSystemFeatureCache
+    // (eliminates HasSystemFeatureQuery alloc, Boolean boxing, and synchronized lock on hit).
+    private static final int FAST_FEAT_SIZE = 256;
+    private static final int FAST_FEAT_MASK = FAST_FEAT_SIZE - 1;
+    private static final java.util.concurrent.atomic.AtomicIntegerArray sFastFeatSeq =
+            new java.util.concurrent.atomic.AtomicIntegerArray(FAST_FEAT_SIZE);
+    private static final String[] sFastFeatName = new String[FAST_FEAT_SIZE];
+    private static final int[] sFastFeatVer = new int[FAST_FEAT_SIZE];
+    private static final long[] sFastFeatNonce = new long[FAST_FEAT_SIZE];
+    private static final boolean[] sFastFeatVal = new boolean[FAST_FEAT_SIZE];
+
+    private static boolean hasSystemFeatureFast(String name, int version) {
+        if (name != null) {
+            final long nonce = mHasSystemFeatureCache.getCurrentValidNonce();
+            if (nonce != 0L) {
+                final int slot = ((name.hashCode() * 31) ^ version) & FAST_FEAT_MASK;
+                final int s1 = sFastFeatSeq.getAcquire(slot);
+                if ((s1 & 1) == 0 && s1 != 0) {
+                    final long cNonce = sFastFeatNonce[slot];
+                    final int cVer = sFastFeatVer[slot];
+                    final String cName = sFastFeatName[slot];
+                    final boolean cVal = sFastFeatVal[slot];
+                    if (sFastFeatSeq.getAcquire(slot) == s1
+                            && cNonce == nonce && cVer == version && name.equals(cName)) {
+                        return cVal;
+                    }
+                }
+                final boolean res = mHasSystemFeatureCache.query(
+                        new HasSystemFeatureQuery(name, version));
+                final int cur = sFastFeatSeq.get(slot);
+                if ((cur & 1) == 0 && sFastFeatSeq.compareAndSet(slot, cur, cur + 1)) {
+                    sFastFeatName[slot] = name;
+                    sFastFeatVer[slot] = version;
+                    sFastFeatNonce[slot] = nonce;
+                    sFastFeatVal[slot] = res;
+                    sFastFeatSeq.setRelease(slot, cur + 2);
+                }
+                return res;
+            }
+        }
         return mHasSystemFeatureCache.query(new HasSystemFeatureQuery(name, version));
     }
 
@@ -1299,8 +1342,41 @@ public class ApplicationPackageManager extends PackageManager {
                 }
             };
 
+    // Yasvara Wave 4: 0-GC lock-free Seqlock flat cache fronting sGetPackagesForUidCache
+    // (eliminates Integer.valueOf(uid) boxing and synchronized lock on hit).
+    private static final int FAST_PKGS_UID_SIZE = 256;
+    private static final int FAST_PKGS_UID_MASK = FAST_PKGS_UID_SIZE - 1;
+    private static final java.util.concurrent.atomic.AtomicIntegerArray sFastPkgsUidSeq =
+            new java.util.concurrent.atomic.AtomicIntegerArray(FAST_PKGS_UID_SIZE);
+    private static final int[] sFastPkgsUidKey = new int[FAST_PKGS_UID_SIZE];
+    private static final long[] sFastPkgsUidNonce = new long[FAST_PKGS_UID_SIZE];
+    private static final String[][] sFastPkgsUidVal = new String[FAST_PKGS_UID_SIZE][];
+
     @Override
     public String[] getPackagesForUid(int uid) {
+        final long nonce = sGetPackagesForUidCache.getCurrentValidNonce();
+        if (nonce != 0L) {
+            final int slot = (uid * 0x9E3779B9) & FAST_PKGS_UID_MASK;
+            final int s1 = sFastPkgsUidSeq.getAcquire(slot);
+            if ((s1 & 1) == 0 && s1 != 0) {
+                final long cNonce = sFastPkgsUidNonce[slot];
+                final int cUid = sFastPkgsUidKey[slot];
+                final String[] cVal = sFastPkgsUidVal[slot];
+                if (sFastPkgsUidSeq.getAcquire(slot) == s1
+                        && cNonce == nonce && cUid == uid) {
+                    return cVal;
+                }
+            }
+            final String[] res = sGetPackagesForUidCache.query(uid).value();
+            final int cur = sFastPkgsUidSeq.get(slot);
+            if ((cur & 1) == 0 && sFastPkgsUidSeq.compareAndSet(slot, cur, cur + 1)) {
+                sFastPkgsUidKey[slot] = uid;
+                sFastPkgsUidNonce[slot] = nonce;
+                sFastPkgsUidVal[slot] = res;
+                sFastPkgsUidSeq.setRelease(slot, cur + 2);
+            }
+            return res;
+        }
         return sGetPackagesForUidCache.query(uid).value();
     }
 

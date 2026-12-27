@@ -96,6 +96,14 @@ cc_defaults {
 
     target: {
         android: {
+            cflags: [
+                "-fdevirtualize-speculatively",
+                "-ffp-contract=fast",
+                "-mllvm",
+                "-vectorizer-maximize-bandwidth",
+                "-mllvm",
+                "-enable-machine-outliner=never",
+            ],
             include_dirs: [
                 "external/skia/src/image",
                 "external/skia/src/gpu",

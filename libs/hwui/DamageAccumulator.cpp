@@ -124,13 +124,7 @@ void DamageAccumulator::popTransform() {
 }
 
 static inline void joinSkRect(SkRect* dst, const SkRect& src) {
-#ifdef __ANDROID__
-    static_assert(sizeof(SkRect) == 4 * sizeof(float));
-    hwui_rs_damage_join_rect(reinterpret_cast<float*>(dst),
-                             reinterpret_cast<const float*>(&src));
-#else
     dst->join(src);
-#endif
 }
 
 static inline void mapRect(const Matrix4* matrix, const SkRect& in, SkRect* out) {

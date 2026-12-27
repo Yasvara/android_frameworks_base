@@ -21,6 +21,8 @@
 
 #include <android_runtime/AndroidRuntime.h>
 #include <android_runtime/Log.h>
+#include <atomic>
+#include <dlfcn.h>
 #include <gui/DisplayEventDispatcher.h>
 #include <inttypes.h>
 #include <nativehelper/JNIHelp.h>
@@ -202,6 +204,17 @@ static jobject createJavaVsyncEventData(JNIEnv* env, VsyncEventData vsyncEventDa
 
 void NativeDisplayEventReceiver::dispatchVsync(nsecs_t timestamp, PhysicalDisplayId displayId,
                                                uint32_t count, VsyncEventData vsyncEventData) {
+    // Yasvara v4: Notify ART GC trigger of per-process VSync timestamp & frame interval lock-free.
+    using YasvaraNotifyVsyncFn = void (*)(uint64_t, uint64_t);
+    static const YasvaraNotifyVsyncFn sNotifyArtVsync = reinterpret_cast<YasvaraNotifyVsyncFn>(
+            dlsym(RTLD_DEFAULT, "YasvaraNotifyVsync"));
+    if (sNotifyArtVsync != nullptr && timestamp > 0) {
+        sNotifyArtVsync(static_cast<uint64_t>(timestamp),
+                        static_cast<uint64_t>(vsyncEventData.frameInterval > 0
+                                                      ? vsyncEventData.frameInterval
+                                                      : 8333333));
+    }
+
     JNIEnv* env = AndroidRuntime::getJNIEnv();
 
     ScopedLocalRef<jobject> receiverObj(env, GetReferent(env, mReceiverWeakGlobal));

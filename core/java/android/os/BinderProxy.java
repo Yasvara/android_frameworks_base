@@ -481,6 +481,10 @@ public final class BinderProxy implements IBinder {
                 if (result != null) {
                     return result;
                 }
+                // Yasvara fast-path: nativeData == 0 probes sProxyMap without allocating native data.
+                if (nativeData == 0) {
+                    return null;
+                }
                 result = new BinderProxy(nativeData);
             } catch (Throwable e) {
                 // We're throwing an exception (probably OOME); don't drop nativeData.

@@ -1869,6 +1869,19 @@ public final class PermissionManager {
                 }
             };
 
+    // Yasvara Wave 3C: Lock-free Seqlock 0-GC flat cache fronting sPermissionCache.
+    // Eliminates per-call `new PermissionQuery(...)` + `Integer` boxing + `synchronized` lock
+    // on cache hits while maintaining O(1) instant invalidation via ApplicationSharedMemory nonce.
+    private static final int FAST_PERM_CACHE_SIZE = 512;
+    private static final int FAST_PERM_CACHE_MASK = FAST_PERM_CACHE_SIZE - 1;
+    private static final java.util.concurrent.atomic.AtomicIntegerArray sFastPermSeq =
+            new java.util.concurrent.atomic.AtomicIntegerArray(FAST_PERM_CACHE_SIZE);
+    private static final String[] sFastPermName = new String[FAST_PERM_CACHE_SIZE];
+    private static final int[] sFastPermUid = new int[FAST_PERM_CACHE_SIZE];
+    private static final int[] sFastPermDeviceId = new int[FAST_PERM_CACHE_SIZE];
+    private static final long[] sFastPermNonce = new long[FAST_PERM_CACHE_SIZE];
+    private static final byte[] sFastPermResult = new byte[FAST_PERM_CACHE_SIZE];
+
     @Hide
     public static int checkPermission(@Nullable String permission, int pid, int uid, int deviceId) {
         // Short-circuit the cache for unconditionally granted permissions. This was previously
@@ -1876,6 +1889,48 @@ public final class PermissionManager {
         final int appId = UserHandle.getAppId(uid);
         if (appId == Process.SYSTEM_UID || appId == Process.ROOT_UID) {
             return PackageManager.PERMISSION_GRANTED;
+        }
+        if (permission != null
+                && !(android.multiuser.Flags.singletonProcessPermissionFeature()
+                        && Manifest.permission.INTERACT_ACROSS_USERS_SINGLETON.equals(permission))) {
+            final long nonce = sPermissionCache.getCurrentValidNonce();
+            if (nonce != 0L) {
+                int h = permission.hashCode() ^ (uid * 0x9e3779b9) ^ (deviceId * 0x85ebca6b);
+                h ^= (h >>> 16);
+                final int idx = h & FAST_PERM_CACHE_MASK;
+                final int seq1 = sFastPermSeq.getAcquire(idx);
+                if ((seq1 & 1) == 0 && seq1 != 0) {
+                    final long slotNonce = sFastPermNonce[idx];
+                    final int slotUid = sFastPermUid[idx];
+                    final int slotDev = sFastPermDeviceId[idx];
+                    final String slotPerm = sFastPermName[idx];
+                    final byte slotRes = sFastPermResult[idx];
+                    if (sFastPermSeq.getAcquire(idx) == seq1
+                            && slotNonce == nonce
+                            && slotUid == uid
+                            && slotDev == deviceId
+                            && (slotPerm == permission || permission.equals(slotPerm))) {
+                        return slotRes;
+                    }
+                }
+                final int result =
+                        sPermissionCache.query(new PermissionQuery(permission, pid, uid, deviceId));
+                // Populate Seqlock slot without blocking if nonce remained valid and result fits byte
+                if ((result == PackageManager.PERMISSION_GRANTED
+                        || result == PackageManager.PERMISSION_DENIED)
+                        && sPermissionCache.getCurrentValidNonce() == nonce) {
+                    final int wSeq = sFastPermSeq.getAcquire(idx);
+                    if ((wSeq & 1) == 0 && sFastPermSeq.compareAndSet(idx, wSeq, wSeq + 1)) {
+                        sFastPermNonce[idx] = nonce;
+                        sFastPermUid[idx] = uid;
+                        sFastPermDeviceId[idx] = deviceId;
+                        sFastPermName[idx] = permission;
+                        sFastPermResult[idx] = (byte) result;
+                        sFastPermSeq.setRelease(idx, wSeq + 2);
+                    }
+                }
+                return result;
+            }
         }
         return sPermissionCache.query(new PermissionQuery(permission, pid, uid, deviceId));
     }

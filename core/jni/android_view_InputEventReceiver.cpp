@@ -21,6 +21,7 @@
 //#define LOG_NDEBUG 0
 
 #include <android-base/logging.h>
+#include <android-base/properties.h>
 #include <android-base/stringprintf.h>
 #include <android_runtime/AndroidRuntime.h>
 #include <com_android_graphics_libgui_flags.h>
@@ -41,6 +42,7 @@
 #include <cinttypes>
 #include <expected>
 #include <format>
+#include <functional>
 #include <optional>
 #include <sstream>
 #include <variant>
@@ -916,11 +918,16 @@ void NativeInputEventReceiver2::onFirstRef() {
     // our callbacks immediately. To prevent this race condition where callbacks
     // fire before NativeInputEventReceiver2 is fully constructed and ready,
     // we delay construction of the consumer until onFirstRef().
-    mInputConsumer = std::make_unique<
-            InputConsumerNoResampling>(std::move(mInputChannel), std::move(mLooper),
-                                       /*callbacks=*/this, [](const InputMessage& initialMsg) {
-                                           return std::make_unique<LegacyResampler>(initialMsg);
-                                       });
+    std::function<std::unique_ptr<Resampler>(const InputMessage&)> resamplerCreator = nullptr;
+    if (android::base::GetBoolProperty("ro.input.resampling", true)) {
+        resamplerCreator = [](const InputMessage& initialMsg) {
+            return std::make_unique<LegacyResampler>(initialMsg);
+        };
+    }
+    mInputConsumer = std::make_unique<InputConsumerNoResampling>(std::move(mInputChannel),
+                                                                 std::move(mLooper),
+                                                                 /*callbacks=*/this,
+                                                                 std::move(resamplerCreator));
 }
 
 void NativeInputEventReceiver2::dispose() {

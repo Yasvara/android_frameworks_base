@@ -320,6 +320,19 @@ public final class Parcel {
      */
     private static final int POOL_SIZE = 32;
 
+    // Yasvara: Lock-free per-thread pool fronting sOwnedPool/sHolderPool to eliminate
+    // global sPoolSync contention across Binder threads.
+    private static final int LOCAL_POOL_SIZE = 2;
+
+    private static final class LocalPool {
+        Parcel ownedHead;
+        int ownedSize;
+        Parcel holderHead;
+        int holderSize;
+    }
+
+    private static final ThreadLocal<LocalPool> sLocalPool = ThreadLocal.withInitial(LocalPool::new);
+
     // Keep in sync with frameworks/native/include/private/binder/ParcelValTypes.h.
     private static final int VAL_NULL = -1;
     private static final int VAL_STRING = 0;
@@ -571,12 +584,20 @@ public final class Parcel {
     @NonNull
     public static Parcel obtain() {
         Parcel res = null;
-        synchronized (sPoolSync) {
-            if (sOwnedPool != null) {
-                res = sOwnedPool;
-                sOwnedPool = res.mPoolNext;
-                res.mPoolNext = null;
-                sOwnedPoolSize--;
+        final LocalPool local = sLocalPool.get();
+        if (local.ownedHead != null) {
+            res = local.ownedHead;
+            local.ownedHead = res.mPoolNext;
+            res.mPoolNext = null;
+            local.ownedSize--;
+        } else {
+            synchronized (sPoolSync) {
+                if (sOwnedPool != null) {
+                    res = sOwnedPool;
+                    sOwnedPool = res.mPoolNext;
+                    res.mPoolNext = null;
+                    sOwnedPoolSize--;
+                }
             }
         }
 
@@ -635,20 +656,34 @@ public final class Parcel {
         freeBuffer();
 
         if (mOwnsNativeParcelObject) {
-            synchronized (sPoolSync) {
-                if (sOwnedPoolSize < POOL_SIZE) {
-                    mPoolNext = sOwnedPool;
-                    sOwnedPool = this;
-                    sOwnedPoolSize++;
+            final LocalPool local = sLocalPool.get();
+            if (local.ownedSize < LOCAL_POOL_SIZE) {
+                mPoolNext = local.ownedHead;
+                local.ownedHead = this;
+                local.ownedSize++;
+            } else {
+                synchronized (sPoolSync) {
+                    if (sOwnedPoolSize < POOL_SIZE) {
+                        mPoolNext = sOwnedPool;
+                        sOwnedPool = this;
+                        sOwnedPoolSize++;
+                    }
                 }
             }
         } else {
             mNativePtr = 0;
-            synchronized (sPoolSync) {
-                if (sHolderPoolSize < POOL_SIZE) {
-                    mPoolNext = sHolderPool;
-                    sHolderPool = this;
-                    sHolderPoolSize++;
+            final LocalPool local = sLocalPool.get();
+            if (local.holderSize < LOCAL_POOL_SIZE) {
+                mPoolNext = local.holderHead;
+                local.holderHead = this;
+                local.holderSize++;
+            } else {
+                synchronized (sPoolSync) {
+                    if (sHolderPoolSize < POOL_SIZE) {
+                        mPoolNext = sHolderPool;
+                        sHolderPool = this;
+                        sHolderPoolSize++;
+                    }
                 }
             }
         }
@@ -5609,12 +5644,20 @@ public final class Parcel {
     @Hide
     static protected final Parcel obtain(long obj) {
         Parcel res = null;
-        synchronized (sPoolSync) {
-            if (sHolderPool != null) {
-                res = sHolderPool;
-                sHolderPool = res.mPoolNext;
-                res.mPoolNext = null;
-                sHolderPoolSize--;
+        final LocalPool local = sLocalPool.get();
+        if (local.holderHead != null) {
+            res = local.holderHead;
+            local.holderHead = res.mPoolNext;
+            res.mPoolNext = null;
+            local.holderSize--;
+        } else {
+            synchronized (sPoolSync) {
+                if (sHolderPool != null) {
+                    res = sHolderPool;
+                    sHolderPool = res.mPoolNext;
+                    res.mPoolNext = null;
+                    sHolderPoolSize--;
+                }
             }
         }
 
