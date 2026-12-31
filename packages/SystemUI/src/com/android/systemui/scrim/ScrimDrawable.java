@@ -46,6 +46,7 @@ public class ScrimDrawable extends Drawable {
     private final Paint mPaint;
     private final Path mPath = new Path();
     private final RectF mBoundsRectF = new RectF();
+    private final float[] mCornerRadii = new float[8];
 
     private int mAlpha = 255;
     private int mMainColor;
@@ -228,33 +229,25 @@ public class ScrimDrawable extends Drawable {
                 mBoundsRectF.bottom -= bottomEdgeRadius;
             }
 
-            // We need a box with rounded corners but its lower corners are not rounded on large
-            // screen devices in "portrait" orientation.
-            // Thus, we cannot draw a symmetric rounded rectangle via canvas.drawRoundRect()
-            // and must build a box with different corner radii at the top and at the bottom.
-            // Additionally, when the scrim is pushed to the very bottom of the screen, do not draw
-            // anything (drawing a rounded box with these specifications is not possible).
-            // TODO(b/271030611) perhaps this could be accomplished via Path.addRoundRect instead?
+            // Use AnalyticRRect directly on the GPU (SkPath::addRoundRect / drawRoundRect) instead
+            // of manual cubicTo curves, which fail SkPath::isRRect() and fall back to full-screen
+            // CPU RasterPathAtlas/ProxyCache allocation or MSAA tessellation on every shade frame.
             if (mBoundsRectF.bottom - mBoundsRectF.top > bottomEdgeRadius) {
-                mPath.reset();
-                mPath.moveTo(mBoundsRectF.right, mBoundsRectF.top + topEdgeRadius);
-                mPath.cubicTo(mBoundsRectF.right, mBoundsRectF.top + topEdgeRadius,
-                        mBoundsRectF.right, mBoundsRectF.top,
-                        mBoundsRectF.right - topEdgeRadius, mBoundsRectF.top);
-                mPath.lineTo(mBoundsRectF.left + topEdgeRadius, mBoundsRectF.top);
-                mPath.cubicTo(mBoundsRectF.left + topEdgeRadius, mBoundsRectF.top,
-                        mBoundsRectF.left, mBoundsRectF.top,
-                        mBoundsRectF.left, mBoundsRectF.top + topEdgeRadius);
-                mPath.lineTo(mBoundsRectF.left, mBoundsRectF.bottom - bottomEdgeRadius);
-                mPath.cubicTo(mBoundsRectF.left, mBoundsRectF.bottom - bottomEdgeRadius,
-                        mBoundsRectF.left, mBoundsRectF.bottom,
-                        mBoundsRectF.left + bottomEdgeRadius, mBoundsRectF.bottom);
-                mPath.lineTo(mBoundsRectF.right - bottomEdgeRadius, mBoundsRectF.bottom);
-                mPath.cubicTo(mBoundsRectF.right - bottomEdgeRadius, mBoundsRectF.bottom,
-                        mBoundsRectF.right, mBoundsRectF.bottom,
-                        mBoundsRectF.right, mBoundsRectF.bottom - bottomEdgeRadius);
-                mPath.close();
-                canvas.drawPath(mPath, mPaint);
+                if (topEdgeRadius == bottomEdgeRadius) {
+                    canvas.drawRoundRect(mBoundsRectF, topEdgeRadius, topEdgeRadius, mPaint);
+                } else {
+                    mCornerRadii[0] = topEdgeRadius;
+                    mCornerRadii[1] = topEdgeRadius;
+                    mCornerRadii[2] = topEdgeRadius;
+                    mCornerRadii[3] = topEdgeRadius;
+                    mCornerRadii[4] = bottomEdgeRadius;
+                    mCornerRadii[5] = bottomEdgeRadius;
+                    mCornerRadii[6] = bottomEdgeRadius;
+                    mCornerRadii[7] = bottomEdgeRadius;
+                    mPath.reset();
+                    mPath.addRoundRect(mBoundsRectF, mCornerRadii, Path.Direction.CW);
+                    canvas.drawPath(mPath, mPaint);
+                }
             }
         } else {
             canvas.drawRect(getBounds().left, getBounds().top, getBounds().right,

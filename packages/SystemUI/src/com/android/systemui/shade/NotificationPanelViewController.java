@@ -1308,6 +1308,9 @@ public final class NotificationPanelViewController implements
         mNotificationStackScrollLayoutController.setOverScrollAmount(0f, true /* onTop */, animate,
                 !animate /* cancelAnimators */);
         mNotificationStackScrollLayoutController.resetScrollPosition();
+        if (Flags.bouncerUiRevamp() && !animate && !isTracking() && !mExpanding && !isClosing()) {
+            mWindowRootViewBlurInteractor.setTrackingShadeMotion(false);
+        }
     }
 
     public void collapse(boolean animate, boolean delayed, float speedUpFactor) {
@@ -2214,6 +2217,9 @@ public final class NotificationPanelViewController implements
 
     private void onTrackingStopped(boolean expand) {
         mShadeRepository.setLegacyShadeTracking(false);
+        if (Flags.bouncerUiRevamp() && !mExpanding && !isClosing() && mHeightAnimator == null) {
+            mWindowRootViewBlurInteractor.setTrackingShadeMotion(false);
+        }
         if (isCustomControlCenterOpenUnlocked() && expand) {
             mQsController.setExpandImmediate(false);
         }
@@ -3313,6 +3319,9 @@ public final class NotificationPanelViewController implements
         setExpandedFraction(0f);
         if (mExpanding) {
             notifyExpandingFinished();
+        }
+        if (Flags.bouncerUiRevamp()) {
+            mWindowRootViewBlurInteractor.setTrackingShadeMotion(false);
         }
         if (mInstantExpanding) {
             mInstantExpanding = false;
