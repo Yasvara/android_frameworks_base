@@ -93,8 +93,12 @@ public final class YasvaraSaringService extends IYasvaraSaring.Stub {
     private final ArrayMap<String, ArraySet<String>> mLists = new ArrayMap<>();
     @GuardedBy("mLock")
     private long mPausedUntilElapsed;
+    @GuardedBy("mLock")
+    private boolean mTableDirty;
     /** Serializes table uploads to netd. */
     private final Object mTableLock = new Object();
+    /** Serializes netd and browser policy pushes to prevent out-of-order apply races. */
+    private final Object mApplyLock = new Object();
 
     public YasvaraSaringService(Context context) {
         mContext = context;
@@ -130,7 +134,7 @@ public final class YasvaraSaringService extends IYasvaraSaring.Stub {
             if (NAMES.equals(layer)) mPausedUntilElapsed = 0;
             save();
         }
-        if (SAFESEARCH.equals(layer)) {
+        if (SAFESEARCH.equals(layer) || NAMES.equals(layer)) {
             apply(NAMES);
             apply(BROWSER);
         } else if (!WEB.equals(layer)) {
@@ -165,8 +169,10 @@ public final class YasvaraSaringService extends IYasvaraSaring.Stub {
         final int clamped = Math.max(0, Math.min(seconds, MAX_PAUSE_SECONDS));
         synchronized (mLock) {
             mPausedUntilElapsed = clamped == 0 ? 0 : SystemClock.elapsedRealtime() + clamped * 1000L;
+            save();
         }
         apply(NAMES);
+        apply(BROWSER);
     }
 
     @Override
@@ -182,7 +188,11 @@ public final class YasvaraSaringService extends IYasvaraSaring.Stub {
                     incoming.delete();
                     return -1;
                 }
-                return push();
+                final long pushed = push();
+                synchronized (mLock) {
+                    mTableDirty = pushed < 0;
+                }
+                return pushed;
             }
         } catch (IOException e) {
             return -1;
@@ -212,7 +222,7 @@ public final class YasvaraSaringService extends IYasvaraSaring.Stub {
         final ArraySet<String> clean = new ArraySet<>();
         for (String v : values) {
             if (v == null || v.isEmpty() || v.length() > MAX_VALUE_CHARS
-                    || v.indexOf('\n') >= 0 || v.indexOf('=') >= 0) {
+                    || v.indexOf('\n') >= 0 || v.indexOf('\r') >= 0 || v.indexOf('=') >= 0) {
                 throw new IllegalArgumentException("Bad value");
             }
             clean.add(v);
@@ -306,59 +316,67 @@ public final class YasvaraSaringService extends IYasvaraSaring.Stub {
 
     /** Sends the settings; with {@code table}, also the stored table when netd holds none. */
     private void syncNetd(boolean table) {
-        final boolean on;
-        final boolean dnsEncrypted;
-        final boolean strictSafeSearch;
-        final boolean radioGuard;
-        final boolean boost;
-        final String[] exempt;
-        final int pause;
-        synchronized (mLock) {
-            on = mLayers.contains(NAMES);
-            dnsEncrypted = mLayers.contains(DNS_ENCRYPTED);
-            strictSafeSearch = mLayers.contains(SAFESEARCH);
-            radioGuard = mLayers.contains(RADIO_GUARD);
-            boost = mLayers.contains(BOOST);
-            exempt = mLists.get(EXEMPT).toArray(new String[0]);
-            final long left = mPausedUntilElapsed - SystemClock.elapsedRealtime();
-            pause = left > 0 ? (int) (left / 1000) + 1 : 0;
-        }
-        final PackageManager pm = mContext.getPackageManager();
-        final ArraySet<Integer> appIds = new ArraySet<>();
-        for (String pkg : exempt) {
-            try {
-                appIds.add(UserHandle.getAppId(pm.getPackageUidAsUser(pkg, USER)));
-            } catch (PackageManager.NameNotFoundException ignored) {
-                // Stays in the list for when the app comes back.
+        synchronized (mApplyLock) {
+            final boolean on;
+            final boolean dnsEncrypted;
+            final boolean strictSafeSearch;
+            final boolean radioGuard;
+            final boolean boost;
+            final boolean tableDirty;
+            final String[] exempt;
+            final int pause;
+            synchronized (mLock) {
+                on = mLayers.contains(NAMES);
+                dnsEncrypted = mLayers.contains(DNS_ENCRYPTED);
+                strictSafeSearch = mLayers.contains(SAFESEARCH);
+                radioGuard = mLayers.contains(RADIO_GUARD);
+                boost = mLayers.contains(BOOST);
+                tableDirty = mTableDirty;
+                exempt = mLists.get(EXEMPT).toArray(new String[0]);
+                final long left = mPausedUntilElapsed - SystemClock.elapsedRealtime();
+                pause = left > 0 ? (int) (left / 1000) + 1 : 0;
             }
-        }
-        final int[] ids = new int[appIds.size()];
-        for (int i = 0; i < ids.length; i++) ids[i] = appIds.valueAt(i);
-
-        final ArraySet<Integer> blockedSet = new ArraySet<>();
-        if (radioGuard) {
-            for (String pkg : RADIO_GUARD_PACKAGES) {
+            final PackageManager pm = mContext.getPackageManager();
+            final ArraySet<Integer> appIds = new ArraySet<>();
+            for (String pkg : exempt) {
                 try {
-                    blockedSet.add(UserHandle.getAppId(pm.getPackageUidAsUser(pkg, USER)));
+                    appIds.add(UserHandle.getAppId(pm.getPackageUidAsUser(pkg, USER)));
                 } catch (PackageManager.NameNotFoundException ignored) {
+                    // Stays in the list for when the app comes back.
                 }
             }
-        }
-        final int[] blockedIds = new int[blockedSet.size()];
-        for (int i = 0; i < blockedIds.length; i++) blockedIds[i] = blockedSet.valueAt(i);
+            final int[] ids = new int[appIds.size()];
+            for (int i = 0; i < ids.length; i++) ids[i] = appIds.valueAt(i);
 
-        try {
-            final IOemNetd oem = oem();
-            if (table && TABLE.isFile() && oem.saringStats()[2] == 0) {
-                synchronized (mTableLock) {
-                    push();
+            final ArraySet<Integer> blockedSet = new ArraySet<>();
+            if (radioGuard) {
+                for (String pkg : RADIO_GUARD_PACKAGES) {
+                    try {
+                        blockedSet.add(UserHandle.getAppId(pm.getPackageUidAsUser(pkg, USER)));
+                    } catch (PackageManager.NameNotFoundException ignored) {
+                    }
                 }
             }
-            oem.saringConfigure(on, ids, pause);
-            final int dnsModeFlags = (dnsEncrypted ? 1 : 0) | (boost ? 0x10 : 0);
-            oem.saringSetOptions(dnsModeFlags, strictSafeSearch ? 1 : 0, blockedIds);
-        } catch (RemoteException | RuntimeException e) {
-            Slog.e(TAG, "Could not configure netd", e);
+            final int[] blockedIds = new int[blockedSet.size()];
+            for (int i = 0; i < blockedIds.length; i++) blockedIds[i] = blockedSet.valueAt(i);
+
+            try {
+                final IOemNetd oem = oem();
+                if ((table || tableDirty) && TABLE.isFile() && (tableDirty || oem.saringStats()[2] == 0)) {
+                    synchronized (mTableLock) {
+                        if (push() >= 0) {
+                            synchronized (mLock) {
+                                mTableDirty = false;
+                            }
+                        }
+                    }
+                }
+                oem.saringConfigure(on, ids, pause);
+                final int dnsModeFlags = (dnsEncrypted ? 1 : 0) | (boost ? 0x10 : 0);
+                oem.saringSetOptions(dnsModeFlags, strictSafeSearch ? 1 : 0, blockedIds);
+            } catch (RemoteException | RuntimeException e) {
+                Slog.e(TAG, "Could not configure netd", e);
+            }
         }
     }
 
@@ -405,62 +423,65 @@ public final class YasvaraSaringService extends IYasvaraSaring.Stub {
     }
 
     private void syncBrowsers() {
-        final boolean on;
-        final boolean strictSafeSearch;
-        final String[] browsers;
-        final Bundle policy = new Bundle();
-        synchronized (mLock) {
-            on = mLayers.contains(BROWSER);
-            strictSafeSearch = mLayers.contains(SAFESEARCH);
-            browsers = mLists.get(BROWSERS).toArray(new String[0]);
-            policy.putStringArray("PopupsAllowedForUrls",
-                    mLists.get(POPUPS).toArray(new String[0]));
-            policy.putStringArray("NotificationsAllowedForUrls",
-                    mLists.get(NOTIFICATIONS).toArray(new String[0]));
+        synchronized (mApplyLock) {
+            final boolean on;
+            final boolean strictSafeSearch;
+            final String[] browsers;
+            final Bundle policy = new Bundle();
+            synchronized (mLock) {
+                final boolean paused = mPausedUntilElapsed > SystemClock.elapsedRealtime();
+                on = mLayers.contains(BROWSER) && mLayers.contains(NAMES) && !paused;
+                strictSafeSearch = mLayers.contains(SAFESEARCH);
+                browsers = mLists.get(BROWSERS).toArray(new String[0]);
+                policy.putStringArray("PopupsAllowedForUrls",
+                        mLists.get(POPUPS).toArray(new String[0]));
+                policy.putStringArray("NotificationsAllowedForUrls",
+                        mLists.get(NOTIFICATIONS).toArray(new String[0]));
+            }
+            // 2 is "block" for each of these content settings.
+            policy.putInt("DefaultPopupsSetting", 2);
+            policy.putInt("AdsSettingForIntrusiveAdsSites", 2);
+            policy.putInt("DefaultNotificationsSetting", 2);
+            policy.putInt("DefaultAutomaticDownloadsSetting", 2);
+            policy.putInt("DefaultSensorsSetting", 2);
+            policy.putInt("SafeBrowsingProtectionLevel", 1);
+            policy.putBoolean("BlockThirdPartyCookies", true);
+            policy.putBoolean("ExternalProtocolDialogShowAlwaysOpenCheckbox", false);
+            // Prevent ad scripts from hijacking browser tabs into Play Store / e-commerce apps.
+            policy.putStringArray("URLBlocklist", new String[] {
+                    "intent://*",
+                    "market://*",
+                    "shopee://*",
+                    "shopeeid://*",
+                    "lazada://*",
+                    "tokopedia://*",
+            });
+            // Owner controls SafeSearch; browser search engine itself is never overridden.
+            policy.putBoolean("ForceGoogleSafeSearch", strictSafeSearch);
+            policy.putInt("ForceYouTubeRestrict", strictSafeSearch ? 2 : 0);
+            // The browser must resolve through the platform or the name layer never sees it.
+            policy.putString("DnsOverHttpsMode", "off");
+            policy.putBoolean("BuiltInDnsClientEnabled", false);
+            policy.putBoolean("MetricsReportingEnabled", false);
+            policy.putBoolean("UrlKeyedAnonymizedDataCollectionEnabled", false);
+            policy.putBoolean("DomainReliabilityAllowed", false);
+            policy.putBoolean("FeedbackSurveysEnabled", false);
+            policy.putBoolean("UserFeedbackAllowed", false);
+            // Route managed browsers through local saring_proxy for TLS HTML scriptlet anti-popup
+            // injection only when the daemon has bound and published its loopback address.
+            final String proxyAddr = SystemProperties.get("sys.yasvara.saring_proxy.addr", "");
+            if (SystemProperties.getBoolean("persist.yasvara.saring.proxy", true)
+                    && !proxyAddr.isEmpty()) {
+                policy.putString("ProxyMode", "fixed_servers");
+                policy.putString("ProxyServer", proxyAddr);
+                policy.putString("ProxyBypassList",
+                        "localhost;127.0.0.1;[::1];10.0.0.0/8;172.16.0.0/12;192.168.0.0/16;"
+                                + "*.googlevideo.com;*.ytimg.com;*.ggpht.com;"
+                                + "*.googleapis.com;*.gstatic.com;accounts.google.com;"
+                                + "play.google.com;*.gvt1.com;*.gvt2.com");
+            }
+            for (String pkg : browsers) setRestrictions(pkg, on ? policy : null);
         }
-        // 2 is "block" for each of these content settings.
-        policy.putInt("DefaultPopupsSetting", 2);
-        policy.putInt("AdsSettingForIntrusiveAdsSites", 2);
-        policy.putInt("DefaultNotificationsSetting", 2);
-        policy.putInt("DefaultAutomaticDownloadsSetting", 2);
-        policy.putInt("DefaultSensorsSetting", 2);
-        policy.putInt("SafeBrowsingProtectionLevel", 1);
-        policy.putBoolean("BlockThirdPartyCookies", true);
-        policy.putBoolean("ExternalProtocolDialogShowAlwaysOpenCheckbox", false);
-        // Prevent ad scripts from hijacking browser tabs into Play Store / e-commerce apps.
-        policy.putStringArray("URLBlocklist", new String[] {
-                "intent://*",
-                "market://*",
-                "shopee://*",
-                "shopeeid://*",
-                "lazada://*",
-                "tokopedia://*",
-        });
-        // Owner controls SafeSearch; browser search engine itself is never overridden.
-        policy.putBoolean("ForceGoogleSafeSearch", strictSafeSearch);
-        policy.putInt("ForceYouTubeRestrict", strictSafeSearch ? 2 : 0);
-        // The browser must resolve through the platform or the name layer never sees it.
-        policy.putString("DnsOverHttpsMode", "off");
-        policy.putBoolean("BuiltInDnsClientEnabled", false);
-        policy.putBoolean("MetricsReportingEnabled", false);
-        policy.putBoolean("UrlKeyedAnonymizedDataCollectionEnabled", false);
-        policy.putBoolean("DomainReliabilityAllowed", false);
-        policy.putBoolean("FeedbackSurveysEnabled", false);
-        policy.putBoolean("UserFeedbackAllowed", false);
-        // Route managed browsers through local saring_proxy for TLS HTML scriptlet anti-popup
-        // injection only when the daemon has bound and published its loopback address.
-        final String proxyAddr = SystemProperties.get("sys.yasvara.saring_proxy.addr", "");
-        if (SystemProperties.getBoolean("persist.yasvara.saring.proxy", true)
-                && !proxyAddr.isEmpty()) {
-            policy.putString("ProxyMode", "fixed_servers");
-            policy.putString("ProxyServer", proxyAddr);
-            policy.putString("ProxyBypassList",
-                    "localhost;127.0.0.1;[::1];10.0.0.0/8;172.16.0.0/12;192.168.0.0/16;"
-                            + "*.googlevideo.com;*.ytimg.com;*.ggpht.com;"
-                            + "*.googleapis.com;*.gstatic.com;accounts.google.com;"
-                            + "play.google.com;*.gvt1.com;*.gvt2.com");
-        }
-        for (String pkg : browsers) setRestrictions(pkg, on ? policy : null);
     }
 
     private void setRestrictions(String pkg, Bundle values) {
@@ -499,6 +520,10 @@ public final class YasvaraSaringService extends IYasvaraSaring.Stub {
     private void save() {
         final StringBuilder sb = new StringBuilder();
         for (String layer : mLayers) sb.append("layer=").append(layer).append('\n');
+        final long nowElapsed = SystemClock.elapsedRealtime();
+        if (mPausedUntilElapsed > nowElapsed) {
+            sb.append("pause_until_boot_sec=").append(mPausedUntilElapsed / 1000L).append('\n');
+        }
         for (int i = 0; i < mLists.size(); i++) {
             for (String v : mLists.valueAt(i)) {
                 sb.append(mLists.keyAt(i)).append('=').append(v).append('\n');
