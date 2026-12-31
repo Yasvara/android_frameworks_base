@@ -4872,9 +4872,16 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
         mResolvedInheritedFiles.clear();
         mWarnings.clear();
 
-        final PackageInfo pkgInfo = mPm.snapshotComputer().getPackageInfo(
+        PackageInfo pkgInfo = mPm.snapshotComputer().getPackageInfo(
                 params.appPackageName, PackageManager.GET_SIGNATURES
                         | PackageManager.MATCH_STATIC_SHARED_AND_SDK_LIBRARIES /*flags*/, userId);
+        if (pkgInfo != null && pkgInfo.applicationInfo != null
+                && android.security.yasvara.YasvaraTabirPolicy.shouldHidePackage(
+                        UserHandle.getAppId(getInstallerUid()),
+                        UserHandle.getAppId(pkgInfo.applicationInfo.uid),
+                        params.appPackageName)) {
+            pkgInfo = null;
+        }
 
         // Partial installs must be consistent with existing install
         if (params.mode == SessionParams.MODE_INHERIT_EXISTING
