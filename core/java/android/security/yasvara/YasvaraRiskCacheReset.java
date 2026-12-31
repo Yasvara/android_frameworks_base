@@ -236,23 +236,36 @@ public final class YasvaraRiskCacheReset {
         purgeRiskMatchingEntries(new File(rootDir, "files/mmkv"), isShopeeOrSeaBank);
         purgeRiskMatchingEntries(new File(rootDir, "shared_prefs"), isShopeeOrSeaBank);
 
-        if (isShopeeOrSeaBank) {
-            File dbDir = new File(rootDir, "databases");
+        File dbDir = new File(rootDir, "databases");
+        if (dbDir.isDirectory() && !Files.isSymbolicLink(dbDir.toPath())) {
             File[] dbs = dbDir.listFiles();
             if (dbs != null) {
                 for (File f : dbs) {
                     String lower = f.getName().toLowerCase(Locale.ROOT);
-                    if (lower.startsWith("seabank_event.db") || lower.contains("shps")) {
+                    boolean match = lower.contains("zimperium") || lower.contains("zdefend");
+                    if (!match && isShopeeOrSeaBank) {
+                        match = lower.startsWith("seabank_event.db") || lower.contains("shps");
+                    }
+                    if (match) {
                         deleteSafe(f);
                     }
                 }
             }
-            File filesDir = new File(rootDir, "files");
+        }
+
+        File filesDir = new File(rootDir, "files");
+        if (filesDir.isDirectory() && !Files.isSymbolicLink(filesDir.toPath())) {
             File[] files = filesDir.listFiles();
             if (files != null) {
                 for (File f : files) {
                     String lower = f.getName().toLowerCase(Locale.ROOT);
-                    if (lower.startsWith("shps") || lower.contains("seabank_dfp")) {
+                    boolean match = lower.endsWith("zthm.dat")
+                            || lower.contains("zimperium")
+                            || lower.contains("zdefend");
+                    if (!match && isShopeeOrSeaBank) {
+                        match = lower.startsWith("shps") || lower.contains("seabank_dfp");
+                    }
+                    if (match) {
                         deleteSafe(f);
                     }
                 }
@@ -285,7 +298,9 @@ public final class YasvaraRiskCacheReset {
                     || lower.contains("security_sdk")
                     || lower.contains("security_detect")
                     || lower.contains("risk_control")
-                    || lower.contains("risk_cache");
+                    || lower.contains("risk_cache")
+                    || lower.contains("zimperium")
+                    || lower.contains("zdefend");
             if (!match && isShopeeOrSeaBank) {
                 match = lower.startsWith("seabank_live_")
                         || lower.startsWith("default_seabank_mmapid")

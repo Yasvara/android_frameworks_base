@@ -163,6 +163,28 @@ public final class YasvaraAppVisibilityService extends IYasvaraAppVisibility.Stu
     private final Runnable mRebuildRunnable = this::rebuild;
     private final Runnable mWriteRunnable = this::writeNow;
 
+    private static volatile String[] sObserverPackagesSnapshot = new String[0];
+    private static volatile java.util.function.Consumer<Boolean> sObserverPackagesListener;
+    private boolean mObserverSnapshotPublished;
+
+    /**
+     * Returns the latest in-memory snapshot of Tabir observer package names (both global
+     * observers and per-observer rules) for zero-IPC consumption by {@code YasvaraAttestationService}.
+     */
+    public static String[] getObserverPackagesSnapshot() {
+        return sObserverPackagesSnapshot;
+    }
+
+    /**
+     * Registers a listener invoked on {@code mHandler} whenever the observer package set changes.
+     * The boolean argument is {@code true} for post-boot user mutations and {@code false} for the
+     * initial boot snapshot.
+     */
+    public static void setObserverPackagesListener(
+            java.util.function.Consumer<Boolean> listener) {
+        sObserverPackagesListener = listener;
+    }
+
     public YasvaraAppVisibilityService(Context context) {
         mContext = context;
         synchronized (mLock) {
@@ -1324,9 +1346,31 @@ public final class YasvaraAppVisibilityService extends IYasvaraAppVisibility.Stu
             protectedForAkar.add(overrideCallers[i]);
         }
         final int[] syncUids = toIntArray(protectedForAkar);
+
+        // Publish sorted observer package snapshot for zero-IPC auto-sync into YasvaraAttestationService.
+        ArraySet<String> obsPkgSet = new ArraySet<>(mObservers.size() + mObserverRules.size());
+        obsPkgSet.addAll(mObservers);
+        for (int i = 0; i < mObserverRules.size(); i++) {
+            obsPkgSet.add(mObserverRules.keyAt(i));
+        }
+        final String[] obsPkgs = obsPkgSet.toArray(new String[0]);
+        Arrays.sort(obsPkgs);
+        final boolean isPostBootMutation = mObserverSnapshotPublished;
+        final boolean obsChanged = !mObserverSnapshotPublished
+                || !Arrays.equals(sObserverPackagesSnapshot, obsPkgs);
+        if (obsChanged) {
+            sObserverPackagesSnapshot = obsPkgs;
+            mObserverSnapshotPublished = true;
+        }
+        final java.util.function.Consumer<Boolean> listener =
+                obsChanged ? sObserverPackagesListener : null;
+
         mHandler.post(() -> {
             YasvaraRootService.syncTabirProtectedUids(syncUids);
             syncTabirCacertsHideUids(syncUids);
+            if (listener != null) {
+                listener.accept(isPostBootMutation);
+            }
         });
     }
 

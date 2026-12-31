@@ -21,10 +21,13 @@ import android.os.UserHandle;
 import android.provider.Settings;
 import android.security.yasvara.IYasvaraAttestation;
 import android.security.yasvara.YasvaraIntegrityContract;
+import android.security.yasvara.YasvaraRiskCacheReset;
 import android.security.yasvara.YasvaraTrickyStore;
 import android.util.ArrayMap;
 import android.util.ArraySet;
 import android.util.Slog;
+
+import com.android.server.yasvara.visibility.YasvaraAppVisibilityService;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -34,7 +37,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Thin system_server Binder & lifecycle shim for Yasvara integrity.
@@ -77,6 +82,7 @@ public class YasvaraAttestationService extends IYasvaraAttestation.Stub {
     private boolean mLegacyCleaned;
     private boolean mLegacyFilesCleaned;
     private long mPolicyGeneration;
+    private Set<String> mLastPublishedTargets;
 
     public YasvaraAttestationService(Context context) {
         mContext = context;
@@ -132,6 +138,8 @@ public class YasvaraAttestationService extends IYasvaraAttestation.Stub {
                         mContext.getContentResolver().registerContentObserver(
                                 Settings.Secure.getUriFor(key), false, observer);
                     }
+                    YasvaraAppVisibilityService.setObserverPackagesListener(
+                            isMutation -> handler.post(() -> publishPolicySnapshot(isMutation)));
                     Slog.i(TAG, "integrity sync ready");
                 } catch (Throwable t) {
                     Slog.w(TAG, "observer registration failed", t);
@@ -215,6 +223,10 @@ public class YasvaraAttestationService extends IYasvaraAttestation.Stub {
     }
 
     private void publishPolicySnapshot() {
+        publishPolicySnapshot(true);
+    }
+
+    private void publishPolicySnapshot(boolean purgeNewlyAdded) {
         final long token = Binder.clearCallingIdentity();
         try {
             ContentResolver cr = mContext.getContentResolver();
@@ -229,14 +241,34 @@ public class YasvaraAttestationService extends IYasvaraAttestation.Stub {
             }
             String platformRelease = SystemProperties.get("ro.build.version.release",
                     Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : "17");
-            Collection<String> targetList = YasvaraTrickyStore.effectiveTargets(mContext);
-            String[] targets = targetList.toArray(new String[0]);
+            LinkedHashSet<String> targetSet = new LinkedHashSet<>(
+                    YasvaraTrickyStore.effectiveTargets(mContext));
+            for (String obs : YasvaraAppVisibilityService.getObserverPackagesSnapshot()) {
+                if (obs != null && !obs.isEmpty()) {
+                    targetSet.add(obs);
+                }
+            }
+            String[] targets = targetSet.toArray(new String[0]);
             String rawOverride = nonNull(Settings.Secure.getString(
                     cr, YasvaraIntegrityContract.SECURE_TRICKY_PATCH_OVERRIDE));
             String rawAppSpoofMap = nonNull(Settings.Secure.getString(
                     cr, YasvaraIntegrityContract.SECURE_APP_SPOOF_MAP));
 
+            Set<String> newlyAddedTargets = null;
             synchronized (mLock) {
+                if (purgeNewlyAdded && mLastPublishedTargets != null) {
+                    for (String pkg : targetSet) {
+                        if (!mLastPublishedTargets.contains(pkg)
+                                && !isCoreAttestationPackage(pkg)) {
+                            if (newlyAddedTargets == null) {
+                                newlyAddedTargets = new LinkedHashSet<>();
+                            }
+                            newlyAddedTargets.add(pkg);
+                        }
+                    }
+                }
+                mLastPublishedTargets = targetSet;
+
                 String rkpMfg = mKeyboxMeta != null ? nonNull(mKeyboxMeta.rkpManufacturer) : "";
                 long gen = ++mPolicyGeneration;
                 byte[] snapshot = YasvaraIntegrityNative.nativeCompilePolicySnapshot(
@@ -261,10 +293,55 @@ public class YasvaraAttestationService extends IYasvaraAttestation.Stub {
                     mKeyboxStore.deleteConfig(YasvaraIntegrityContract.PATCH_OVERRIDE_FILENAME);
                 }
             }
+
+            if (newlyAddedTargets != null) {
+                scheduleStaleAttestationPurge(cr, newlyAddedTargets);
+            }
         } catch (Throwable t) {
             Slog.w(TAG, "publishPolicySnapshot failed", t);
         } finally {
             Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    private static boolean isCoreAttestationPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return true;
+        for (String base : YasvaraIntegrityContract.BASE_ATTEST_TARGETS) {
+            if (base.equals(pkg)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Automatically queues a neutral {@link YasvaraRiskCacheReset} epoch (and force-stops the app
+     * if installed) when a user newly enrolls a package in Integrity/Tabir so any stale unpatched
+     * {@code KeyAttestation*} keystore keys created before enrollment are purged on next open.
+     */
+    private void scheduleStaleAttestationPurge(ContentResolver cr, Set<String> newlyAdded) {
+        try {
+            final long now = System.currentTimeMillis();
+            String merged = Settings.Secure.getString(
+                    cr, YasvaraRiskCacheReset.KEY_RISK_CACHE_RESET);
+            ActivityManager am = mContext.getSystemService(ActivityManager.class);
+            boolean updated = false;
+            for (String pkg : newlyAdded) {
+                if (!YasvaraRiskCacheReset.isValidPackageName(pkg)) continue;
+                merged = YasvaraRiskCacheReset.mergePackageEpoch(merged, pkg, now);
+                updated = true;
+                if (am != null) {
+                    try {
+                        am.forceStopPackage(pkg);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (updated) {
+                Settings.Secure.putString(cr, YasvaraRiskCacheReset.KEY_RISK_CACHE_RESET, merged);
+                Slog.i(TAG, "Queued stale attestation purge for newly enrolled target(s): "
+                        + newlyAdded);
+            }
+        } catch (Throwable t) {
+            Slog.w(TAG, "scheduleStaleAttestationPurge failed", t);
         }
     }
 
