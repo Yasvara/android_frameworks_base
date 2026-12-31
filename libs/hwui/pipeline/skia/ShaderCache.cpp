@@ -15,6 +15,7 @@
  */
 
 #include "ShaderCache.h"
+#include "pipeline/skia/HwuiGraphitePipelineCache.h"
 
 #include <SkData.h>
 #include <com_android_graphics_hwui_flags.h>
@@ -112,6 +113,9 @@ void ShaderCache::initShaderDiskCache(const void* identity, ssize_t size) {
 }
 
 void ShaderCache::setFilename(const char* filename) {
+    if (filename && filename[0] != '\0') {
+        HwuiGraphitePipelineCache::get().setBaseCachePath(filename, /*isPrimary=*/false);
+    }
     std::lock_guard lock(mMutex);
     mFilename = filename;
 }

@@ -167,7 +167,7 @@ void SkiaRecordingCanvas::drawRenderNode(uirenderer::RenderNode* renderNode) {
     // Record the child node. Drawable dtor will be invoked when mChildNodes deque is cleared.
     mDisplayList->mChildNodes.emplace_back(renderNode, asSkCanvas(), true, mCurrentBarrier);
     auto& renderNodeDrawable = mDisplayList->mChildNodes.back();
-    if (Properties::getRenderPipelineType() == RenderPipelineType::SkiaVulkan) {
+    if (Properties::isVulkanPipeline()) {
         // Put Vulkan WebViews with non-rectangular clips in a HW layer
         renderNode->mutateStagingProperties().setClipMayBeComplex(mRecorder.isClipMayBeComplex());
     }
@@ -195,7 +195,7 @@ void SkiaRecordingCanvas::drawRenderNode(uirenderer::RenderNode* renderNode) {
 void SkiaRecordingCanvas::drawWebViewFunctor(int functor) {
 #ifdef __ANDROID__ // Layoutlib does not support GL, Vulcan etc.
     FunctorDrawable* functorDrawable;
-    if (Properties::getRenderPipelineType() == RenderPipelineType::SkiaVulkan) {
+    if (Properties::isVulkanPipeline()) {
         functorDrawable = mDisplayList->allocateDrawable<VkFunctorDrawable>(functor, asSkCanvas());
     } else {
         functorDrawable = mDisplayList->allocateDrawable<GLFunctorDrawable>(functor, asSkCanvas());
@@ -243,8 +243,7 @@ void SkiaRecordingCanvas::handleMutableImages(Bitmap& bitmap, DrawImagePayload& 
     }
 }
 
-void SkiaRecordingCanvas::onFilterPaint(android::Paint& paint) {
-    INHERITED::onFilterPaint(paint);
+void SkiaRecordingCanvas::onInspectPaint(const android::Paint& paint) {
     SkShader* shader = paint.getShader();
     // TODO(b/264559422): This only works for very specifically a BitmapShader.
     //  It's better than nothing, though
@@ -271,7 +270,7 @@ void SkiaRecordingCanvas::drawBitmap(Bitmap& bitmap, float left, float top, cons
                 mRecorder.drawImage(DrawImagePayload(payload), left, top, p.sampling(),
                                     &p.toSkPaint());
             },
-            FilterForImage);
+            CC_UNLIKELY(sApiLevel <= 27) ? FilterForImage : nullptr);
 
     handleMutableImages(bitmap, payload);
 }
@@ -287,7 +286,7 @@ void SkiaRecordingCanvas::drawBitmap(Bitmap& bitmap, const SkMatrix& matrix, con
             [&](const Paint& p) {
                 mRecorder.drawImage(DrawImagePayload(payload), 0, 0, p.sampling(), &p.toSkPaint());
             },
-            FilterForImage);
+            CC_UNLIKELY(sApiLevel <= 27) ? FilterForImage : nullptr);
 
     handleMutableImages(bitmap, payload);
 }
@@ -306,7 +305,7 @@ void SkiaRecordingCanvas::drawBitmap(Bitmap& bitmap, float srcLeft, float srcTop
                 mRecorder.drawImageRect(DrawImagePayload(payload), srcRect, dstRect, p.sampling(),
                                         &p.toSkPaint(), SkCanvas::kFast_SrcRectConstraint);
             },
-            FilterForImage);
+            CC_UNLIKELY(sApiLevel <= 27) ? FilterForImage : nullptr);
 
     handleMutableImages(bitmap, payload);
 }
@@ -347,7 +346,7 @@ void SkiaRecordingCanvas::drawNinePatch(Bitmap& bitmap, const Res_png_9patch& ch
                 mRecorder.drawImageLattice(DrawImagePayload(payload), lattice, dst, filter,
                                            &p.toSkPaint());
             },
-            FilterForImage);
+            CC_UNLIKELY(sApiLevel <= 27) ? FilterForImage : nullptr);
 
     handleMutableImages(bitmap, payload);
 }

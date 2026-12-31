@@ -23,6 +23,10 @@
 #include <include/gpu/ganesh/GrContextOptions.h>
 #include <include/gpu/ganesh/gl/GrGLDirectContext.h>
 #include <include/gpu/ganesh/gl/GrGLInterface.h>
+#include <include/gpu/graphite/ContextOptions.h>
+#include <include/gpu/graphite/GraphiteTypes.h>
+#include <include/gpu/graphite/Recording.h>
+#include <include/gpu/graphite/vk/VulkanGraphiteTypes.h>
 #include <private/android/choreographer.h>
 #include <sys/resource.h>
 #include <ui/FatVector.h>
@@ -43,6 +47,7 @@
 #include "RenderProxy.h"
 #include "VulkanManager.h"
 #include "hwui/Bitmap.h"
+#include "pipeline/skia/HwuiGraphitePipelineCache.h"
 #include "pipeline/skia/SkiaOpenGLPipeline.h"
 #include "pipeline/skia/SkiaVulkanPipeline.h"
 #include "renderstate/RenderState.h"
@@ -275,6 +280,86 @@ void RenderThread::requireVkContext() {
     setGrContext(grContext);
 }
 
+void RenderThread::requireGraphiteContext() {
+    if (vulkanManager().hasVkContext() && mGraphiteContext && mGraphiteRecorder) {
+        return;
+    }
+    ATRACE_NAME("RenderThread::requireGraphiteContext");
+    if (!mVkManager->initialize()) {
+        LOG_ALWAYS_FATAL("Failed to initialize Vulkan for Graphite: %s",
+                         VulkanManager::getInitFailedReason().c_str());
+    }
+
+    skgpu::graphite::ContextOptions options;
+    // Keep driver correctness workarounds enabled on Adreno (< 512.822 MSRTSS workaround)
+    // and avoid MSAA GMEM spills/pipeline explosion by using single-sample analytic/atlas AA.
+    options.fDisableDriverCorrectnessWorkarounds = false;
+    options.fInternalMultisampleCount = skgpu::graphite::SampleCount::k1;
+    options.fRequireOrderedRecordings = true;
+    auto vkDriverVersion = mVkManager->getDriverVersion();
+    cacheManager().configureGraphiteContext(&options, vkDriverVersion);
+
+    std::unique_ptr<skgpu::graphite::Context> graphiteCtx =
+            mVkManager->createGraphiteContext(options);
+    LOG_ALWAYS_FATAL_IF(!graphiteCtx, "Failed to create Skia Graphite Vulkan Context");
+
+    mGraphiteContextAlive = std::make_shared<std::atomic<bool>>(true);
+    mGraphiteImageProvider =
+            sk_make_sp<skiapipeline::HwuiGraphiteImageProvider>(*this, mGraphiteContextAlive);
+
+    skgpu::graphite::RecorderOptions recorderOpts;
+    recorderOpts.fImageProvider = mGraphiteImageProvider;
+    recorderOpts.fRequireOrderedRecordings = true;
+    std::unique_ptr<skgpu::graphite::Recorder> recorder = graphiteCtx->makeRecorder(recorderOpts);
+    LOG_ALWAYS_FATAL_IF(!recorder, "Failed to create Skia Graphite main Recorder");
+
+    mGraphiteContext = std::move(graphiteCtx);
+    mGraphiteRecorder = std::move(recorder);
+    DeviceInfo::setMaxTextureSize(mGraphiteContext->maxTextureSize());
+    mCacheManager->resetGraphite(mGraphiteContext.get(), mGraphiteRecorder.get());
+
+    // Kick off async background precompilation (serialized app keys + core Android UI PaintOptions).
+    skiapipeline::HwuiGraphitePipelineCache::get().startBackgroundPrecompile(
+            mGraphiteContext->makePrecompileContext());
+}
+
+std::unique_ptr<skgpu::graphite::Recorder> RenderThread::makeGraphiteWorkerRecorder() {
+    if (!mGraphiteContext) {
+        return nullptr;
+    }
+    skgpu::graphite::RecorderOptions workerOpts;
+    workerOpts.fImageProvider = mGraphiteImageProvider;
+    // Each worker Recorder has its own unique recorderID and always replays its snapped
+    // Recordings in strict FIFO order within the same frame; preserving ordered recordings
+    // avoids invalidating worker Glyph and RasterPath atlases on every frame.
+    workerOpts.fRequireOrderedRecordings = true;
+    workerOpts.fGpuBudgetInBytes = mCacheManager->getCacheSize() / 4;
+    return mGraphiteContext->makeRecorder(workerOpts);
+}
+
+void RenderThread::flushGraphiteContext(bool syncToCpu) {
+    if (!mGraphiteContext || !mGraphiteRecorder) {
+        return;
+    }
+    std::unique_ptr<skgpu::graphite::Recording> rec = mGraphiteRecorder->snap();
+    if (rec) {
+        skgpu::graphite::InsertRecordingInfo info;
+        info.fRecording = rec.get();
+        if (!mPendingGraphiteWaitSemaphores.empty()) {
+            info.fNumWaitSemaphores = mPendingGraphiteWaitSemaphores.size();
+            info.fWaitSemaphores = mPendingGraphiteWaitSemaphores.data();
+        }
+        mGraphiteContext->insertRecording(info);
+    }
+    skgpu::graphite::SubmitInfo submitInfo(syncToCpu ? skgpu::graphite::SyncToCpu::kYes
+                                                     : skgpu::graphite::SyncToCpu::kNo);
+    if (!mPendingGraphiteWaitSemaphores.empty() && mVkManager) {
+        mVkManager->attachGraphiteWaitSemaphoreCleanup(&submitInfo,
+                                                       mPendingGraphiteWaitSemaphores);
+    }
+    mGraphiteContext->submit(submitInfo);
+}
+
 void RenderThread::initGrContextOptions(GrContextOptions& options) {
     options.fPreferExternalImagesOverES3 = true;
     options.fDisableDistanceFieldPaths = true;
@@ -294,6 +379,29 @@ void RenderThread::destroyRenderingContext() {
             mEglManager->destroy();
         }
     } else {
+        if (mGraphiteContext) {
+            skiapipeline::HwuiGraphitePipelineCache::get().cancelAndWaitPrecompile();
+            mGraphiteContext->syncPipelineData();
+            flushGraphiteContext(/*syncToCpu=*/true);
+            mRenderState->onContextDestroyed();
+            if (mGraphiteImageProvider) {
+                mGraphiteImageProvider->purge();
+            }
+            mCacheManager->resetGraphite(nullptr, nullptr);
+            if (mVkManager) {
+                mVkManager->drainDeferredCleanups();
+            }
+            if (mGraphiteContextAlive) {
+                mGraphiteContextAlive->store(false, std::memory_order_release);
+            }
+            mGraphiteImageProvider.reset();
+            mGraphiteRecorder.reset();
+            mGraphiteContext.reset();
+            mGraphiteContextAlive.reset();
+        }
+        if (mGrContext) {
+            mGrContext->flushAndSubmit(GrSyncCpu::kYes);
+        }
         setGrContext(nullptr);
         if (mVkManager) {
             mVkManager->drainDeferredCleanups();
@@ -315,6 +423,8 @@ static const char* pipelineToString() {
             return "Skia (OpenGL)";
         case RenderPipelineType::SkiaVulkan:
             return "Skia (Vulkan)";
+        case RenderPipelineType::SkiaGraphiteVulkan:
+            return "Skia (Graphite Vulkan)";
         default:
             LOG_ALWAYS_FATAL("canvas context type %d not supported", (int32_t)renderType);
     }
@@ -501,6 +611,7 @@ sk_sp<Bitmap> RenderThread::allocateHardwareBitmap(SkBitmap& skBitmap) {
     auto renderType = Properties::getRenderPipelineType();
     switch (renderType) {
         case RenderPipelineType::SkiaVulkan:
+        case RenderPipelineType::SkiaGraphiteVulkan:
             return skiapipeline::SkiaVulkanPipeline::allocateHardwareBitmap(*this, skBitmap);
         default:
             LOG_ALWAYS_FATAL("canvas context type %d not supported", (int32_t)renderType);
@@ -520,6 +631,8 @@ void RenderThread::preload() {
             ATRACE_NAME("earlyPreloadGlContext");
             requireGlContext();
         });
+    } else if (Properties::getRenderPipelineType() == RenderPipelineType::SkiaGraphiteVulkan) {
+        requireGraphiteContext();
     } else {
         requireVkContext();
     }

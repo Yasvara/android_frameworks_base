@@ -694,11 +694,13 @@ cc_defaults {
             srcs: [
                 "pipeline/skia/ATraceMemoryDump.cpp",
                 "pipeline/skia/GLFunctorDrawable.cpp",
+                "pipeline/skia/HwuiGraphitePipelineCache.cpp",
                 "pipeline/skia/LayerDrawable.cpp",
                 "pipeline/skia/PersistentGraphicsCache.cpp",
                 "pipeline/skia/PipelineCache.cpp",
                 "pipeline/skia/ShaderCache.cpp",
                 "pipeline/skia/SkiaGpuPipeline.cpp",
+                "pipeline/skia/SkiaGraphiteVulkanPipeline.cpp",
                 "pipeline/skia/SkiaIpcPipeline.cpp",
                 "pipeline/skia/SkiaMemoryTracer.cpp",
                 "pipeline/skia/SkiaOpenGLPipeline.cpp",
@@ -780,6 +782,7 @@ cc_library {
     target: {
         android: {
             version_script: "libhwui.map.txt",
+            ldflags: ["-Wl,--emit-relocs"],
         },
     },
     afdo: true,

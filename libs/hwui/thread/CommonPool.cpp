@@ -77,7 +77,9 @@ void CommonPool::enqueue(Task&& task) {
         lock.lock();
     }
     mWorkQueue.push(std::move(task));
-    if (mWaitingThreads == THREAD_COUNT || (mWaitingThreads > 0 && mWorkQueue.size() > 1)) {
+    // Always wake an idle worker when work is enqueued so a single task never stalls or deadlocks
+    // behind another busy worker while the second worker thread remains parked.
+    if (mWaitingThreads > 0) {
         mCondition.notify_one();
     }
 }

@@ -19,6 +19,9 @@
 
 #ifdef __ANDROID__ // Layoutlib does not support hardware acceleration
 #include <include/gpu/ganesh/GrDirectContext.h>
+#include <include/gpu/graphite/Context.h>
+#include <include/gpu/graphite/ContextOptions.h>
+#include <include/gpu/graphite/Recorder.h>
 #endif
 #include <SkSurface.h>
 #include <utils/String8.h>
@@ -46,6 +49,8 @@ class CacheManager {
 public:
 #ifdef __ANDROID__ // Layoutlib does not support hardware acceleration
     void configureContext(GrContextOptions* context, const void* identity, ssize_t size);
+    void configureGraphiteContext(skgpu::graphite::ContextOptions* options,
+                                  uint32_t driverVersion);
 #endif
     void trimMemory(TrimLevel mode);
     void trimCaches(CacheTrimLevel mode);
@@ -77,6 +82,7 @@ private:
 
 #ifdef __ANDROID__ // Layoutlib does not support hardware acceleration
     void reset(sk_sp<GrDirectContext> grContext);
+    void resetGraphite(skgpu::graphite::Context* context, skgpu::graphite::Recorder* recorder);
 #endif
     void destroy();
 
@@ -84,6 +90,8 @@ private:
     const MemoryPolicy& mMemoryPolicy;
 #ifdef __ANDROID__ // Layoutlib does not support hardware acceleration
     sk_sp<GrDirectContext> mGrContext;
+    skgpu::graphite::Context* mGraphiteContext = nullptr;
+    skgpu::graphite::Recorder* mGraphiteRecorder = nullptr;
 #endif
 
     size_t mMaxSurfaceArea = 0;

@@ -26,6 +26,8 @@ uint8_t LightingInfo::mAmbientShadowAlpha = 0;
 uint8_t LightingInfo::mSpotShadowAlpha = 0;
 
 Vector3 LightingInfo::mLightCenter = {FLT_MIN, FLT_MIN, FLT_MIN};
+thread_local bool LightingInfo::sHasThreadLocalLightCenter = false;
+thread_local Vector3 LightingInfo::sThreadLocalLightCenter = {FLT_MIN, FLT_MIN, FLT_MIN};
 
 } /* namespace uirenderer */
 } /* namespace android */

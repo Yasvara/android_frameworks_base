@@ -44,11 +44,7 @@ public:
     constexpr bool hasWork() const { return mHead != mTail; }
     constexpr bool hasSpace() const { return ((mHead + 1) % SIZE) != mTail; }
     constexpr int size() const {
-        if (mHead > mTail) {
-            return mHead - mTail;
-        } else {
-            return mTail - mHead + SIZE;
-        }
+        return (mHead - mTail + SIZE) % SIZE;
     }
 
     constexpr void push(T&& t) {

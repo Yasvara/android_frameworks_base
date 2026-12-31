@@ -23,11 +23,18 @@
 #include <SkSurface.h>
 #include <android-base/unique_fd.h>
 #include <include/gpu/ganesh/GrContextOptions.h>
+#include <include/gpu/graphite/BackendSemaphore.h>
+#include <include/gpu/graphite/Context.h>
+#include <include/gpu/graphite/ContextOptions.h>
+#include <include/gpu/graphite/Recording.h>
 #include <utils/StrongPointer.h>
 #include <vk/VulkanExtensions.h>
 #include <vk/VulkanPreferredFeatures.h>
 #include <vulkan/vulkan.h>
 
+#include <atomic>
+#include <functional>
+#include <memory>
 #include <string>
 
 // VK_ANDROID_frame_boundary is a bespoke extension defined by AGI
@@ -83,11 +90,22 @@ public:
                                  SkColorType surfaceColorType,
                                  GrDirectContext* grContext,
                                  uint32_t extraBuffers);
+    VulkanSurface* createGraphiteSurface(ANativeWindow* window,
+                                         ColorMode colorMode,
+                                         sk_sp<SkColorSpace> surfaceColorSpace,
+                                         SkColorType surfaceColorType,
+                                         skgpu::graphite::Context* graphiteContext,
+                                         skgpu::graphite::Recorder* graphiteRecorder,
+                                         std::shared_ptr<std::atomic<bool>> graphiteContextAlive,
+                                         uint32_t extraBuffers);
     void destroySurface(VulkanSurface* surface);
     void reapDeferredCleanups();
     void drainDeferredCleanups();
 
     Frame dequeueNextBuffer(VulkanSurface* surface);
+    Frame dequeueNextGraphiteBuffer(
+            VulkanSurface* surface,
+            std::vector<skgpu::graphite::BackendSemaphore>* outWaitSemaphores);
 
     struct VkDrawResult {
         // The estimated start time for intiating GPU work, -1 if unknown.
@@ -97,15 +115,28 @@ public:
 
     // Finishes the frame and submits work to the GPU
     VkDrawResult finishFrame(SkSurface* surface);
+    VkDrawResult finishGraphiteFrame(
+            SkSurface* surface,
+            skgpu::graphite::Context* graphiteContext,
+            skgpu::graphite::Recorder* mainRecorder,
+            std::vector<std::unique_ptr<skgpu::graphite::Recording>>& workerRecordings,
+            std::vector<skgpu::graphite::BackendSemaphore>& waitSemaphores);
     void swapBuffers(VulkanSurface* surface, const SkRect& dirtyRect,
                      android::base::unique_fd&& presentFence);
 
     // Inserts a wait on fence command into the Vulkan command buffer.
     status_t fenceWait(int fence, GrDirectContext* grContext);
+    status_t fenceWaitGraphite(int fence,
+                               std::vector<skgpu::graphite::BackendSemaphore>* outWaitSemaphores);
 
     // Creates a fence that is signaled when all the pending Vulkan commands are finished on the
     // GPU.
     status_t createReleaseFence(int* nativeFence, GrDirectContext* grContext);
+    status_t createReleaseFenceGraphite(
+            int* nativeFence,
+            skgpu::graphite::Context* graphiteContext,
+            skgpu::graphite::Recorder* graphiteRecorder,
+            std::vector<skgpu::graphite::BackendSemaphore>& waitSemaphores);
 
     // Returned pointers are owned by VulkanManager.
     // An instance of VkFunctorInitParams returned from getVkFunctorInitParams refers to
@@ -121,6 +152,17 @@ public:
     // returns a Skia graphic context used to draw content on the specified thread
     sk_sp<GrDirectContext> createContext(GrContextOptions& options,
                                          ContextType contextType = ContextType::kRenderThread);
+
+    // returns a Skia Graphite Vulkan context sharing VkInstance/VkDevice/VkQueue with thread-safe VMA
+    std::unique_ptr<skgpu::graphite::Context> createGraphiteContext(
+            const skgpu::graphite::ContextOptions& options,
+            ContextType contextType = ContextType::kRenderThread);
+
+    void destroyImportedSemaphore(VkSemaphore sem);
+    void attachGraphiteWaitSemaphoreCleanup(
+            skgpu::graphite::SubmitInfo* submitInfo,
+            std::vector<skgpu::graphite::BackendSemaphore>& waitSemaphores);
+    static bool postToRenderThread(std::function<void()> task);
 
     uint32_t getDriverVersion() const { return mDriverVersion; }
     static const std::string& getInitFailedReason();

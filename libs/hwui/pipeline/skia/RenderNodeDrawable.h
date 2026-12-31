@@ -189,6 +189,7 @@ private:
      * Allow BackdropFilterDrawable to apply same render properties onto SkCanvas.
      */
     friend class BackdropFilterDrawable;
+    friend class VkFunctorDrawable;
     friend class AlphaFilterCanvas;
     friend class BackdropPassCanvas;
     friend class ::TransformCanvas;

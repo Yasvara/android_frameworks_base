@@ -22,6 +22,10 @@
 #include <include/gpu/ganesh/GrBackendSurface.h>
 #include <include/gpu/ganesh/GrDirectContext.h>
 #include <include/gpu/ganesh/SkImageGanesh.h>
+#include <include/gpu/graphite/Context.h>
+#include <include/gpu/graphite/Image.h>
+#include <include/gpu/graphite/Recorder.h>
+#include <include/gpu/graphite/vk/VulkanGraphiteTypes.h>
 #include <include/gpu/vk/VulkanMutableTextureState.h>
 
 #include "renderthread/RenderThread.h"
@@ -85,6 +89,28 @@ AutoBackendTextureRelease::AutoBackendTextureRelease(GrDirectContext* context,
                         desc.width, desc.height, createProtectedImage);
 }
 
+AutoBackendTextureRelease::AutoBackendTextureRelease(
+        skgpu::graphite::Context* graphiteContext,
+        skgpu::graphite::Recorder* graphiteRecorder,
+        std::shared_ptr<std::atomic<bool>> graphiteContextAlive,
+        AHardwareBuffer* buffer)
+        : mGraphiteContext(graphiteContext)
+        , mGraphiteContextAlive(std::move(graphiteContextAlive)) {
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(buffer, &desc);
+    const bool isProtected = (desc.usage & AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT) != 0;
+    const SkISize dims = SkISize::Make(static_cast<int32_t>(desc.width),
+                                       static_cast<int32_t>(desc.height));
+    AHardwareBuffer_acquire(buffer);
+    mGraphiteAhb = buffer;
+    mGraphiteBackendTexture = graphiteRecorder->createBackendTexture(
+            buffer, /*isRenderable=*/false, isProtected, dims, /*fromAndroidWindow=*/false);
+    LOG_ALWAYS_FATAL_IF(!mGraphiteBackendTexture.isValid(),
+                        __FILE__ " Invalid Graphite BackendTexture. Width==%" PRIu32
+                                 ", height==%" PRIu32 ", format==%" PRIu32 ", protected==%d",
+                        desc.width, desc.height, desc.format, isProtected);
+}
+
 void AutoBackendTextureRelease::unref(bool releaseImage) {
     if (!RenderThread::isCurrent()) {
         // EGLImage needs to be destroyed on RenderThread to prevent memory leak.
@@ -102,6 +128,17 @@ void AutoBackendTextureRelease::unref(bool releaseImage) {
         if (mBackendTexture.isValid()) {
             mDeleteProc(mImageCtx);
             mBackendTexture = {};
+        }
+        if (mGraphiteBackendTexture.isValid()) {
+            if (mGraphiteContext && mGraphiteContextAlive &&
+                mGraphiteContextAlive->load(std::memory_order_acquire)) {
+                mGraphiteContext->deleteBackendTexture(mGraphiteBackendTexture);
+            }
+            mGraphiteBackendTexture = {};
+        }
+        if (mGraphiteAhb) {
+            AHardwareBuffer_release(mGraphiteAhb);
+            mGraphiteAhb = nullptr;
         }
         delete this;
     }
@@ -130,9 +167,33 @@ void AutoBackendTextureRelease::makeImage(AHardwareBuffer* buffer,
             uirenderer::DataSpaceToColorSpace(dataspace), releaseProc, this);
 }
 
+void AutoBackendTextureRelease::makeImageGraphite(AHardwareBuffer* /*buffer*/,
+                                                  android_dataspace dataspace,
+                                                  skgpu::graphite::Recorder* recorder) {
+    if (!recorder || !mGraphiteBackendTexture.isValid()) {
+        return;
+    }
+    ref();
+    mImage = SkImages::WrapTexture(
+            recorder, mGraphiteBackendTexture, kPremul_SkAlphaType,
+            uirenderer::DataSpaceToColorSpace(dataspace), skgpu::Origin::kTopLeft, releaseProc,
+            this, "HWUI_SurfaceTexture");
+}
+
 void AutoBackendTextureRelease::newBufferContent(GrDirectContext* context) {
-    if (mBackendTexture.isValid()) {
+    if (mBackendTexture.isValid() && mUpdateProc) {
         mUpdateProc(mImageCtx, context);
+    }
+}
+
+void AutoBackendTextureRelease::newBufferContentGraphite() {
+    if (mGraphiteBackendTexture.isValid()) {
+        // Use VK_IMAGE_LAYOUT_GENERAL (not UNDEFINED) with VK_QUEUE_FAMILY_FOREIGN_EXT so
+        // Graphite emits a foreign-queue acquire barrier and texture cache invalidation without
+        // permitting Adreno UBWC content discard on reused TextureView buffers.
+        const skgpu::MutableTextureState foreignState = skgpu::MutableTextureStates::MakeVulkan(
+                VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_FOREIGN_EXT);
+        skgpu::graphite::BackendTextures::SetMutableState(&mGraphiteBackendTexture, foreignState);
     }
 }
 
@@ -152,7 +213,7 @@ void AutoBackendTextureRelease::releaseQueueOwnership(GrDirectContext* context) 
         return;
     }
 
-    LOG_ALWAYS_FATAL_IF(Properties::getRenderPipelineType() != RenderPipelineType::SkiaVulkan);
+    LOG_ALWAYS_FATAL_IF(!Properties::isVulkanPipeline());
     if (mBackendTexture.isValid()) {
         // Passing in VK_IMAGE_LAYOUT_UNDEFINED means we keep the old layout.
         skgpu::MutableTextureState newState = skgpu::MutableTextureStates::MakeVulkan(

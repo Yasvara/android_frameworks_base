@@ -144,7 +144,7 @@ public:
 
     bool prepareListAndChildren(
             TreeObserver& observer, TreeInfo& info, bool functorsNeedLayer,
-            std::function<void(RenderNode*, TreeObserver&, TreeInfo&, bool)> childFn);
+            const std::function<void(RenderNode*, TreeObserver&, TreeInfo&, bool)>& childFn);
 
     /**
      *  Calls the provided function once for each child of this DisplayList

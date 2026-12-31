@@ -114,6 +114,13 @@ status_t DeferredLayerUpdater::createReleaseFence(bool useFenceSync, EGLSyncKHR*
         EglManager& eglManager = renderState.getRenderThread().eglManager();
         *display = eglManager.eglDisplay();
         err = eglManager.createReleaseFence(useFenceSync, eglFence, releaseFence);
+    } else if (Properties::isGraphitePipeline()) {
+        auto& rt = renderState.getRenderThread();
+        // Do not steal pendingGraphiteWaitSemaphores() (which belong to incoming producer
+        // buffers for the upcoming frame) into a previous-slot release fence submission.
+        std::vector<skgpu::graphite::BackendSemaphore> noWaits;
+        err = rt.vulkanManager().createReleaseFenceGraphite(
+                releaseFence, rt.getGraphiteContext(), rt.getGraphiteRecorder(), noWaits);
     } else {
         int previousSlot = dlu->mCurrentSlot;
         if (previousSlot != -1) {
@@ -133,6 +140,9 @@ status_t DeferredLayerUpdater::fenceWait(int fence, void* handle) {
     RenderState& renderState = dlu->mRenderState;
     if (Properties::getRenderPipelineType() == RenderPipelineType::SkiaGL) {
         err = renderState.getRenderThread().eglManager().fenceWait(fence);
+    } else if (Properties::isGraphitePipeline()) {
+        auto& rt = renderState.getRenderThread();
+        err = rt.vulkanManager().fenceWaitGraphite(fence, &rt.pendingGraphiteWaitSemaphores());
     } else {
         err = renderState.getRenderThread().vulkanManager().fenceWait(
                 fence, renderState.getRenderThread().getGrContext());
@@ -177,8 +187,7 @@ void DeferredLayerUpdater::apply() {
             if (hardwareBuffer) {
                 mCurrentSlot = slot;
                 sk_sp<SkImage> layerImage = mImageSlots[slot].createIfNeeded(
-                        hardwareBuffer, dataspace, newContent,
-                        mRenderState.getRenderThread().getGrContext());
+                        hardwareBuffer, dataspace, newContent, mRenderState);
                 AHardwareBuffer_Desc bufferDesc;
                 AHardwareBuffer_describe(hardwareBuffer, &bufferDesc);
                 // unref to match the ref added by ASurfaceTexture_dequeueBuffer. eglCreateImageKHR
@@ -253,7 +262,9 @@ void DeferredLayerUpdater::detachSurfaceTexture() {
 sk_sp<SkImage> DeferredLayerUpdater::ImageSlot::createIfNeeded(AHardwareBuffer* buffer,
                                                                android_dataspace dataspace,
                                                                bool forceCreate,
-                                                               GrDirectContext* context) {
+                                                               RenderState& renderState) {
+    auto& rt = renderState.getRenderThread();
+    GrDirectContext* context = rt.getGrContext();
     if (!mTextureRelease || !mTextureRelease->getImage().get() || dataspace != mDataspace ||
         forceCreate || mBuffer != buffer) {
         if (buffer != mBuffer) {
@@ -264,22 +275,35 @@ sk_sp<SkImage> DeferredLayerUpdater::ImageSlot::createIfNeeded(AHardwareBuffer* 
             return nullptr;
         }
 
-        if (!mTextureRelease) {
-            mTextureRelease = new AutoBackendTextureRelease(context, buffer);
+        if (Properties::isGraphitePipeline()) {
+            if (!mTextureRelease) {
+                mTextureRelease = new AutoBackendTextureRelease(
+                        rt.getGraphiteContext(), rt.getGraphiteRecorder(),
+                        rt.getGraphiteContextAlive(), buffer);
+            } else {
+                mTextureRelease->newBufferContentGraphite();
+            }
+            mDataspace = dataspace;
+            mBuffer = buffer;
+            mTextureRelease->makeImageGraphite(buffer, dataspace, rt.getGraphiteRecorder());
         } else {
-            mTextureRelease->newBufferContent(context);
-        }
+            if (!mTextureRelease) {
+                mTextureRelease = new AutoBackendTextureRelease(context, buffer);
+            } else {
+                mTextureRelease->newBufferContent(context);
+            }
 
-        mDataspace = dataspace;
-        mBuffer = buffer;
-        mTextureRelease->makeImage(buffer, dataspace, context);
+            mDataspace = dataspace;
+            mBuffer = buffer;
+            mTextureRelease->makeImage(buffer, dataspace, context);
+        }
     }
     return mTextureRelease ? mTextureRelease->getImage() : nullptr;
 }
 
 void DeferredLayerUpdater::ImageSlot::clear(GrDirectContext* context) {
     if (mTextureRelease) {
-        if (Properties::getRenderPipelineType() == RenderPipelineType::SkiaVulkan) {
+        if (Properties::getRenderPipelineType() == RenderPipelineType::SkiaVulkan && context) {
             this->releaseQueueOwnership(context);
         }
         // The following unref counteracts the initial mUsageCount of 1, set by default initializer.
@@ -291,8 +315,8 @@ void DeferredLayerUpdater::ImageSlot::clear(GrDirectContext* context) {
 }
 
 void DeferredLayerUpdater::ImageSlot::releaseQueueOwnership(GrDirectContext* context) {
-    LOG_ALWAYS_FATAL_IF(Properties::getRenderPipelineType() != RenderPipelineType::SkiaVulkan);
-    if (mTextureRelease) {
+    LOG_ALWAYS_FATAL_IF(!Properties::isVulkanPipeline());
+    if (mTextureRelease && context) {
         mTextureRelease->releaseQueueOwnership(context);
     }
 }

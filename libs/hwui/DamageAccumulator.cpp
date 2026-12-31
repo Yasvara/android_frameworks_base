@@ -171,7 +171,13 @@ static inline void mapRect(const RenderProperties& props, const SkRect& in, SkRe
             applyMatrix(stretch.makeLinearStretch(props.getWidth(), props.getHeight()), &temp);
         }
     }
-    applyMatrix(props.getTransformMatrix(), &temp);
+    if (props.hasTransformMatrix()) {
+        if (CC_LIKELY(props.isTransformTranslateOnly())) {
+            temp.offset(props.getTranslationX(), props.getTranslationY());
+        } else {
+            applyMatrix(props.getTransformMatrix(), &temp);
+        }
+    }
     if (props.getStaticMatrix()) {
         applyMatrix(props.getStaticMatrix(), &temp);
     } else if (props.getAnimationMatrix()) {

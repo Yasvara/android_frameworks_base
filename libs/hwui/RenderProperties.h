@@ -175,7 +175,8 @@ public:
                 CC_UNLIKELY(getRevealClip().willClip())
 
                 // Complex matrices forces layer, due to stencil clipping
-                || CC_UNLIKELY(getTransformMatrix() && !getTransformMatrix()->isScaleTranslate()) ||
+                || CC_UNLIKELY(hasTransformMatrix() && !isTransformTranslateOnly() &&
+                               !getTransformMatrix()->isScaleTranslate()) ||
                 CC_UNLIKELY(getAnimationMatrix() && !getAnimationMatrix()->isScaleTranslate()) ||
                 CC_UNLIKELY(getStaticMatrix() && !getStaticMatrix()->isScaleTranslate());
 
@@ -466,12 +467,14 @@ public:
     const SkMatrix* getAnimationMatrix() const { return mAnimationMatrix; }
 
     bool hasTransformMatrix() const {
-        return getTransformMatrix() && !getTransformMatrix()->isIdentity();
+        LOG_ALWAYS_FATAL_IF(mPrimitiveFields.mMatrixOrPivotDirty, "Cannot get a dirty matrix!");
+        return mComputedFields.mHasTransformMatrix;
     }
 
     // May only call this if hasTransformMatrix() is true
     bool isTransformTranslateOnly() const {
-        return getTransformMatrix()->getType() == SkMatrix::kTranslate_Mask;
+        LOG_ALWAYS_FATAL_IF(mPrimitiveFields.mMatrixOrPivotDirty, "Cannot get a dirty matrix!");
+        return mComputedFields.mIsTransformTranslateOnly;
     }
 
     const SkMatrix* getTransformMatrix() const {
@@ -619,6 +622,8 @@ private:
 
         // Force layer on for functors to enable render features they don't yet support (clipping)
         bool mNeedLayerForFunctors = false;
+        bool mHasTransformMatrix = false;
+        bool mIsTransformTranslateOnly = false;
     } mComputedFields;
 };
 

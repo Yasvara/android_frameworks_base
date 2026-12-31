@@ -29,6 +29,9 @@
 #ifdef __ANDROID__
 #include <android/ipcrenderbuffer/OoprClient.h>
 #include <include/gpu/ganesh/SkImageGanesh.h>
+#include <include/gpu/graphite/Image.h>
+#include <include/gpu/graphite/Recorder.h>
+#include <include/gpu/graphite/Surface.h>
 #endif
 
 #include <optional>
@@ -329,6 +332,7 @@ void RenderNodeDrawable::drawContent(SkCanvas* canvas) const {
             sk_sp<SkImage> snapshotImage;
             auto* imageFilter = layerProperties.getImageFilter();
             auto recordingContext = canvas->recordingContext();
+            skgpu::graphite::Recorder* graphiteRecorder = canvas->recorder();
             // On some GL vendor implementations, caching the result of
             // getLayerSurface->makeImageSnapshot() causes a call to
             // Fence::waitForever without a corresponding signal. This would
@@ -338,12 +342,23 @@ void RenderNodeDrawable::drawContent(SkCanvas* canvas) const {
             // the corresponding SkImageFilter each time.
             // See b/193145089 and b/197263715
             if (!Properties::enableRenderEffectCache) {
-                snapshotImage = renderNode->getLayerSurface()->makeImageSnapshot();
+#ifdef __ANDROID__
+                if (graphiteRecorder) {
+                    snapshotImage = SkSurfaces::AsImage(sk_ref_sp(renderNode->getLayerSurface()));
+                }
+#endif
+                if (!snapshotImage) {
+                    snapshotImage = renderNode->getLayerSurface()->makeImageSnapshot();
+                }
                 if (imageFilter) {
                     auto subset = SkIRect::MakeWH(srcBounds.width(), srcBounds.height());
 #ifdef __ANDROID__
                     if (OoprClient::getInstance()) {
                         paint.setImageFilter(sk_ref_sp(imageFilter));
+                    } else if (graphiteRecorder) {
+                        snapshotImage = SkImages::MakeWithFilter(
+                                graphiteRecorder, snapshotImage, imageFilter, subset,
+                                clipBounds.roundOut(), &srcBounds, &offset);
                     } else if (recordingContext) {
                         snapshotImage = SkImages::MakeWithFilter(
                                 recordingContext, snapshotImage, imageFilter, subset,
@@ -358,7 +373,8 @@ void RenderNodeDrawable::drawContent(SkCanvas* canvas) const {
                 }
             } else {
                 const auto snapshotResult = renderNode->updateSnapshotIfRequired(
-                        recordingContext, layerProperties.getImageFilter(), clipBounds.roundOut());
+                        recordingContext, layerProperties.getImageFilter(), clipBounds.roundOut(),
+                        graphiteRecorder);
                 snapshotImage = snapshotResult->snapshot;
                 srcBounds = snapshotResult->outSubset;
                 offset = snapshotResult->outOffset;

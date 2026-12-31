@@ -35,6 +35,9 @@
 
 #ifdef __ANDROID__
 #include "include/gpu/ganesh/SkImageGanesh.h"
+#include "include/gpu/graphite/Image.h"
+#include "include/gpu/graphite/Recorder.h"
+#include "include/gpu/graphite/Surface.h"
 #endif
 #include "utils/ForceDark.h"
 #include "utils/MathUtils.h"
@@ -360,20 +363,34 @@ void RenderNode::pushStagingPropertiesChanges(TreeInfo& info) {
 }
 
 std::optional<RenderNode::SnapshotResult> RenderNode::updateSnapshotIfRequired(
-        GrRecordingContext* context, const SkImageFilter* imageFilter, const SkIRect& clipBounds) {
+        GrRecordingContext* context, const SkImageFilter* imageFilter, const SkIRect& clipBounds,
+        skgpu::graphite::Recorder* graphiteRecorder) {
     auto* layerSurface = getLayerSurface();
     if (layerSurface == nullptr) {
         return std::nullopt;
     }
 
     const auto subset = SkIRect::MakeWH(properties().getWidth(), properties().getHeight());
+    auto snapshotLayer = [&]() -> sk_sp<SkImage> {
+#ifdef __ANDROID__
+        if (graphiteRecorder) {
+            // Zero-copy view of the Graphite layer texture (makeImageSnapshot always copies).
+            sk_sp<SkImage> view = SkSurfaces::AsImage(sk_ref_sp(layerSurface));
+            if (view) {
+                return view;
+            }
+        }
+#endif
+        return layerSurface->makeImageSnapshot();
+    };
+
     // If we don't have an ImageFilter, clear any cached filtered snapshot and return
     // a transient snapshot directly so mSnapshotResult does not retain the layer surface.
     if (imageFilter == nullptr) {
         mSnapshotResult.snapshot = nullptr;
         mTargetImageFilter = nullptr;
         mTargetImageFilterLayerSurfaceGenerationId = 0;
-        return SnapshotResult{layerSurface->makeImageSnapshot(), subset, SkIPoint::Make(0, 0)};
+        return SnapshotResult{snapshotLayer(), subset, SkIPoint::Make(0, 0)};
     }
 
     uint32_t layerSurfaceGenerationId = layerSurface->generationID();
@@ -381,7 +398,7 @@ std::optional<RenderNode::SnapshotResult> RenderNode::updateSnapshotIfRequired(
         mImageFilterClipBounds != clipBounds ||
         mTargetImageFilterLayerSurfaceGenerationId != layerSurfaceGenerationId) {
         // Otherwise create a new filtered snapshot on cache miss.
-        sk_sp<SkImage> snapshot = layerSurface->makeImageSnapshot();
+        sk_sp<SkImage> snapshot = snapshotLayer();
 #ifdef __ANDROID__
         if (auto* oopr = OoprClient::getInstance()) {
             auto filterRes =
@@ -389,6 +406,10 @@ std::optional<RenderNode::SnapshotResult> RenderNode::updateSnapshotIfRequired(
             mSnapshotResult.snapshot = filterRes.snapshot;
             mSnapshotResult.outSubset = filterRes.outSubset;
             mSnapshotResult.outOffset = filterRes.outOffset;
+        } else if (graphiteRecorder) {
+            mSnapshotResult.snapshot = SkImages::MakeWithFilter(
+                    graphiteRecorder, snapshot, imageFilter, subset, clipBounds,
+                    &mSnapshotResult.outSubset, &mSnapshotResult.outOffset);
         } else if (context) {
             mSnapshotResult.snapshot = SkImages::MakeWithFilter(
                     context, snapshot, imageFilter, subset, clipBounds, &mSnapshotResult.outSubset,

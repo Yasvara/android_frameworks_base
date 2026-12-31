@@ -33,6 +33,7 @@
 #include "RenderThread.h"
 #include "VulkanManager.h"
 #include "pipeline/skia/ATraceMemoryDump.h"
+#include "pipeline/skia/HwuiGraphitePipelineCache.h"
 #include "pipeline/skia/PersistentGraphicsCache.h"
 #include "pipeline/skia/ShaderCache.h"
 #include "pipeline/skia/SkiaMemoryTracer.h"
@@ -78,6 +79,30 @@ void CacheManager::setupCacheLimits() {
     if (mGrContext) {
         mGrContext->setResourceCacheLimit(mMaxResourceBytes);
     }
+    if (mGraphiteContext) {
+        mGraphiteContext->setMaxBudgetedBytes(mMaxResourceBytes / 2);
+    }
+    if (mGraphiteRecorder) {
+        mGraphiteRecorder->setMaxBudgetedBytes(mMaxResourceBytes);
+    }
+}
+
+void CacheManager::resetGraphite(skgpu::graphite::Context* context,
+                                 skgpu::graphite::Recorder* recorder) {
+    if (!context || !recorder) {
+        cancelDestroyContext();
+        mGraphiteContext = nullptr;
+        mGraphiteRecorder = nullptr;
+        return;
+    }
+    mGraphiteContext = context;
+    mGraphiteRecorder = recorder;
+    mGraphiteContext->setMaxBudgetedBytes(mMaxResourceBytes / 2);
+    mGraphiteRecorder->setMaxBudgetedBytes(mMaxResourceBytes);
+    mLastDeferredCleanup = systemTime(CLOCK_MONOTONIC);
+    if (hwui_flags::cleanup_unused_contexts() && mCanvasContexts.empty()) {
+        scheduleDestroyContext();
+    }
 }
 
 void CacheManager::reset(sk_sp<GrDirectContext> context) {
@@ -121,13 +146,66 @@ void CacheManager::configureContext(GrContextOptions* contextOptions, const void
     contextOptions->fPersistentCache = &graphicsCache;
 }
 
+void CacheManager::configureGraphiteContext(skgpu::graphite::ContextOptions* options,
+                                            uint32_t driverVersion) {
+    options->fGlyphCacheTextureMaximumBytes = mMaxGpuFontAtlasBytes;
+    options->fGpuBudgetInBytes = mMaxResourceBytes / 2;
+    // Adreno 840 TBDR invariant (verified empirically on onyx 1280x2772 @ 120 Hz):
+    // Keep 1x single-sampled RenderPasses (SampleCount::k1) to prevent full-screen 4x MSAA GMEM
+    // binning + Qualcomm fMustLoadFullImageForMSAA LoadMSAAFromResolve subpasses (+6ms GPU on apps
+    // drawing >128px CornerPathEffect/custom paths). Full-screen scrims (ScrimDrawable) use GPU
+    // AnalyticRRectRenderStep (1x), and RasterPathAtlas uses 2048x1024 uncached plots.
+    options->fInternalMultisampleCount = skgpu::graphite::SampleCount::k1;
+    // HWUI always inserts each Recorder's snapped Recordings in strict FIFO order.
+    // Preserves Glyph and RasterPath atlases across frames instead of invalidating every snap().
+    options->fRequireOrderedRecordings = true;
+    // Keep fExecutor = nullptr (matching SurfaceFlinger's GraphiteGpuContext):
+    // PipelineManager holds fSpinLock across fTaskGroup->add(), which deadlocks bounded
+    // 2-thread CommonPool queues. Background precompilation runs on its own dedicated thread,
+    // leaving CommonPool 100% uncontended for parallel worker Recorders.
+    options->fExecutor = nullptr;
+    skiapipeline::HwuiGraphitePipelineCache::get().configureContextOptions(options, driverVersion);
+}
+
 static GrPurgeResourceOptions toSkiaEnum(bool scratchOnly) {
     return scratchOnly ? GrPurgeResourceOptions::kScratchResourcesOnly :
                          GrPurgeResourceOptions::kAllResources;
 }
 
 void CacheManager::trimMemory(TrimLevel mode) {
-    if (!mGrContext || mode < TrimLevel::UI_HIDDEN) {
+    if ((!mGrContext && !mGraphiteContext) || mode < TrimLevel::UI_HIDDEN) {
+        return;
+    }
+
+    if (mGraphiteContext) {
+        skiapipeline::HwuiGraphitePipelineCache::get().syncPipelineDataIfDirty(mGraphiteContext);
+        mRenderThread.flushGraphiteContext(/*syncToCpu=*/true);
+        if (mode >= TrimLevel::BACKGROUND) {
+            mGraphiteContext->freeGpuResources();
+            if (mGraphiteRecorder) {
+                mGraphiteRecorder->freeGpuResources();
+            }
+            SkGraphics::PurgeAllCaches();
+            mRenderThread.destroyRenderingContext();
+        } else if (mode == TrimLevel::UI_HIDDEN) {
+            if (auto* provider = mRenderThread.getGraphiteImageProvider()) {
+                provider->purge();
+            }
+            mGraphiteContext->setMaxBudgetedBytes(mBackgroundResourceBytes / 2);
+            if (mGraphiteRecorder) {
+                mGraphiteRecorder->setMaxBudgetedBytes(mBackgroundResourceBytes);
+            }
+            SkGraphics::SetFontCacheLimit(mBackgroundCpuFontCacheBytes);
+            mGraphiteContext->freeGpuResources();
+            if (mGraphiteRecorder) {
+                mGraphiteRecorder->freeGpuResources();
+            }
+            mGraphiteContext->setMaxBudgetedBytes(mMaxResourceBytes / 2);
+            if (mGraphiteRecorder) {
+                mGraphiteRecorder->setMaxBudgetedBytes(mMaxResourceBytes);
+            }
+            SkGraphics::SetFontCacheLimit(mMaxCpuFontCacheBytes);
+        }
         return;
     }
 
@@ -163,6 +241,12 @@ void CacheManager::trimCaches(CacheTrimLevel mode) {
             if (mGrContext) {
                 mGrContext->purgeUnlockedResources(GrPurgeResourceOptions::kAllResources);
             }
+            if (mGraphiteContext) {
+                mGraphiteContext->freeGpuResources();
+            }
+            if (mGraphiteRecorder) {
+                mGraphiteRecorder->freeGpuResources();
+            }
             break;
         default:
             break;
@@ -170,6 +254,14 @@ void CacheManager::trimCaches(CacheTrimLevel mode) {
 }
 
 void CacheManager::trimStaleResources() {
+    if (mGraphiteContext) {
+        mRenderThread.flushGraphiteContext(/*syncToCpu=*/false);
+        mGraphiteContext->performDeferredCleanup(std::chrono::seconds(30));
+        if (mGraphiteRecorder) {
+            mGraphiteRecorder->performDeferredCleanup(std::chrono::seconds(30));
+        }
+        return;
+    }
     if (!mGrContext) {
         return;
     }
@@ -181,7 +273,7 @@ void CacheManager::trimStaleResources() {
 void CacheManager::getMemoryUsage(size_t* cpuUsage, size_t* gpuUsage) {
     *cpuUsage = 0;
     *gpuUsage = 0;
-    if (!mGrContext) {
+    if (!mGrContext && !mGraphiteContext) {
         return;
     }
 
@@ -190,7 +282,14 @@ void CacheManager::getMemoryUsage(size_t* cpuUsage, size_t* gpuUsage) {
     *cpuUsage += cpuTracer.total();
 
     skiapipeline::SkiaMemoryTracer gpuTracer("category", true);
-    mGrContext->dumpMemoryStatistics(&gpuTracer);
+    if (mGraphiteContext) {
+        mGraphiteContext->dumpMemoryStatistics(&gpuTracer);
+        if (mGraphiteRecorder) {
+            mGraphiteRecorder->dumpMemoryStatistics(&gpuTracer);
+        }
+    } else {
+        mGrContext->dumpMemoryStatistics(&gpuTracer);
+    }
     *gpuUsage += gpuTracer.total();
 }
 
@@ -215,7 +314,7 @@ void CacheManager::dumpMemoryUsage(String8& log, const RenderState* renderState)
     log.appendFormat("Contexts: %zu (stopped = %zu)\n", mCanvasContexts.size(), stoppedContexts);
 
     auto vkInstance = VulkanManager::peekInstance();
-    if (!mGrContext) {
+    if (!mGrContext && !mGraphiteContext) {
         if (!vkInstance) {
             log.appendFormat("No GPU context.\n");
         } else {
@@ -242,7 +341,14 @@ void CacheManager::dumpMemoryUsage(String8& log, const RenderState* renderState)
     }
 
     skiapipeline::SkiaMemoryTracer gpuTracer("category", true);
-    mGrContext->dumpMemoryStatistics(&gpuTracer);
+    if (mGraphiteContext) {
+        mGraphiteContext->dumpMemoryStatistics(&gpuTracer);
+        if (mGraphiteRecorder) {
+            mGraphiteRecorder->dumpMemoryStatistics(&gpuTracer);
+        }
+    } else {
+        mGrContext->dumpMemoryStatistics(&gpuTracer);
+    }
     if (gpuTracer.hasOutput()) {
         log.appendFormat("GPU Caches:\n");
         gpuTracer.logOutput(log);
@@ -268,6 +374,11 @@ void CacheManager::dumpMemoryUsage(String8& log, const RenderState* renderState)
 
     log.appendFormat("Total GPU memory usage:\n");
     gpuTracer.logTotals(log);
+
+    if (mGraphiteContext) {
+        skiapipeline::HwuiGraphitePipelineCache::get().dumpStats(log);
+        return;
+    }
 
     auto stats = skiapipeline::PersistentGraphicsCache::get().getPipelineCacheStats();
     if (stats.inUse) {
@@ -304,7 +415,7 @@ void CacheManager::onFrameCompleted() {
 }
 
 void CacheManager::onThreadIdle() {
-    if (!mGrContext || mFrameCompletions.size() == 0) return;
+    if ((!mGrContext && !mGraphiteContext) || mFrameCompletions.size() == 0) return;
 
     const nsecs_t now = systemTime(CLOCK_MONOTONIC);
     // Rate limiting
@@ -315,8 +426,15 @@ void CacheManager::onThreadIdle() {
         const nsecs_t cleanupMillis =
                 ns2ms(std::clamp(frameDiffNanos, mMemoryPolicy.minimumResourceRetention,
                                  mMemoryPolicy.maximumResourceRetention));
-        mGrContext->performDeferredCleanup(std::chrono::milliseconds(cleanupMillis),
-                                           toSkiaEnum(mMemoryPolicy.purgeScratchOnly));
+        if (mGraphiteContext) {
+            mGraphiteContext->performDeferredCleanup(std::chrono::milliseconds(cleanupMillis));
+            if (mGraphiteRecorder) {
+                mGraphiteRecorder->performDeferredCleanup(std::chrono::milliseconds(cleanupMillis));
+            }
+        } else {
+            mGrContext->performDeferredCleanup(std::chrono::milliseconds(cleanupMillis),
+                                               toSkiaEnum(mMemoryPolicy.purgeScratchOnly));
+        }
     }
 }
 
@@ -350,7 +468,7 @@ bool CacheManager::areAllContextsStopped() {
 }
 
 void CacheManager::checkUiHidden() {
-    if (!mGrContext) return;
+    if (!mGrContext && !mGraphiteContext) return;
 
     if (mMemoryPolicy.useAlternativeUiHidden && areAllContextsStopped()) {
         trimMemory(TrimLevel::UI_HIDDEN);

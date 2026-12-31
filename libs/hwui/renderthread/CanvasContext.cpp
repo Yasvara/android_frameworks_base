@@ -52,6 +52,9 @@
 #include "pipeline/skia/SkiaIpcPipeline.h"
 #endif
 #include "pipeline/skia/SkiaOpenGLPipeline.h"
+#ifdef __ANDROID__
+#include "pipeline/skia/SkiaGraphiteVulkanPipeline.h"
+#endif
 #include "pipeline/skia/SkiaVulkanPipeline.h"
 #include "thread/CommonPool.h"
 #include "utils/GLUtils.h"
@@ -109,6 +112,13 @@ CanvasContext* CanvasContext::create(RenderThread& thread, bool translucent,
             return new CanvasContext(thread, translucent, rootRenderNode, contextFactory,
                                      std::make_unique<skiapipeline::SkiaVulkanPipeline>(thread),
                                      uiThreadId, renderThreadId);
+#ifdef __ANDROID__
+        case RenderPipelineType::SkiaGraphiteVulkan:
+            return new CanvasContext(
+                    thread, translucent, rootRenderNode, contextFactory,
+                    std::make_unique<skiapipeline::SkiaGraphiteVulkanPipeline>(thread), uiThreadId,
+                    renderThreadId);
+#endif
 #ifndef __ANDROID__
         case RenderPipelineType::SkiaCpu:
             return new CanvasContext(thread, translucent, rootRenderNode, contextFactory,
@@ -132,6 +142,11 @@ void CanvasContext::invokeFunctor(const RenderThread& thread, Functor* functor) 
         case RenderPipelineType::SkiaVulkan:
             skiapipeline::SkiaVulkanPipeline::invokeFunctor(thread, functor);
             break;
+#ifdef __ANDROID__
+        case RenderPipelineType::SkiaGraphiteVulkan:
+            skiapipeline::SkiaGraphiteVulkanPipeline::invokeFunctor(thread, functor);
+            break;
+#endif
         default:
             LOG_ALWAYS_FATAL("canvas context type %d not supported", (int32_t)renderType);
             break;
@@ -139,6 +154,12 @@ void CanvasContext::invokeFunctor(const RenderThread& thread, Functor* functor) 
 }
 
 void CanvasContext::prepareToDraw(const RenderThread& thread, Bitmap* bitmap) {
+#ifdef __ANDROID__
+    if (Properties::isGraphitePipeline()) {
+        skiapipeline::SkiaGraphiteVulkanPipeline::prepareToDraw(thread, bitmap);
+        return;
+    }
+#endif
     skiapipeline::SkiaGpuPipeline::prepareToDraw(thread, bitmap);
 }
 
@@ -715,6 +736,12 @@ void CanvasContext::draw(bool solelyTextureViewUpdates) {
             return;
         }
     }
+    if (auto* graphiteContext = mRenderThread.getGraphiteContext()) {
+        if (graphiteContext->isDeviceLost()) {
+            LOG_ALWAYS_FATAL("Lost Graphite GPU device unexpectedly");
+            return;
+        }
+    }
 #endif
     SkRect dirty;
     mDamageAccumulator.finish(&dirty);
@@ -744,6 +771,8 @@ void CanvasContext::draw(bool solelyTextureViewUpdates) {
             // Submit to ensure that any texture uploads complete and Skia can
             // free its staging buffers.
             grContext->flushAndSubmit();
+        } else if (mRenderThread.getGraphiteContext()) {
+            mRenderThread.flushGraphiteContext(/*syncToCpu=*/false);
         }
 #endif
 

@@ -248,7 +248,18 @@ void SkiaCanvas::restoreUnclippedLayer(int restoreCount, const Paint& paint) {
     }
 
     if (mCanvas->getSaveCount() == restoreCount + 1) {
-        SkCanvasPriv::DrawBehind(mCanvas, filterPaint(paint).toSkPaint());
+        if (CC_LIKELY(!mPaintFilter)) {
+            if (CC_UNLIKELY(paint.getShader() != nullptr)) {
+                this->onInspectPaint(paint);
+            }
+            SkCanvasPriv::DrawBehind(mCanvas, paint.toSkPaint());
+        } else {
+            Paint filtered = filterPaint(paint);
+            if (CC_UNLIKELY(filtered.getShader() != nullptr)) {
+                this->onInspectPaint(filtered);
+            }
+            SkCanvasPriv::DrawBehind(mCanvas, filtered.toSkPaint());
+        }
         this->restore();
     }
 }
@@ -489,7 +500,18 @@ void SkiaCanvas::onFilterPaint(Paint& paint) {
 }
 
 void SkiaCanvas::drawPaint(const Paint& paint) {
-    mCanvas->drawPaint(filterPaint(paint).toSkPaint());
+    if (CC_LIKELY(!mPaintFilter)) {
+        if (CC_UNLIKELY(paint.getShader() != nullptr)) {
+            this->onInspectPaint(paint);
+        }
+        mCanvas->drawPaint(paint.toSkPaint());
+        return;
+    }
+    Paint filtered = filterPaint(paint);
+    if (CC_UNLIKELY(filtered.getShader() != nullptr)) {
+        this->onInspectPaint(filtered);
+    }
+    mCanvas->drawPaint(filtered.toSkPaint());
 }
 
 // ----------------------------------------------------------------------------
@@ -824,36 +846,60 @@ void SkiaCanvas::drawVectorDrawable(VectorDrawableRoot* vectorDrawable) {
 void SkiaCanvas::drawGlyphs(ReadGlyphFunc glyphFunc, int count, const Paint& paint, float x,
                             float y, float totalAdvance) {
     if (count <= 0 || paint.nothingToDraw()) return;
-    Paint paintCopy(paint);
-    if (mPaintFilter) {
-        mPaintFilter->filterFullPaint(&paintCopy);
-    }
-    const SkFont& font = paintCopy.getSkFont();
-    // Stroke with a hairline is drawn on HW with a fill style for compatibility with Android O and
-    // older.
-    if (!mCanvasOwned && sApiLevel <= 27 && paintCopy.getStrokeWidth() <= 0 &&
-        paintCopy.getStyle() == SkPaint::kStroke_Style) {
-        paintCopy.setStyle(SkPaint::kFill_Style);
+    const bool needsCopy = CC_UNLIKELY(
+            mPaintFilter != nullptr ||
+            (!mCanvasOwned && sApiLevel <= 27 && paint.getStrokeWidth() <= 0 &&
+             paint.getStyle() == SkPaint::kStroke_Style));
+    std::optional<Paint> paintCopy;
+    const Paint* activePaint = &paint;
+    if (CC_UNLIKELY(needsCopy)) {
+        paintCopy.emplace(paint);
+        if (mPaintFilter) {
+            mPaintFilter->filterFullPaint(&*paintCopy);
+        }
+        // Stroke with a hairline is drawn on HW with a fill style for compatibility with Android O
+        // and older.
+        if (!mCanvasOwned && sApiLevel <= 27 && paintCopy->getStrokeWidth() <= 0 &&
+            paintCopy->getStyle() == SkPaint::kStroke_Style) {
+            paintCopy->setStyle(SkPaint::kFill_Style);
+        }
+        activePaint = &*paintCopy;
     }
 
     SkTextBlobBuilder builder;
-    const SkTextBlobBuilder::RunBuffer& buffer = builder.allocRunPos(font, count);
+    const SkTextBlobBuilder::RunBuffer& buffer =
+            builder.allocRunPos(activePaint->getSkFont(), count);
     glyphFunc(buffer.glyphs, buffer.pos);
 
     sk_sp<SkTextBlob> textBlob(builder.make());
 
-    applyLooper(&paintCopy,
-                [&](const Paint& p) { mCanvas->drawTextBlob(textBlob, 0, 0, p.toSkPaint()); });
+    if (CC_UNLIKELY(activePaint->getShader() != nullptr)) {
+        this->onInspectPaint(*activePaint);
+    }
+    BlurDrawLooper* looper = activePaint->getLooper();
+    if (CC_LIKELY(!looper)) {
+        mCanvas->drawTextBlob(textBlob, 0, 0, activePaint->toSkPaint());
+    } else {
+        looper->apply(*activePaint, [&](SkPoint offset, const Paint& modifiedPaint) {
+            mCanvas->save();
+            mCanvas->translate(offset.fX, offset.fY);
+            mCanvas->drawTextBlob(textBlob, 0, 0, modifiedPaint.toSkPaint());
+            mCanvas->restore();
+        });
+    }
 }
 
 void SkiaCanvas::drawLayoutOnPath(const minikin::Layout& layout, float hOffset, float vOffset,
                                   const Paint& paint, const SkPath& path, size_t start,
                                   size_t end) {
-    Paint paintCopy(paint);
-    if (mPaintFilter) {
-        mPaintFilter->filterFullPaint(&paintCopy);
+    std::optional<Paint> paintCopy;
+    const Paint* activePaint = &paint;
+    if (CC_UNLIKELY(mPaintFilter != nullptr)) {
+        paintCopy.emplace(paint);
+        mPaintFilter->filterFullPaint(&*paintCopy);
+        activePaint = &*paintCopy;
     }
-    const SkFont& font = paintCopy.getSkFont();
+    const SkFont& font = activePaint->getSkFont();
 
     const int N = end - start;
     SkTextBlobBuilder builder;
@@ -882,8 +928,20 @@ void SkiaCanvas::drawLayoutOnPath(const minikin::Layout& layout, float hOffset, 
 
     sk_sp<SkTextBlob> textBlob(builder.make());
 
-    applyLooper(&paintCopy,
-                [&](const Paint& p) { mCanvas->drawTextBlob(textBlob, 0, 0, p.toSkPaint()); });
+    if (CC_UNLIKELY(activePaint->getShader() != nullptr)) {
+        this->onInspectPaint(*activePaint);
+    }
+    BlurDrawLooper* looper = activePaint->getLooper();
+    if (CC_LIKELY(!looper)) {
+        mCanvas->drawTextBlob(textBlob, 0, 0, activePaint->toSkPaint());
+    } else {
+        looper->apply(*activePaint, [&](SkPoint offset, const Paint& modifiedPaint) {
+            mCanvas->save();
+            mCanvas->translate(offset.fX, offset.fY);
+            mCanvas->drawTextBlob(textBlob, 0, 0, modifiedPaint.toSkPaint());
+            mCanvas->restore();
+        });
+    }
 }
 
 // ----------------------------------------------------------------------------

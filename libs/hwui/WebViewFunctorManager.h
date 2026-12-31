@@ -24,6 +24,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -64,6 +65,10 @@ public:
             return mReference.getRenderingThreads();
         }
 
+        std::shared_ptr<void>& graphiteInteropState() {
+            return mReference.graphiteInteropState();
+        }
+
     private:
         friend class WebViewFunctor;
 
@@ -88,6 +93,8 @@ public:
     void reportRenderingThreads(const pid_t* thread_ids, size_t size);
     const std::vector<pid_t>& getRenderingThreads() const { return mRenderingThreads; }
 
+    std::shared_ptr<void>& graphiteInteropState() { return mGraphiteInteropState; }
+
     sp<Handle> createHandle() {
         LOG_ALWAYS_FATAL_IF(mCreatedHandle);
         mCreatedHandle = true;
@@ -110,6 +117,7 @@ private:
     sp<SurfaceControl> mSurfaceControl = nullptr;
 #endif
     std::vector<pid_t> mRenderingThreads;
+    std::shared_ptr<void> mGraphiteInteropState;
 };
 
 class WebViewFunctorManager {

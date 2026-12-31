@@ -193,33 +193,64 @@ void RenderProperties::debugOutputProperties(std::ostream& output, const int lev
 
 void RenderProperties::updateMatrix() {
     if (mPrimitiveFields.mMatrixOrPivotDirty) {
-        if (!mComputedFields.mTransformMatrix) {
-            // only allocate a mPrimitiveFields.matrix if we have a complex transform
-            mComputedFields.mTransformMatrix = new SkMatrix();
-        }
         if (!mPrimitiveFields.mPivotExplicitlySet) {
             mPrimitiveFields.mPivotX = mPrimitiveFields.mWidth / 2.0f;
             mPrimitiveFields.mPivotY = mPrimitiveFields.mHeight / 2.0f;
         }
-        SkMatrix* transform = mComputedFields.mTransformMatrix;
-        transform->reset();
-        if (MathUtils::isZero(getRotationX()) && MathUtils::isZero(getRotationY())) {
-            transform->setTranslate(getTranslationX(), getTranslationY());
-            transform->preRotate(getRotation(), getPivotX(), getPivotY());
-            transform->preScale(getScaleX(), getScaleY(), getPivotX(), getPivotY());
+        const float rotX = getRotationX();
+        const float rotY = getRotationY();
+        const float rot = getRotation();
+        const float sx = getScaleX();
+        const float sy = getScaleY();
+        const float tx = getTranslationX();
+        const float ty = getTranslationY();
+
+        if (CC_LIKELY(MathUtils::isZero(rotX) && MathUtils::isZero(rotY) &&
+                      MathUtils::isZero(rot) && sx == 1.0f && sy == 1.0f)) {
+            if (CC_LIKELY(tx == 0.0f && ty == 0.0f)) {
+                if (mComputedFields.mTransformMatrix) {
+                    mComputedFields.mTransformMatrix->reset();
+                }
+                mComputedFields.mHasTransformMatrix = false;
+                mComputedFields.mIsTransformTranslateOnly = false;
+            } else {
+                if (!mComputedFields.mTransformMatrix) {
+                    mComputedFields.mTransformMatrix = new SkMatrix();
+                }
+                mComputedFields.mTransformMatrix->setTranslate(tx, ty);
+                mComputedFields.mHasTransformMatrix = true;
+                mComputedFields.mIsTransformTranslateOnly = true;
+            }
         } else {
-            SkMatrix transform3D;
-            mComputedFields.mTransformCamera.save();
-            transform->preScale(getScaleX(), getScaleY(), getPivotX(), getPivotY());
-            mComputedFields.mTransformCamera.rotateX(mPrimitiveFields.mRotationX);
-            mComputedFields.mTransformCamera.rotateY(mPrimitiveFields.mRotationY);
-            mComputedFields.mTransformCamera.rotateZ(-mPrimitiveFields.mRotation);
-            mComputedFields.mTransformCamera.getMatrix(&transform3D);
-            transform3D.preTranslate(-getPivotX(), -getPivotY());
-            transform3D.postTranslate(getPivotX() + getTranslationX(),
-                                      getPivotY() + getTranslationY());
-            transform->postConcat(transform3D);
-            mComputedFields.mTransformCamera.restore();
+            if (!mComputedFields.mTransformMatrix) {
+                mComputedFields.mTransformMatrix = new SkMatrix();
+            }
+            SkMatrix* transform = mComputedFields.mTransformMatrix;
+            if (MathUtils::isZero(rotX) && MathUtils::isZero(rotY)) {
+                transform->setTranslate(tx, ty);
+                if (!MathUtils::isZero(rot)) {
+                    transform->preRotate(rot, getPivotX(), getPivotY());
+                }
+                if (sx != 1.0f || sy != 1.0f) {
+                    transform->preScale(sx, sy, getPivotX(), getPivotY());
+                }
+            } else {
+                transform->reset();
+                SkMatrix transform3D;
+                mComputedFields.mTransformCamera.save();
+                transform->preScale(sx, sy, getPivotX(), getPivotY());
+                mComputedFields.mTransformCamera.rotateX(rotX);
+                mComputedFields.mTransformCamera.rotateY(rotY);
+                mComputedFields.mTransformCamera.rotateZ(-rot);
+                mComputedFields.mTransformCamera.getMatrix(&transform3D);
+                transform3D.preTranslate(-getPivotX(), -getPivotY());
+                transform3D.postTranslate(getPivotX() + tx, getPivotY() + ty);
+                transform->postConcat(transform3D);
+                mComputedFields.mTransformCamera.restore();
+            }
+            mComputedFields.mHasTransformMatrix = !transform->isIdentity();
+            mComputedFields.mIsTransformTranslateOnly =
+                    transform->getType() == SkMatrix::kTranslate_Mask;
         }
         mPrimitiveFields.mMatrixOrPivotDirty = false;
     }

@@ -30,6 +30,7 @@
 
 #include "Properties.h"
 #include "ShaderCache.h"
+#include "pipeline/skia/HwuiGraphitePipelineCache.h"
 
 namespace hwui_flags = com::android::graphics::hwui::flags;
 
@@ -50,6 +51,8 @@ PersistentGraphicsCache& PersistentGraphicsCache::get() {
 
 void PersistentGraphicsCache::initPipelineCache(std::string path,
                                                 useconds_t writeThrottleInterval) {
+    HwuiGraphitePipelineCache::get().setBaseCachePath(path, /*isPrimary=*/true);
+
     if (!hwui_flags::separate_pipeline_cache()) {
         return;
     }

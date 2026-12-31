@@ -34,6 +34,7 @@
 #include "utils/TimeUtils.h"
 #include "effects/GainmapRenderer.h"
 
+#include <SkAndroidFrameworkUtils.h>
 #include <SkBlendMode.h>
 #include <SkImage.h>
 #include <SkImageAndroid.h>
@@ -72,7 +73,10 @@ void VkInteropFunctorDrawable::vkInvokeFunctor(Functor* functor) {
 void VkInteropFunctorDrawable::onDraw(SkCanvas* canvas) {
     ATRACE_CALL();
 
-    if (canvas->recordingContext() == nullptr) {
+    SkCanvas* baseCanvas = SkAndroidFrameworkUtils::getBaseWrappedCanvas(canvas);
+    SkCanvas* targetCanvas = (baseCanvas && baseCanvas->recorder() != nullptr) ? baseCanvas
+                                                                               : canvas;
+    if (canvas->recordingContext() == nullptr && targetCanvas->recorder() == nullptr) {
         ALOGD("Attempting to draw VkInteropFunctor into an unsupported surface");
         return;
     }

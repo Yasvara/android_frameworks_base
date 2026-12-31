@@ -112,7 +112,7 @@ private:
         ~ImageSlot() {}
 
         sk_sp<SkImage> createIfNeeded(AHardwareBuffer* buffer, android_dataspace dataspace,
-                                      bool forceCreate, GrDirectContext* context);
+                                      bool forceCreate, RenderState& renderState);
 
         void releaseQueueOwnership(GrDirectContext* context);
 

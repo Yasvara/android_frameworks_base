@@ -22,7 +22,15 @@
 #include <android/hardware_buffer.h>
 #include <include/android/GrAHardwareBufferUtils.h>
 #include <include/gpu/ganesh/GrBackendSurface.h>
+#include <include/gpu/graphite/BackendTexture.h>
 #include <system/graphics.h>
+
+#include <memory>
+
+namespace skgpu::graphite {
+class Context;
+class Recorder;
+}  // namespace skgpu::graphite
 
 namespace android {
 namespace uirenderer {
@@ -38,6 +46,10 @@ class AutoBackendTextureRelease final {
 public:
     AutoBackendTextureRelease(GrDirectContext* context,
                               AHardwareBuffer* buffer);
+    AutoBackendTextureRelease(skgpu::graphite::Context* graphiteContext,
+                              skgpu::graphite::Recorder* graphiteRecorder,
+                              std::shared_ptr<std::atomic<bool>> graphiteContextAlive,
+                              AHardwareBuffer* buffer);
 
     const GrBackendTexture& getTexture() const { return mBackendTexture; }
 
@@ -51,8 +63,12 @@ public:
     void makeImage(AHardwareBuffer* buffer,
                    android_dataspace dataspace,
                    GrDirectContext* context);
+    void makeImageGraphite(AHardwareBuffer* buffer,
+                           android_dataspace dataspace,
+                           skgpu::graphite::Recorder* recorder);
 
     void newBufferContent(GrDirectContext* context);
+    void newBufferContentGraphite();
 
     void releaseQueueOwnership(GrDirectContext* context);
 
@@ -61,9 +77,14 @@ private:
     ~AutoBackendTextureRelease() {}
 
     GrBackendTexture mBackendTexture;
-    GrAHardwareBufferUtils::DeleteImageProc mDeleteProc;
-    GrAHardwareBufferUtils::UpdateImageProc mUpdateProc;
-    GrAHardwareBufferUtils::TexImageCtx mImageCtx;
+    GrAHardwareBufferUtils::DeleteImageProc mDeleteProc = nullptr;
+    GrAHardwareBufferUtils::UpdateImageProc mUpdateProc = nullptr;
+    GrAHardwareBufferUtils::TexImageCtx mImageCtx = nullptr;
+
+    skgpu::graphite::BackendTexture mGraphiteBackendTexture;
+    skgpu::graphite::Context* mGraphiteContext = nullptr;
+    std::shared_ptr<std::atomic<bool>> mGraphiteContextAlive;
+    AHardwareBuffer* mGraphiteAhb = nullptr;
 
     // Starting with refcount 1, because the first ref is held by SurfaceTexture. Additional refs
     // are held by SkImages.

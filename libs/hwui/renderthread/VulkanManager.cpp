@@ -31,8 +31,16 @@
 #include <include/gpu/ganesh/vk/GrVkBackendSurface.h>
 #include <include/gpu/ganesh/vk/GrVkDirectContext.h>
 #include <include/gpu/ganesh/vk/GrVkTypes.h>
+#include <include/gpu/MutableTextureState.h>
+#include <include/gpu/graphite/BackendSemaphore.h>
+#include <include/gpu/graphite/Context.h>
+#include <include/gpu/graphite/Recorder.h>
+#include <include/gpu/graphite/Recording.h>
+#include <include/gpu/graphite/vk/VulkanGraphiteContext.h>
+#include <include/gpu/graphite/vk/VulkanGraphiteTypes.h>
 #include <include/gpu/vk/VulkanBackendContext.h>
 #include <include/gpu/vk/VulkanMemoryAllocator.h>
+#include <include/gpu/vk/VulkanMutableTextureState.h>
 #include <ui/FatVector.h>
 
 #include <sstream>
@@ -707,6 +715,54 @@ sk_sp<GrDirectContext> VulkanManager::createContext(GrContextOptions& options,
     return GrDirectContexts::MakeVulkan(backendContext, options);
 }
 
+std::unique_ptr<skgpu::graphite::Context> VulkanManager::createGraphiteContext(
+        const skgpu::graphite::ContextOptions& options, ContextType contextType) {
+    auto getProc = [](const char* proc_name, VkInstance instance, VkDevice device) {
+        if (device != VK_NULL_HANDLE) {
+            return vkGetDeviceProcAddr(device, proc_name);
+        }
+        return vkGetInstanceProcAddr(instance, proc_name);
+    };
+
+    skgpu::VulkanBackendContext backendContext;
+    backendContext.fInstance = mInstance;
+    backendContext.fPhysicalDevice = mPhysicalDevice;
+    backendContext.fDevice =
+            (hwui_flags::vulkan_default_and_fallback() && contextType == ContextType::kUploadThread)
+                    ? mUploadDevice
+                    : mDevice;
+    backendContext.fQueue =
+            (contextType == ContextType::kRenderThread) ? mGraphicsQueue : mAHBUploadQueue;
+    backendContext.fGraphicsQueueIndex = mGraphicsQueueIndex;
+    backendContext.fMaxAPIVersion = mAPIVersion;
+    backendContext.fVkExtensions = &mExtensions;
+    backendContext.fDeviceFeatures2 = &mPhysicalDeviceFeatures2;
+    backendContext.fGetProc = std::move(getProc);
+    backendContext.fDeviceLostContext = nullptr;
+    backendContext.fDeviceLostProc = (contextType == ContextType::kRenderThread)
+                                             ? deviceLostProcRenderThread
+                                             : deviceLostProcUploadThread;
+    // Thread-safe VMA is mandatory for Graphite background PrecompileContext & worker Recorders.
+    SkiaVMA::Options opts{.fThreadSafe = true};
+    backendContext.fMemoryAllocator = SkiaVMA::Make(backendContext, opts);
+
+    return skgpu::graphite::ContextFactory::MakeVulkan(backendContext, options);
+}
+
+void VulkanManager::destroyImportedSemaphore(VkSemaphore sem) {
+    if (mDevice != VK_NULL_HANDLE && mDestroySemaphore && sem != VK_NULL_HANDLE) {
+        mDestroySemaphore(mDevice, sem, nullptr);
+    }
+}
+
+bool VulkanManager::postToRenderThread(std::function<void()> task) {
+    if (!RenderThread::hasInstance()) {
+        return false;
+    }
+    RenderThread::getInstance().queue().post(std::move(task));
+    return true;
+}
+
 VkFunctorInitParams VulkanManager::getVkFunctorInitParams() const {
     return VkFunctorInitParams{
             .instance = mInstance,
@@ -1069,6 +1125,297 @@ VulkanSurface* VulkanManager::createSurface(ANativeWindow* window,
 
     return VulkanSurface::Create(window, colorMode, surfaceColorType, surfaceColorSpace, grContext,
                                  *this, extraBuffers);
+}
+
+VulkanSurface* VulkanManager::createGraphiteSurface(
+        ANativeWindow* window, ColorMode colorMode, sk_sp<SkColorSpace> surfaceColorSpace,
+        SkColorType surfaceColorType, skgpu::graphite::Context* graphiteContext,
+        skgpu::graphite::Recorder* graphiteRecorder,
+        std::shared_ptr<std::atomic<bool>> graphiteContextAlive, uint32_t extraBuffers) {
+    LOG_ALWAYS_FATAL_IF(!hasVkContext(), "Not initialized");
+    reapDeferredCleanups();
+    if (!window) {
+        return nullptr;
+    }
+
+    return VulkanSurface::CreateGraphite(window, colorMode, surfaceColorType, surfaceColorSpace,
+                                         graphiteContext, graphiteRecorder,
+                                         std::move(graphiteContextAlive), *this, extraBuffers);
+}
+
+Frame VulkanManager::dequeueNextGraphiteBuffer(
+        VulkanSurface* surface,
+        std::vector<skgpu::graphite::BackendSemaphore>* outWaitSemaphores) {
+    reapDeferredCleanups();
+
+    VulkanSurface::NativeBufferInfo* bufferInfo = surface->dequeueNativeBuffer();
+    if (bufferInfo == nullptr) {
+        ALOGE("VulkanSurface::dequeueNativeBuffer called with an invalid surface!");
+        return Frame(-1, -1, 0);
+    }
+    LOG_ALWAYS_FATAL_IF(!bufferInfo->dequeued);
+
+    if (bufferInfo->dequeue_fence != -1 &&
+        hwui_vk_rs_sync_fd_is_pending(bufferInfo->dequeue_fence.get())) {
+        if (fenceWaitGraphite(bufferInfo->dequeue_fence.get(), outWaitSemaphores) != OK) {
+            sync_wait(bufferInfo->dequeue_fence, -1 /* forever */);
+        }
+    }
+
+    int bufferAge = (mSwapBehavior == SwapBehavior::Discard) ? 0 : surface->getCurrentBuffersAge();
+    return Frame(surface->logicalWidth(), surface->logicalHeight(), bufferAge);
+}
+
+namespace {
+struct GraphiteFrameSemCleanup {
+    PFN_vkDestroySemaphore destroyFn = nullptr;
+    VkDevice device = VK_NULL_HANDLE;
+    HwuiVkSemPool* pool = nullptr;
+    VkSemaphore signalSem = VK_NULL_HANDLE;
+    bool canRecycleSignal = false;
+    std::vector<VkSemaphore> waitSems;
+    std::atomic<int> refCount{1};
+
+    void ref() { refCount.fetch_add(1, std::memory_order_relaxed); }
+    void unref() {
+        if (refCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            if (signalSem != VK_NULL_HANDLE) {
+                if (!(canRecycleSignal && pool &&
+                      hwui_vk_rs_sem_pool_push(pool, reinterpret_cast<uint64_t>(signalSem)))) {
+                    if (destroyFn && device != VK_NULL_HANDLE) {
+                        destroyFn(device, signalSem, nullptr);
+                    }
+                }
+            }
+            if (destroyFn && device != VK_NULL_HANDLE) {
+                for (VkSemaphore ws : waitSems) {
+                    if (ws != VK_NULL_HANDLE) {
+                        destroyFn(device, ws, nullptr);
+                    }
+                }
+            }
+            delete this;
+        }
+    }
+};
+
+void graphite_sem_finished(void* ctx, skgpu::CallbackResult /*result*/) {
+    if (auto* cleanup = static_cast<GraphiteFrameSemCleanup*>(ctx)) {
+        cleanup->unref();
+    }
+}
+}  // namespace
+
+VulkanManager::VkDrawResult VulkanManager::finishGraphiteFrame(
+        SkSurface* surface,
+        skgpu::graphite::Context* graphiteContext,
+        skgpu::graphite::Recorder* mainRecorder,
+        std::vector<std::unique_ptr<skgpu::graphite::Recording>>& workerRecordings,
+        std::vector<skgpu::graphite::BackendSemaphore>& waitSemaphores) {
+    ATRACE_NAME("Vulkan Graphite finish frame");
+    reapDeferredCleanups();
+
+    if (!graphiteContext || !mainRecorder) {
+        ALOGE("VulkanManager::finishGraphiteFrame: missing Graphite context or recorder");
+        return VkDrawResult{.submissionTime = -1, .presentFence = {}};
+    }
+
+    std::unique_ptr<skgpu::graphite::Recording> mainRecording = mainRecorder->snap();
+
+    VkSemaphore signalSem = VK_NULL_HANDLE;
+    VkResult err = acquireExportSemaphore(&signalSem);
+    ALOGE_IF(err != VK_SUCCESS,
+             "VulkanManager::finishGraphiteFrame: Failed to acquire export semaphore");
+
+    auto* cleanup = new GraphiteFrameSemCleanup();
+    cleanup->destroyFn = mDestroySemaphore;
+    cleanup->device = mDevice;
+    cleanup->pool = mSignalSemaphorePool;
+    cleanup->signalSem = signalSem;
+    cleanup->waitSems.reserve(waitSemaphores.size());
+    for (const auto& ws : waitSemaphores) {
+        cleanup->waitSems.push_back(skgpu::graphite::BackendSemaphores::GetVkSemaphore(ws));
+    }
+
+    // Attach wait semaphores to the first Recording inserted into the command buffer.
+    bool waitsAttached = false;
+    bool allInserted = true;
+    bool signalSemSubmitted = false;
+
+    for (auto& workerRec : workerRecordings) {
+        if (!workerRec) {
+            continue;
+        }
+        skgpu::graphite::InsertRecordingInfo workerInfo;
+        workerInfo.fRecording = workerRec.get();
+        if (!waitsAttached && !waitSemaphores.empty()) {
+            workerInfo.fNumWaitSemaphores = waitSemaphores.size();
+            workerInfo.fWaitSemaphores = waitSemaphores.data();
+            waitsAttached = true;
+        }
+        if (!graphiteContext->insertRecording(workerInfo)) {
+            ALOGE("VulkanManager::finishGraphiteFrame: worker insertRecording failed");
+            allInserted = false;
+            break;
+        }
+    }
+    workerRecordings.clear();
+
+    skgpu::graphite::BackendSemaphore beSignalSem;
+    skgpu::MutableTextureState foreignState = skgpu::MutableTextureStates::MakeVulkan(
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_QUEUE_FAMILY_FOREIGN_EXT);
+
+    if (allInserted && mainRecording) {
+        skgpu::graphite::InsertRecordingInfo info;
+        info.fRecording = mainRecording.get();
+        if (surface) {
+            info.fTargetSurface = surface;
+            info.fTargetTextureState = &foreignState;
+        }
+        if (!waitsAttached && !waitSemaphores.empty()) {
+            info.fNumWaitSemaphores = waitSemaphores.size();
+            info.fWaitSemaphores = waitSemaphores.data();
+            waitsAttached = true;
+        }
+        if (signalSem != VK_NULL_HANDLE) {
+            beSignalSem = skgpu::graphite::BackendSemaphores::MakeVulkan(signalSem);
+            info.fNumSignalSemaphores = 1;
+            info.fSignalSemaphores = &beSignalSem;
+        }
+
+        if (graphiteContext->insertRecording(info)) {
+            signalSemSubmitted = (signalSem != VK_NULL_HANDLE);
+        } else {
+            ALOGE("VulkanManager::finishGraphiteFrame: main insertRecording failed");
+            allInserted = false;
+        }
+    }
+    waitSemaphores.clear();
+
+    // Attach cleanup to SubmitInfo and always call submit() so any previously inserted worker
+    // recordings / wait semaphores are flushed cleanly and cleanup runs strictly after GPU work
+    // completes (or immediately if no command buffer was queued).
+    static uint64_t sGraphiteFrameID = 0;
+    skgpu::graphite::SubmitInfo submitInfo(skgpu::graphite::SyncToCpu::kNo, sGraphiteFrameID++);
+    cleanup->ref();
+    submitInfo.fFinishedProc = graphite_sem_finished;
+    submitInfo.fFinishedContext = cleanup;
+    bool gpuSubmitted = graphiteContext->submit(submitInfo);
+    bool submitOk = allInserted && gpuSubmitted;
+
+    VkDrawResult drawResult{
+            .submissionTime = systemTime(),
+    };
+
+    // Never export a sync_fd unless signalSem was actually attached to an inserted Recording
+    // AND submitted to the Vulkan queue; otherwise the fd would never signal and would deadlock
+    // SurfaceFlinger / BufferQueue / MediaCodec consumers.
+    if (signalSemSubmitted && submitOk) {
+        VkSemaphoreGetFdInfoKHR getFdInfo{};
+        getFdInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
+        getFdInfo.semaphore = signalSem;
+        getFdInfo.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+
+        int fenceFd = -1;
+        VkResult fdErr = mGetSemaphoreFdKHR(mDevice, &getFdInfo, &fenceFd);
+        if (fdErr == VK_SUCCESS) {
+            drawResult.presentFence.reset(fenceFd);
+            if (!mFrameBoundaryANDROID && fenceFd >= 0) {
+                cleanup->canRecycleSignal = true;
+            }
+        } else {
+            ALOGE("VulkanManager::finishGraphiteFrame: Failed to get semaphore fd (%d)", fdErr);
+            mQueueWaitIdle(mGraphicsQueue);
+        }
+    } else if (!submitOk) {
+        ALOGE("VulkanManager::finishGraphiteFrame: submit failed");
+        mQueueWaitIdle(mGraphicsQueue);
+    }
+
+    cleanup->unref();
+    return drawResult;
+}
+
+void VulkanManager::attachGraphiteWaitSemaphoreCleanup(
+        skgpu::graphite::SubmitInfo* submitInfo,
+        std::vector<skgpu::graphite::BackendSemaphore>& waitSemaphores) {
+    if (!submitInfo || waitSemaphores.empty()) {
+        return;
+    }
+    auto* cleanup = new GraphiteFrameSemCleanup();
+    cleanup->destroyFn = mDestroySemaphore;
+    cleanup->device = mDevice;
+    cleanup->waitSems.reserve(waitSemaphores.size());
+    for (const auto& ws : waitSemaphores) {
+        cleanup->waitSems.push_back(skgpu::graphite::BackendSemaphores::GetVkSemaphore(ws));
+    }
+    waitSemaphores.clear();
+    submitInfo->fFinishedProc = graphite_sem_finished;
+    submitInfo->fFinishedContext = cleanup;
+}
+
+status_t VulkanManager::fenceWaitGraphite(
+        int fence, std::vector<skgpu::graphite::BackendSemaphore>* outWaitSemaphores) {
+    if (!hasVkContext() || !outWaitSemaphores) {
+        return INVALID_OPERATION;
+    }
+    if (fence < 0) {
+        return OK;
+    }
+    if (!hwui_vk_rs_sync_fd_is_pending(fence)) {
+        return OK;
+    }
+
+    int fenceFd = ::dup(fence);
+    if (fenceFd == -1) {
+        ALOGE("VulkanManager::fenceWaitGraphite: dup failed: %d", errno);
+        return -errno;
+    }
+
+    VkSemaphoreCreateInfo semaphoreInfo{};
+    semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    VkSemaphore semaphore = VK_NULL_HANDLE;
+    VkResult err = mCreateSemaphore(mDevice, &semaphoreInfo, nullptr, &semaphore);
+    if (err != VK_SUCCESS) {
+        close(fenceFd);
+        return UNKNOWN_ERROR;
+    }
+
+    VkImportSemaphoreFdInfoKHR importInfo{};
+    importInfo.sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR;
+    importInfo.semaphore = semaphore;
+    importInfo.flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT;
+    importInfo.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+    importInfo.fd = fenceFd;
+
+    err = mImportSemaphoreFdKHR(mDevice, &importInfo);
+    if (err != VK_SUCCESS) {
+        mDestroySemaphore(mDevice, semaphore, nullptr);
+        close(fenceFd);
+        return UNKNOWN_ERROR;
+    }
+
+    outWaitSemaphores->push_back(skgpu::graphite::BackendSemaphores::MakeVulkan(semaphore));
+    return OK;
+}
+
+status_t VulkanManager::createReleaseFenceGraphite(
+        int* nativeFence,
+        skgpu::graphite::Context* graphiteContext,
+        skgpu::graphite::Recorder* graphiteRecorder,
+        std::vector<skgpu::graphite::BackendSemaphore>& waitSemaphores) {
+    *nativeFence = -1;
+    if (!hasVkContext() || !graphiteContext || !graphiteRecorder) {
+        return INVALID_OPERATION;
+    }
+    std::vector<std::unique_ptr<skgpu::graphite::Recording>> noWorkers;
+    VkDrawResult res = finishGraphiteFrame(nullptr, graphiteContext, graphiteRecorder, noWorkers,
+                                           waitSemaphores);
+    if (res.presentFence.get() < 0) {
+        return INVALID_OPERATION;
+    }
+    *nativeFence = res.presentFence.release();
+    return OK;
 }
 
 status_t VulkanManager::fenceWait(int fence, GrDirectContext* grContext) {

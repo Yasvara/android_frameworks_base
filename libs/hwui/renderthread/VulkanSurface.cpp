@@ -20,9 +20,14 @@
 #include <gui/TraceUtils.h>
 #include <include/android/SkSurfaceAndroid.h>
 #include <include/gpu/ganesh/GrDirectContext.h>
+#include <include/gpu/graphite/BackendTexture.h>
+#include <include/gpu/graphite/Context.h>
+#include <include/gpu/graphite/Recorder.h>
+#include <include/gpu/graphite/Surface.h>
 
 #include <algorithm>
 
+#include "RenderThread.h"
 #include "VulkanManager.h"
 #include "utils/Color.h"
 
@@ -168,6 +173,77 @@ VulkanSurface* VulkanSurface::Create(ANativeWindow* window, ColorMode colorMode,
     }
 
     return new VulkanSurface(window, windowInfo, grContext);
+}
+
+VulkanSurface* VulkanSurface::CreateGraphite(
+        ANativeWindow* window, ColorMode colorMode, SkColorType colorType,
+        sk_sp<SkColorSpace> colorSpace, skgpu::graphite::Context* graphiteContext,
+        skgpu::graphite::Recorder* graphiteRecorder,
+        std::shared_ptr<std::atomic<bool>> graphiteContextAlive,
+        const VulkanManager& vkManager, uint32_t extraBuffers) {
+    if (!ConnectAndSetWindowDefaults(window)) {
+        return nullptr;
+    }
+
+    WindowInfo windowInfo;
+    if (!InitializeWindowInfoStruct(window, colorMode, colorType, colorSpace, vkManager,
+                                    extraBuffers, &windowInfo)) {
+        DisconnectWindow(window);
+        return nullptr;
+    }
+
+    if (!UpdateWindow(window, windowInfo)) {
+        DisconnectWindow(window);
+        return nullptr;
+    }
+
+    return new VulkanSurface(window, windowInfo, graphiteContext, graphiteRecorder,
+                             std::move(graphiteContextAlive));
+}
+
+namespace {
+
+struct GraphiteWindowSurfaceReleaseCtx {
+    skgpu::graphite::BackendTexture backendTex;
+    skgpu::graphite::Context* graphiteContext = nullptr;
+    std::shared_ptr<std::atomic<bool>> graphiteContextAlive;
+    sp<ANativeWindowBuffer> buffer;
+};
+
+void releaseGraphiteWindowSurfaceTex(SkSurfaces::ReleaseContext rawCtx) {
+    auto* ctx = static_cast<GraphiteWindowSurfaceReleaseCtx*>(rawCtx);
+    if (!ctx) {
+        return;
+    }
+
+    auto doDelete = [ctx]() {
+        if (ctx->backendTex.isValid() && ctx->graphiteContext && ctx->graphiteContextAlive &&
+            ctx->graphiteContextAlive->load(std::memory_order_acquire)) {
+            ctx->graphiteContext->deleteBackendTexture(ctx->backendTex);
+        }
+        delete ctx;
+    };
+
+    if (!ctx->graphiteContext || !ctx->graphiteContextAlive ||
+        !ctx->graphiteContextAlive->load(std::memory_order_acquire)) {
+        delete ctx;
+        return;
+    }
+
+    if (RenderThread::isCurrent()) {
+        doDelete();
+    } else if (!VulkanManager::postToRenderThread(std::move(doDelete))) {
+        delete ctx;
+    }
+}
+
+}  // namespace
+
+VulkanSurface::RetiredBuffer::~RetiredBuffer() {
+    // Release SkSurface before releasing the ANativeWindowBuffer; Graphite surfaces defer
+    // BackendTexture deletion via releaseGraphiteWindowSurfaceTex until GPU work completes.
+    skSurface.reset();
+    buffer.clear();
 }
 
 bool VulkanSurface::InitializeWindowInfoStruct(ANativeWindow* window, ColorMode colorMode,
@@ -365,6 +441,16 @@ VulkanSurface::VulkanSurface(ANativeWindow* window, const WindowInfo& windowInfo
                              GrDirectContext* grContext)
         : mNativeWindow(window), mWindowInfo(windowInfo), mGrContext(grContext) {}
 
+VulkanSurface::VulkanSurface(ANativeWindow* window, const WindowInfo& windowInfo,
+                             skgpu::graphite::Context* graphiteContext,
+                             skgpu::graphite::Recorder* graphiteRecorder,
+                             std::shared_ptr<std::atomic<bool>> graphiteContextAlive)
+        : mNativeWindow(window)
+        , mWindowInfo(windowInfo)
+        , mGraphiteContext(graphiteContext)
+        , mGraphiteRecorder(graphiteRecorder)
+        , mGraphiteContextAlive(std::move(graphiteContextAlive)) {}
+
 VulkanSurface::~VulkanSurface() {
     releaseBuffers();
 
@@ -396,10 +482,10 @@ void VulkanSurface::detachForDeferredDestroy(std::vector<RetiredBuffer>& outReti
         LOG_ALWAYS_FATAL_IF(bufferInfo.dequeue_fence.ok());
 
         if (bufferInfo.skSurface || bufferInfo.buffer.get() != nullptr) {
-            outRetired.push_back(RetiredBuffer{
-                    .skSurface = std::move(bufferInfo.skSurface),
-                    .buffer = std::move(bufferInfo.buffer),
-            });
+            RetiredBuffer retired;
+            retired.skSurface = std::move(bufferInfo.skSurface);
+            retired.buffer = std::move(bufferInfo.buffer);
+            outRetired.push_back(std::move(retired));
             bufferInfo.skSurface = nullptr;
             bufferInfo.buffer = nullptr;
         }
@@ -535,12 +621,37 @@ VulkanSurface::NativeBufferInfo* VulkanSurface::dequeueNativeBuffer() {
             surfaceProps = SkSurfaceProps(SkSurfaceProps::kAlwaysDither_Flag | surfaceProps.flags(),
                                           surfaceProps.pixelGeometry());
         }
-        bufferInfo->skSurface = SkSurfaces::WrapAndroidHardwareBuffer(
-                mGrContext, ANativeWindowBuffer_getHardwareBuffer(bufferInfo->buffer.get()),
-                kTopLeft_GrSurfaceOrigin, mWindowInfo.colorspace, &surfaceProps,
-                /*from_window=*/true);
+        AHardwareBuffer* ahb = ANativeWindowBuffer_getHardwareBuffer(bufferInfo->buffer.get());
+        if (mGraphiteRecorder) {
+            AHardwareBuffer_Desc desc{};
+            AHardwareBuffer_describe(ahb, &desc);
+            const bool isProtected =
+                    (desc.usage & AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT) != 0;
+            const SkISize dims = SkISize::Make(static_cast<int32_t>(desc.width),
+                                               static_cast<int32_t>(desc.height));
+            skgpu::graphite::BackendTexture backendTex = mGraphiteRecorder->createBackendTexture(
+                    ahb, /*isRenderable=*/true, isProtected, dims, /*fromAndroidWindow=*/true);
+            if (backendTex.isValid()) {
+                auto* releaseCtx = new GraphiteWindowSurfaceReleaseCtx{
+                        .backendTex = backendTex,
+                        .graphiteContext = mGraphiteContext,
+                        .graphiteContextAlive = mGraphiteContextAlive,
+                        .buffer = bufferInfo->buffer,
+                };
+                // SkSurfaces::WrapBackendTexture guarantees releaseGraphiteWindowSurfaceTex is
+                // invoked on both failure and deferred GPU completion, avoiding premature frees.
+                bufferInfo->skSurface = SkSurfaces::WrapBackendTexture(
+                        mGraphiteRecorder, backendTex, mWindowInfo.colorspace, &surfaceProps,
+                        releaseGraphiteWindowSurfaceTex, releaseCtx, "HWUI_WindowSurface");
+            }
+        } else {
+            bufferInfo->skSurface = SkSurfaces::WrapAndroidHardwareBuffer(
+                    mGrContext, ahb, kTopLeft_GrSurfaceOrigin, mWindowInfo.colorspace,
+                    &surfaceProps, /*from_window=*/true);
+        }
         if (bufferInfo->skSurface.get() == nullptr) {
-            ALOGE("SkSurfaces::WrapAndroidHardwareBuffer failed");
+            ALOGE("SkSurfaces::WrapAndroidHardwareBuffer failed (graphite=%d)",
+                  mGraphiteRecorder != nullptr);
             mNativeWindow->cancelBuffer(mNativeWindow.get(), buffer,
                                         mNativeBuffers[idx].dequeue_fence.release());
             mNativeBuffers[idx].dequeued = false;

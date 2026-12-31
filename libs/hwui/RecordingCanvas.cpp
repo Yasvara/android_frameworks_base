@@ -642,7 +642,12 @@ struct DrawSkMesh final : Op {
     mutable GrDirectContext::DirectContextID contextId;
     void draw(SkCanvas* c, const SkMatrix&) const {
 #ifdef __ANDROID__
-        GrDirectContext* directContext = c->recordingContext()->asDirectContext();
+        GrDirectContext* directContext =
+                c->recordingContext() ? c->recordingContext()->asDirectContext() : nullptr;
+        if (!directContext) {
+            c->drawMesh(cpuMesh, blender, paint);
+            return;
+        }
 
         GrDirectContext::DirectContextID id = directContext->directContextID();
         if (!isGpuBased || contextId != id) {
@@ -785,7 +790,7 @@ private:
     // best-effort stencil fill for GLES. So for Vulkan we create an intermediate layer if the
     // canvas clip is complex.
     static bool needsCompositedLayer(SkCanvas* c) {
-        if (Properties::getRenderPipelineType() != RenderPipelineType::SkiaVulkan) {
+        if (!Properties::isVulkanPipeline()) {
             return false;
         }
         SkRegion clipRegion;

@@ -92,7 +92,7 @@ static bool intersects(const SkISize screenSize, const Matrix4& mat, const SkRec
 
 bool SkiaDisplayList::prepareListAndChildren(
         TreeObserver& observer, TreeInfo& info, bool functorsNeedLayer,
-        std::function<void(RenderNode*, TreeObserver&, TreeInfo&, bool)> childFn) {
+        const std::function<void(RenderNode*, TreeObserver&, TreeInfo&, bool)>& childFn) {
     // If the prepare tree is triggered by the UI thread and no previous call to
     // pinImages has failed then we must pin all mutable images in the GPU cache
     // until the next UI thread draw.
@@ -116,13 +116,21 @@ bool SkiaDisplayList::prepareListAndChildren(
 
     for (auto& child : mChildNodes) {
         RenderNode* childNode = child.getRenderNode();
-        Matrix4 mat4(child.getRecordedMatrix());
-        info.damageAccumulator->pushTransform(&mat4);
-        info.hasBackwardProjectedNodes = false;
-        childFn(childNode, observer, info, functorsNeedLayer);
-        hasBackwardProjectedNodesHere |= child.getNodeProperties().getProjectBackwards();
-        hasBackwardProjectedNodesSubtree |= info.hasBackwardProjectedNodes;
-        info.damageAccumulator->popTransform();
+        const SkMatrix& recordedMatrix = child.getRecordedMatrix();
+        if (CC_LIKELY(recordedMatrix.isIdentity())) {
+            info.hasBackwardProjectedNodes = false;
+            childFn(childNode, observer, info, functorsNeedLayer);
+            hasBackwardProjectedNodesHere |= child.getNodeProperties().getProjectBackwards();
+            hasBackwardProjectedNodesSubtree |= info.hasBackwardProjectedNodes;
+        } else {
+            Matrix4 mat4(recordedMatrix);
+            info.damageAccumulator->pushTransform(&mat4);
+            info.hasBackwardProjectedNodes = false;
+            childFn(childNode, observer, info, functorsNeedLayer);
+            hasBackwardProjectedNodesHere |= child.getNodeProperties().getProjectBackwards();
+            hasBackwardProjectedNodesSubtree |= info.hasBackwardProjectedNodes;
+            info.damageAccumulator->popTransform();
+        }
     }
 
     // The purpose of next block of code is to reset projected display list if there are no

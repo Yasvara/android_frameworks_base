@@ -148,6 +148,8 @@ void DrawFrameTask::run() {
         // Do them now
         if (GrDirectContext* grContext = renderThread->getGrContext()) {
             grContext->flushAndSubmit();
+        } else if (renderThread->getGraphiteContext()) {
+            renderThread->flushGraphiteContext(/*syncToCpu=*/false);
         }
 #endif
         // wait on fences so tasks don't overlap next frame

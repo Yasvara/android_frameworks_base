@@ -25,6 +25,8 @@ namespace android {
 namespace uirenderer {
 namespace skiapipeline {
 
+class VkFunctorDrawable;
+
 /**
  * This draw handler will be returned by VkFunctorDrawable's onSnapGpuDrawHandler. It allows us to
  * issue Vulkan commands while the command buffer is being flushed.
@@ -36,6 +38,14 @@ public:
     ~VkFunctorDrawHandler() override;
 
     void draw(const GrBackendDrawableInfo& info) override;
+
+    // Graphite interop helper (friend of RenderThread): renders a Vulkan WebView functor into
+    // a multi-buffered per-functor AHardwareBuffer pool via a lazy shared-device Ganesh context
+    // and composites it into a Graphite SkCanvas with GPU-to-GPU sync_fd handoff and deferred
+    // GPU-completion resource release.
+    static void drawGraphiteInterop(SkCanvas* drawCanvas,
+                                    SkCanvas* targetCanvas,
+                                    VkFunctorDrawable* drawable);
 
 private:
     typedef GpuDrawHandler INHERITED;
@@ -56,6 +66,8 @@ public:
     using FunctorDrawable::FunctorDrawable;
 
     ~VkFunctorDrawable() override;
+
+    const sp<WebViewFunctor::Handle>& webViewHandle() const { return mWebViewHandle; }
 
 protected:
     // SkDrawable functions:

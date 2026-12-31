@@ -177,6 +177,7 @@ protected:
                                   size_t end) override;
 
     virtual void onFilterPaint(Paint& paint);
+    virtual void onInspectPaint(const Paint& /*paint*/) {}
 
     Paint filterPaint(const Paint& src) {
         Paint dst(src);
@@ -184,15 +185,48 @@ protected:
         return dst;
     }
 
+    static const Paint& defaultPaint() {
+        static const Paint* sDefaultPaint = new Paint();
+        return *sDefaultPaint;
+    }
+
     // proc(const Paint& modifiedPaint)
     template <typename Proc>
     void applyLooper(const Paint* paint, Proc proc, void (*preFilter)(Paint&) = nullptr) {
+        if (CC_LIKELY(!mPaintFilter && !preFilter)) {
+            if (CC_LIKELY(paint != nullptr)) {
+                BlurDrawLooper* looper = paint->getLooper();
+                if (CC_LIKELY(!looper)) {
+                    if (CC_UNLIKELY(paint->getShader() != nullptr)) {
+                        this->onInspectPaint(*paint);
+                    }
+                    proc(*paint);
+                    return;
+                }
+                if (CC_UNLIKELY(paint->getShader() != nullptr)) {
+                    this->onInspectPaint(*paint);
+                }
+                looper->apply(*paint, [&](SkPoint offset, const Paint& modifiedPaint) {
+                    mCanvas->save();
+                    mCanvas->translate(offset.fX, offset.fY);
+                    proc(modifiedPaint);
+                    mCanvas->restore();
+                });
+                return;
+            }
+            proc(defaultPaint());
+            return;
+        }
+
         BlurDrawLooper* looper = paint ? paint->getLooper() : nullptr;
         Paint pnt = paint ? *paint : Paint();
         if (preFilter) {
             preFilter(pnt);
         }
         this->onFilterPaint(pnt);
+        if (CC_UNLIKELY(pnt.getShader() != nullptr)) {
+            this->onInspectPaint(pnt);
+        }
         if (looper) {
             looper->apply(pnt, [&](SkPoint offset, const Paint& modifiedPaint) {
                 mCanvas->save();

@@ -111,7 +111,7 @@ bool LayerDrawable::DrawLayer(GrRecordingContext* context,
                               const SkRect* srcRect,
                               const SkRect* dstRect,
                               bool useLayerTransform) {
-    if (context == nullptr) {
+    if (context == nullptr && canvas->recorder() == nullptr) {
         ALOGD("Attempting to draw LayerDrawable into an unsupported surface");
         return false;
     }

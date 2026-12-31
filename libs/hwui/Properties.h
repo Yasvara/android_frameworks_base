@@ -138,6 +138,13 @@ enum DebugLevel {
 #define PROPERTY_RENDERER "debug.hwui.renderer"
 
 /**
+ * Comma-separated package/process names opted into Skia Graphite Vulkan
+ * (e.g. "com.radolyn.ayugram,com.android.systemui") while debug.hwui.renderer
+ * remains "skiavk" as the system default.
+ */
+#define PROPERTY_GRAPHITE_PKG "debug.hwui.graphite_pkg"
+
+/**
  * Allows to collect a recording of Skia drawing commands.
  */
 #define PROPERTY_CAPTURE_SKP_ENABLED "debug.hwui.capture_skp_enabled"
@@ -264,7 +271,13 @@ enum class ProfileType { None, Console, Bars };
 
 enum class OverdrawColorSet { Default = 0, Deuteranomaly };
 
-enum class RenderPipelineType { SkiaGL, SkiaVulkan, SkiaCpu, NotInitialized = 128 };
+enum class RenderPipelineType {
+    SkiaGL,
+    SkiaVulkan,
+    SkiaGraphiteVulkan,
+    SkiaCpu,
+    NotInitialized = 128
+};
 
 enum class StretchEffectBehavior {
     ShaderHWUI,   // Stretch shader in HWUI only, matrix scale in SF
@@ -312,6 +325,16 @@ public:
     static ProfileType getProfileType();
     static RenderPipelineType peekRenderPipelineType();
     static RenderPipelineType getRenderPipelineType();
+
+    static bool isVulkanPipeline(RenderPipelineType type) {
+        return type == RenderPipelineType::SkiaVulkan ||
+               type == RenderPipelineType::SkiaGraphiteVulkan;
+    }
+    static bool isVulkanPipeline() { return isVulkanPipeline(getRenderPipelineType()); }
+    static bool isGraphitePipeline(RenderPipelineType type) {
+        return type == RenderPipelineType::SkiaGraphiteVulkan;
+    }
+    static bool isGraphitePipeline() { return isGraphitePipeline(getRenderPipelineType()); }
 
     static bool enableHighContrastText;
 

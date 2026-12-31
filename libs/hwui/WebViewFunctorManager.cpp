@@ -64,6 +64,7 @@ RenderMode WebViewFunctor_queryPlatformRenderMode() {
         case RenderPipelineType::SkiaGL:
             return RenderMode::OpenGL_ES;
         case RenderPipelineType::SkiaVulkan:
+        case RenderPipelineType::SkiaGraphiteVulkan:
             return RenderMode::Vulkan;
         default:
             LOG_ALWAYS_FATAL("Unknown render pipeline type: %d", (int)pipelineType);
@@ -119,6 +120,7 @@ void WebViewFunctor::sync(const WebViewSyncData& syncData) const {
 
 void WebViewFunctor::onRemovedFromTree() {
     ATRACE_NAME("WebViewFunctor::onRemovedFromTree");
+    mGraphiteInteropState.reset();
     if (mSurfaceControl) {
         removeOverlays();
     }
@@ -195,6 +197,7 @@ void WebViewFunctor::postDrawVk() {
 }
 
 void WebViewFunctor::destroyContext() {
+    mGraphiteInteropState.reset();
     if (mHasContext) {
         mHasContext = false;
         ATRACE_NAME("WebViewFunctor::onContextDestroyed");

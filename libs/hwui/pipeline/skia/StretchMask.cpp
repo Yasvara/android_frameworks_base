@@ -18,6 +18,9 @@
 #include "SkBlendMode.h"
 #include "SkCanvas.h"
 #include "SkSurface.h"
+#ifdef __ANDROID__
+#include <include/gpu/graphite/Surface.h>
+#endif
 
 #include "TransformCanvas.h"
 #include "SkiaDisplayList.h"
@@ -59,7 +62,15 @@ void StretchMask::draw(GrRecordingContext*,
         displayList->mParentMatrix = previousMatrix;
     }
 
-    sk_sp<SkImage> maskImage = mMaskSurface->makeImageSnapshot();
+    sk_sp<SkImage> maskImage;
+#ifdef __ANDROID__
+    if (canvas->recorder() != nullptr) {
+        maskImage = SkSurfaces::AsImage(mMaskSurface);
+    }
+#endif
+    if (!maskImage) {
+        maskImage = mMaskSurface->makeImageSnapshot();
+    }
     sk_sp<SkShader> maskStretchShader = stretch.getShader(width, height, maskImage, nullptr);
 
     SkPaint maskPaint;

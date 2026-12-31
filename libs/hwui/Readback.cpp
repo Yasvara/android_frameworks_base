@@ -31,6 +31,9 @@
 #include <SkSurface.h>
 #include "include/gpu/GpuTypes.h" // from Skia
 #include <include/gpu/ganesh/SkSurfaceGanesh.h>
+#include <include/gpu/graphite/Context.h>
+#include <include/gpu/graphite/Recorder.h>
+#include <include/gpu/graphite/Surface.h>
 #include <gui/TraceUtils.h>
 #include <private/android/AHardwareBufferHelpers.h>
 #include <shaders/shaders.h>
@@ -54,6 +57,62 @@ namespace android {
 namespace uirenderer {
 
 #define ARECT_ARGS(r) float((r).left), float((r).top), float((r).right), float((r).bottom)
+
+namespace {
+
+sk_sp<SkSurface> makeReadbackRenderTarget(RenderThread& renderThread, const SkImageInfo& info) {
+    if (auto* recorder = renderThread.getGraphiteRecorder()) {
+        return SkSurfaces::RenderTarget(recorder, info, skgpu::Mipmapped::kNo, nullptr,
+                                        "HWUI_Readback");
+    }
+    return SkSurfaces::RenderTarget(renderThread.getGrContext(), skgpu::Budgeted::kYes, info, 0,
+                                    kTopLeft_GrSurfaceOrigin, nullptr);
+}
+
+bool readbackSurfacePixels(RenderThread& renderThread, SkSurface* surface, SkBitmap* dst) {
+    if (!surface || !dst) {
+        return false;
+    }
+    if (auto* graphiteCtx = renderThread.getGraphiteContext()) {
+        // Snap & submit any recorded draw commands targeting `surface` before reading pixels.
+        renderThread.flushGraphiteContext(/*syncToCpu=*/false);
+
+        struct AsyncReadState {
+            bool done = false;
+            bool ok = false;
+            SkBitmap* dst = nullptr;
+        };
+        AsyncReadState state{.dst = dst};
+        auto cb = [](SkImage::ReadPixelsContext ctx,
+                     std::unique_ptr<const SkImage::AsyncReadResult> result) {
+            auto* s = static_cast<AsyncReadState*>(ctx);
+            s->done = true;
+            if (!result || result->count() < 1 || !s->dst || !s->dst->getPixels()) {
+                s->ok = false;
+                return;
+            }
+            const uint8_t* srcRow = static_cast<const uint8_t*>(result->data(0));
+            const size_t srcStride = result->rowBytes(0);
+            uint8_t* dstRow = static_cast<uint8_t*>(s->dst->getPixels());
+            const size_t dstStride = s->dst->rowBytes();
+            const size_t copyBytes = std::min(srcStride, dstStride);
+            const int height = s->dst->height();
+            for (int y = 0; y < height; ++y) {
+                std::memcpy(dstRow + y * dstStride, srcRow + y * srcStride, copyBytes);
+            }
+            s->ok = true;
+        };
+
+        graphiteCtx->asyncRescaleAndReadPixels(
+                surface, dst->info(), SkIRect::MakeWH(dst->width(), dst->height()),
+                SkImage::RescaleGamma::kSrc, SkImage::RescaleMode::kNearest, cb, &state);
+        graphiteCtx->submit(skgpu::graphite::SyncToCpu::kYes);
+        return state.done && state.ok;
+    }
+    return surface->readPixels(*dst, 0, 0);
+}
+
+}  // namespace
 
 void Readback::copySurfaceInto(ANativeWindow* window, const std::shared_ptr<CopyRequest>& request) {
     ATRACE_CALL();
@@ -118,7 +177,12 @@ void Readback::copySurfaceInto(ANativeWindow* window, const std::shared_ptr<Copy
         return request->onCopyFinished(CopyResult::UnknownError);
     }
 
-    sk_sp<GrDirectContext> grContext = mRenderThread.requireGrContext();
+    sk_sp<GrDirectContext> grContext;
+    if (Properties::isGraphitePipeline()) {
+        mRenderThread.requireGraphiteContext();
+    } else {
+        grContext = mRenderThread.requireGrContext();
+    }
 
     SkRect srcRect = request->srcRect.toSkRect();
 
@@ -174,17 +238,13 @@ void Readback::copySurfaceInto(ANativeWindow* window, const std::shared_ptr<Copy
 
     SkBitmap skBitmap = request->getDestinationBitmap(srcRect.width(), srcRect.height());
     SkBitmap* bitmap = &skBitmap;
-    sk_sp<SkSurface> tmpSurface =
-            SkSurfaces::RenderTarget(mRenderThread.getGrContext(), skgpu::Budgeted::kYes,
-                                     bitmap->info(), 0, kTopLeft_GrSurfaceOrigin, nullptr);
+    sk_sp<SkSurface> tmpSurface = makeReadbackRenderTarget(mRenderThread, bitmap->info());
 
     // if we can't generate a GPU surface that matches the destination bitmap (e.g. 565) then we
     // attempt to do the intermediate rendering step in 8888
     if (!tmpSurface.get()) {
         SkImageInfo tmpInfo = bitmap->info().makeColorType(SkColorType::kN32_SkColorType);
-        tmpSurface = SkSurfaces::RenderTarget(mRenderThread.getGrContext(),
-                                              skgpu::Budgeted::kYes,
-                                              tmpInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
+        tmpSurface = makeReadbackRenderTarget(mRenderThread, tmpInfo);
         if (!tmpSurface.get()) {
             ALOGW("Unable to generate GPU buffer in a format compatible with the provided bitmap");
             return request->onCopyFinished(CopyResult::UnknownError);
@@ -253,13 +313,14 @@ void Readback::copySurfaceInto(ANativeWindow* window, const std::shared_ptr<Copy
     canvas->drawImageRect(image, imageSrcRect, imageDstRect, sampling, &paint, constraint);
     canvas->restore();
 
-    if (!tmpSurface->readPixels(*bitmap, 0, 0)) {
+    if (!readbackSurfacePixels(mRenderThread, tmpSurface.get(), bitmap)) {
         // if we fail to readback from the GPU directly (e.g. 565) then we attempt to read into
         // 8888 and then convert that into the destination format before giving up.
         SkBitmap tmpBitmap;
         SkImageInfo tmpInfo = bitmap->info().makeColorType(SkColorType::kN32_SkColorType);
         if (bitmap->info().colorType() == SkColorType::kN32_SkColorType ||
-            !tmpBitmap.tryAllocPixels(tmpInfo) || !tmpSurface->readPixels(tmpBitmap, 0, 0) ||
+            !tmpBitmap.tryAllocPixels(tmpInfo) ||
+            !readbackSurfacePixels(mRenderThread, tmpSurface.get(), &tmpBitmap) ||
             !tmpBitmap.readPixels(bitmap->info(), bitmap->getPixels(), bitmap->rowBytes(), 0, 0)) {
             ALOGW("Unable to convert content into the provided bitmap");
             return request->onCopyFinished(CopyResult::UnknownError);
@@ -280,7 +341,7 @@ CopyResult Readback::copyHWBitmapInto(Bitmap* hwBitmap, SkBitmap* bitmap) {
 
 CopyResult Readback::copyLayerInto(DeferredLayerUpdater* deferredLayer, SkBitmap* bitmap) {
     ATRACE_CALL();
-    if (!mRenderThread.getGrContext()) {
+    if (!mRenderThread.getGrContext() && !mRenderThread.getGraphiteContext()) {
         return CopyResult::UnknownError;
     }
 
@@ -311,6 +372,8 @@ CopyResult Readback::copyImageInto(const sk_sp<SkImage>& image, const Rect& srcR
     }
     if (Properties::getRenderPipelineType() == RenderPipelineType::SkiaGL) {
         mRenderThread.requireGlContext();
+    } else if (Properties::isGraphitePipeline()) {
+        mRenderThread.requireGraphiteContext();
     } else {
         mRenderThread.requireVkContext();
     }
@@ -350,19 +413,13 @@ bool Readback::copyLayerInto(Layer* layer, const SkRect* srcRect, const SkRect* 
      * a scaling issue (b/62262733) that was encountered when sampling from an EGLImage into a
      * software buffer.
      */
-    sk_sp<SkSurface> tmpSurface = SkSurfaces::RenderTarget(mRenderThread.getGrContext(),
-                                                           skgpu::Budgeted::kYes,
-                                                           bitmap->info(),
-                                                           0,
-                                                           kTopLeft_GrSurfaceOrigin, nullptr);
+    sk_sp<SkSurface> tmpSurface = makeReadbackRenderTarget(mRenderThread, bitmap->info());
 
     // if we can't generate a GPU surface that matches the destination bitmap (e.g. 565) then we
     // attempt to do the intermediate rendering step in 8888
     if (!tmpSurface.get()) {
         SkImageInfo tmpInfo = bitmap->info().makeColorType(SkColorType::kN32_SkColorType);
-        tmpSurface = SkSurfaces::RenderTarget(mRenderThread.getGrContext(),
-                                              skgpu::Budgeted::kYes,
-                                              tmpInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
+        tmpSurface = makeReadbackRenderTarget(mRenderThread, tmpInfo);
         if (!tmpSurface.get()) {
             ALOGW("Unable to generate GPU buffer in a format compatible with the provided bitmap");
             return false;
@@ -376,14 +433,14 @@ bool Readback::copyLayerInto(Layer* layer, const SkRect* srcRect, const SkRect* 
         return false;
     }
 
-    if (!tmpSurface->readPixels(*bitmap, 0, 0)) {
+    if (!readbackSurfacePixels(mRenderThread, tmpSurface.get(), bitmap)) {
         // if we fail to readback from the GPU directly (e.g. 565) then we attempt to read into
         // 8888 and then convert that into the destination format before giving up.
         SkBitmap tmpBitmap;
         SkImageInfo tmpInfo = bitmap->info().makeColorType(SkColorType::kN32_SkColorType);
         if (bitmap->info().colorType() == SkColorType::kN32_SkColorType ||
                 !tmpBitmap.tryAllocPixels(tmpInfo) ||
-                !tmpSurface->readPixels(tmpBitmap, 0, 0) ||
+                !readbackSurfacePixels(mRenderThread, tmpSurface.get(), &tmpBitmap) ||
                 !tmpBitmap.readPixels(bitmap->info(), bitmap->getPixels(),
                                       bitmap->rowBytes(), 0, 0)) {
             ALOGW("Unable to convert content into the provided bitmap");

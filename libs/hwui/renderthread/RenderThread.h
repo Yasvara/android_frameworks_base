@@ -20,12 +20,19 @@
 #include <SkBitmap.h>
 #include <cutils/compiler.h>
 #include <include/gpu/ganesh/GrDirectContext.h>
+#ifdef __ANDROID__
+#include <include/gpu/graphite/BackendSemaphore.h>
+#include <include/gpu/graphite/Context.h>
+#include <include/gpu/graphite/Recorder.h>
+#endif
 #include <surface_control_private.h>
 #include <utils/Thread.h>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <vector>
 
 #include "CacheManager.h"
 #include "MemoryPolicy.h"
@@ -48,6 +55,7 @@ class RenderState;
 class TestUtils;
 
 namespace skiapipeline {
+class HwuiGraphiteImageProvider;
 class VkFunctorDrawHandler;
 }
 
@@ -111,6 +119,23 @@ public:
     GrDirectContext* getGrContext() const { return mGrContext.get(); }
     void setGrContext(sk_sp<GrDirectContext> cxt);
     sk_sp<GrDirectContext> requireGrContext();
+
+#ifdef __ANDROID__
+    skgpu::graphite::Context* getGraphiteContext() const { return mGraphiteContext.get(); }
+    skgpu::graphite::Recorder* getGraphiteRecorder() const { return mGraphiteRecorder.get(); }
+    skiapipeline::HwuiGraphiteImageProvider* getGraphiteImageProvider() const {
+        return mGraphiteImageProvider.get();
+    }
+    std::shared_ptr<std::atomic<bool>> getGraphiteContextAlive() const {
+        return mGraphiteContextAlive;
+    }
+    std::vector<skgpu::graphite::BackendSemaphore>& pendingGraphiteWaitSemaphores() {
+        return mPendingGraphiteWaitSemaphores;
+    }
+    void requireGraphiteContext();
+    std::unique_ptr<skgpu::graphite::Recorder> makeGraphiteWorkerRecorder();
+    void flushGraphiteContext(bool syncToCpu = false);
+#endif
 
     CacheManager& cacheManager() { return *mCacheManager; }
     VulkanManager& vulkanManager();
@@ -199,6 +224,13 @@ private:
     Readback* mReadback = nullptr;
 
     sk_sp<GrDirectContext> mGrContext;
+#ifdef __ANDROID__
+    std::unique_ptr<skgpu::graphite::Context> mGraphiteContext;
+    std::unique_ptr<skgpu::graphite::Recorder> mGraphiteRecorder;
+    sk_sp<skiapipeline::HwuiGraphiteImageProvider> mGraphiteImageProvider;
+    std::shared_ptr<std::atomic<bool>> mGraphiteContextAlive;
+    std::vector<skgpu::graphite::BackendSemaphore> mPendingGraphiteWaitSemaphores;
+#endif
     CacheManager* mCacheManager;
     sp<VulkanManager> mVkManager;
 

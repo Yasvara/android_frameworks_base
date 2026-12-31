@@ -124,9 +124,9 @@ public:
 
     bool prepareListAndChildren(
             TreeObserver& observer, TreeInfo& info, bool functorsNeedLayer,
-            std::function<void(RenderNode*, TreeObserver&, TreeInfo&, bool)> childFn) {
+            const std::function<void(RenderNode*, TreeObserver&, TreeInfo&, bool)>& childFn) {
         return mImpl && mImpl->prepareListAndChildren(
-                observer, info, functorsNeedLayer, std::move(childFn));
+                observer, info, functorsNeedLayer, childFn);
     }
 
     void syncContents(const WebViewSyncData& data) {
@@ -185,7 +185,7 @@ private:
         bool hasFunctor() const { return false; }
         bool prepareListAndChildren(
                 TreeObserver& observer, TreeInfo& info, bool functorsNeedLayer,
-                std::function<void(RenderNode*, TreeObserver&, TreeInfo&, bool)> childFn) {
+                const std::function<void(RenderNode*, TreeObserver&, TreeInfo&, bool)>& childFn) {
             return false;
         }
         void syncContents(const WebViewSyncData& data) { }
@@ -306,9 +306,9 @@ public:
 
     bool prepareListAndChildren(
             TreeObserver& observer, TreeInfo& info, bool functorsNeedLayer,
-            std::function<void(RenderNode*, TreeObserver&, TreeInfo&, bool)> childFn) {
+            const std::function<void(RenderNode*, TreeObserver&, TreeInfo&, bool)>& childFn) {
         return apply([&](auto& it) -> auto {
-            return it.prepareListAndChildren(observer, info, functorsNeedLayer, std::move(childFn));
+            return it.prepareListAndChildren(observer, info, functorsNeedLayer, childFn);
         });
     }
 

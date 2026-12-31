@@ -47,8 +47,9 @@ public:
     }
 
     static Vector3 getLightCenter() {
+        Vector3 base = getLightCenterRaw();
         if (CC_UNLIKELY(Properties::overrideLightPosY > 0 || Properties::overrideLightPosZ > 0)) {
-            Vector3 adjustedLightCenter = mLightCenter;
+            Vector3 adjustedLightCenter = base;
             if (CC_UNLIKELY(Properties::overrideLightPosY > 0)) {
                 // negated since this shifts up
                 adjustedLightCenter.y = -Properties::overrideLightPosY;
@@ -58,16 +59,37 @@ public:
             }
             return adjustedLightCenter;
         }
-        return mLightCenter;
+        return base;
     }
 
     static Vector3 getLightCenterRaw() {
-        return mLightCenter;
+        return sHasThreadLocalLightCenter ? sThreadLocalLightCenter : mLightCenter;
     }
 
     static void setLightCenterRaw(const Vector3& lightCenter) {
-        mLightCenter = lightCenter;
+        if (sHasThreadLocalLightCenter) {
+            sThreadLocalLightCenter = lightCenter;
+        } else {
+            mLightCenter = lightCenter;
+        }
     }
+
+    class ScopedThreadLocalLightCenter {
+    public:
+        explicit ScopedThreadLocalLightCenter(const Vector3& center)
+                : mPrevActive(sHasThreadLocalLightCenter), mPrevCenter(sThreadLocalLightCenter) {
+            sHasThreadLocalLightCenter = true;
+            sThreadLocalLightCenter = center;
+        }
+        ~ScopedThreadLocalLightCenter() {
+            sHasThreadLocalLightCenter = mPrevActive;
+            sThreadLocalLightCenter = mPrevCenter;
+        }
+
+    private:
+        bool mPrevActive;
+        Vector3 mPrevCenter;
+    };
 
     static void updateLighting(const LightGeometry& lightGeometry, const LightInfo& lightInfo) {
         mLightRadius = lightGeometry.radius;
@@ -80,6 +102,8 @@ private:
     static uint8_t mAmbientShadowAlpha;
     static uint8_t mSpotShadowAlpha;
     static Vector3 mLightCenter;
+    static thread_local bool sHasThreadLocalLightCenter;
+    static thread_local Vector3 sThreadLocalLightCenter;
 };
 
 } /* namespace uirenderer */

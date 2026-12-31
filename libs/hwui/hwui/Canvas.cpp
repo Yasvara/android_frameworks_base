@@ -19,6 +19,8 @@
 #include <SkFontMetrics.h>
 #include <SkRRect.h>
 
+#include <optional>
+
 #include "FeatureFlags.h"
 #include "MinikinUtils.h"
 #include "Paint.h"
@@ -110,26 +112,29 @@ void Canvas::drawText(const uint16_t* text, int textSize, int start, int count, 
     DrawTextFunctor f(layout, this, paint, x, y, layout.getAdvance());
     MinikinUtils::forFontRun(layout, &paint, f);
 
-    Paint copied(paint);
     PaintFilter* filter = getPaintFilter();
-    if (filter != nullptr) {
-        filter->filterFullPaint(&copied);
+    const Paint* decoPaint = &paint;
+    std::optional<Paint> filteredPaint;
+    if (CC_UNLIKELY(filter != nullptr)) {
+        filteredPaint.emplace(paint);
+        filter->filterFullPaint(&*filteredPaint);
+        decoPaint = &*filteredPaint;
     }
-    const bool isUnderline = copied.isUnderline();
-    const bool isStrikeThru = copied.isStrikeThru();
-    if (isUnderline || isStrikeThru) {
+    const bool isUnderline = decoPaint->isUnderline();
+    const bool isStrikeThru = decoPaint->isStrikeThru();
+    if (CC_UNLIKELY(isUnderline || isStrikeThru)) {
         const SkScalar left = x;
         const SkScalar right = x + layout.getAdvance();
         if (isUnderline) {
             const SkScalar top = y + f.getUnderlinePosition();
-            drawStroke(left, right, top, f.getUnderlineThickness(), copied, this);
+            drawStroke(left, right, top, f.getUnderlineThickness(), *decoPaint, this);
         }
         if (isStrikeThru) {
             float textSize = paint.getSkFont().getSize();
             const float position = textSize * Paint::kStdStrikeThru_Top;
             const SkScalar thickness = textSize * Paint::kStdStrikeThru_Thickness;
             const SkScalar top = y + position;
-            drawStroke(left, right, top, thickness, copied, this);
+            drawStroke(left, right, top, thickness, *decoPaint, this);
         }
     }
 }

@@ -73,6 +73,10 @@ void hwui_vk_rs_pipeline_cache_store_get_stats(const HwuiPipelineCacheStore* sto
 // Safe to call with NULL.
 void hwui_vk_rs_pipeline_cache_store_destroy(HwuiPipelineCacheStore* store);
 
+// ARMv8.2 NEON 4-wide 64-bit pointer scanner for flat HWUI pinned image tables.
+// Returns the first matching index in `ptrs[0..len]`, or -1 if absent.
+int32_t hwui_vk_rs_neon_find_ptr_u64(const uintptr_t* ptrs, size_t len, uintptr_t needle);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

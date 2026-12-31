@@ -49,6 +49,10 @@ class SkPath;
 class SkRegion;
 class SkSurface;
 
+namespace skgpu::graphite {
+class Recorder;
+}  // namespace skgpu::graphite
+
 namespace android {
 namespace uirenderer {
 
@@ -379,9 +383,9 @@ public:
         SkIPoint outOffset;
     };
 
-    std::optional<SnapshotResult> updateSnapshotIfRequired(GrRecordingContext* context,
-                                                           const SkImageFilter* imageFilter,
-                                                           const SkIRect& clipBounds);
+    std::optional<SnapshotResult> updateSnapshotIfRequired(
+            GrRecordingContext* context, const SkImageFilter* imageFilter,
+            const SkIRect& clipBounds, skgpu::graphite::Recorder* graphiteRecorder = nullptr);
 
     skiapipeline::SkiaLayer* getSkiaLayer() const { return mSkiaLayer.get(); }
 

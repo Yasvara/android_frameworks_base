@@ -24,11 +24,18 @@
 #include <SkRefCnt.h>
 #include <SkSize.h>
 
+#include <atomic>
+#include <memory>
 #include <vector>
 
 #include "IRenderPipeline.h"
 
 class SkSurface;
+
+namespace skgpu::graphite {
+class Context;
+class Recorder;
+}  // namespace skgpu::graphite
 
 namespace android {
 namespace uirenderer {
@@ -41,6 +48,12 @@ public:
     static VulkanSurface* Create(ANativeWindow* window, ColorMode colorMode, SkColorType colorType,
                                  sk_sp<SkColorSpace> colorSpace, GrDirectContext* grContext,
                                  const VulkanManager& vkManager, uint32_t extraBuffers);
+    static VulkanSurface* CreateGraphite(ANativeWindow* window, ColorMode colorMode,
+                                         SkColorType colorType, sk_sp<SkColorSpace> colorSpace,
+                                         skgpu::graphite::Context* graphiteContext,
+                                         skgpu::graphite::Recorder* graphiteRecorder,
+                                         std::shared_ptr<std::atomic<bool>> graphiteContextAlive,
+                                         const VulkanManager& vkManager, uint32_t extraBuffers);
     ~VulkanSurface();
 
     sk_sp<SkSurface> getCurrentSkSurface() {
@@ -55,6 +68,13 @@ public:
     struct RetiredBuffer {
         sk_sp<SkSurface> skSurface;
         sp<ANativeWindowBuffer> buffer;
+
+        ~RetiredBuffer();
+        RetiredBuffer() = default;
+        RetiredBuffer(RetiredBuffer&&) noexcept = default;
+        RetiredBuffer& operator=(RetiredBuffer&&) noexcept = default;
+        RetiredBuffer(const RetiredBuffer&) = delete;
+        RetiredBuffer& operator=(const RetiredBuffer&) = delete;
     };
     void detachForDeferredDestroy(std::vector<RetiredBuffer>& outRetired);
 
@@ -119,6 +139,10 @@ private:
     };
 
     VulkanSurface(ANativeWindow* window, const WindowInfo& windowInfo, GrDirectContext* grContext);
+    VulkanSurface(ANativeWindow* window, const WindowInfo& windowInfo,
+                  skgpu::graphite::Context* graphiteContext,
+                  skgpu::graphite::Recorder* graphiteRecorder,
+                  std::shared_ptr<std::atomic<bool>> graphiteContextAlive);
     static bool InitializeWindowInfoStruct(ANativeWindow* window, ColorMode colorMode,
                                            SkColorType colorType, sk_sp<SkColorSpace> colorSpace,
                                            const VulkanManager& vkManager, uint32_t extraBuffers,
@@ -137,7 +161,10 @@ private:
 
     sp<ANativeWindow> mNativeWindow;
     WindowInfo mWindowInfo;
-    GrDirectContext* mGrContext;
+    GrDirectContext* mGrContext = nullptr;
+    skgpu::graphite::Context* mGraphiteContext = nullptr;
+    skgpu::graphite::Recorder* mGraphiteRecorder = nullptr;
+    std::shared_ptr<std::atomic<bool>> mGraphiteContextAlive;
 
     uint32_t mPresentCount = 0;
     NativeBufferInfo* mCurrentBufferInfo = nullptr;

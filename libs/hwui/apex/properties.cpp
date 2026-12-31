@@ -19,6 +19,6 @@
 #include <Properties.h>
 
 bool hwui_uses_vulkan() {
-    return android::uirenderer::Properties::peekRenderPipelineType() ==
-           android::uirenderer::RenderPipelineType::SkiaVulkan;
+    return android::uirenderer::Properties::isVulkanPipeline(
+            android::uirenderer::Properties::peekRenderPipelineType());
 }

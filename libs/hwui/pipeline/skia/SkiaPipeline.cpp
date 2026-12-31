@@ -164,8 +164,16 @@ bool SkiaPipeline::setupMultiFrameCapture() {
     if (stream->isValid()) {
         mOpenMultiPicStream = std::move(stream);
         mSerialContext.reset(new SkSharingSerialContext());
-        // passing the GrDirectContext to the SerialContext allows us to raster/serialize GPU images
-        mSerialContext->setDirectContext(mRenderThread.getGrContext());
+        // passing the GrDirectContext or Graphite Context to the SerialContext allows us to
+        // raster/serialize GPU images
+        if (auto* grCtx = mRenderThread.getGrContext()) {
+            mSerialContext->setDirectContext(grCtx);
+        }
+#ifdef __ANDROID__
+        else if (auto* graphiteCtx = mRenderThread.getGraphiteContext()) {
+            mSerialContext->setGraphiteContext(graphiteCtx);
+        }
+#endif
         SkSerialProcs procs;
         procs.fImageProc = SkSharingContext::serializeImage;
         procs.fImageCtx = mSerialContext.get();

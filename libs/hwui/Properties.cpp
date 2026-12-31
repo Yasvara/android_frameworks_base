@@ -23,7 +23,9 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <fstream>
 #include <optional>
+#include <string>
 
 #include "Debug.h"
 #include "HWUIProperties.sysprop.h"
@@ -208,6 +210,52 @@ ProfileType Properties::getProfileType() {
     return sProfileType;
 }
 
+#ifdef __ANDROID__
+namespace {
+std::string readCurrentProcessName() {
+    std::ifstream cmdline("/proc/self/cmdline", std::ios::in | std::ios::binary);
+    std::string proc;
+    if (cmdline.good()) {
+        std::getline(cmdline, proc, '\0');
+    }
+    return proc;
+}
+
+bool isProcessOptedIntoGraphite() {
+    std::string optIn = base::GetProperty(PROPERTY_GRAPHITE_PKG, "");
+    if (optIn.empty()) {
+        return false;
+    }
+    if (optIn == "*" || optIn == "all") {
+        return true;
+    }
+    std::string proc = readCurrentProcessName();
+    if (proc.empty()) {
+        return false;
+    }
+    size_t start = 0;
+    while (start < optIn.size()) {
+        size_t comma = optIn.find(',', start);
+        size_t end = (comma == std::string::npos) ? optIn.size() : comma;
+        // Trim whitespace
+        while (start < end && optIn[start] == ' ') ++start;
+        while (end > start && optIn[end - 1] == ' ') --end;
+        if (end > start) {
+            std::string_view token(optIn.data() + start, end - start);
+            if (proc == token) {
+                return true;
+            }
+        }
+        if (comma == std::string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return false;
+}
+}  // namespace
+#endif
+
 RenderPipelineType Properties::peekRenderPipelineType() {
     // If sRenderPipelineType has been locked, just return the locked type immediately.
     if (sRenderPipelineType != RenderPipelineType::NotInitialized) {
@@ -219,17 +267,25 @@ RenderPipelineType Properties::peekRenderPipelineType() {
         std::optional<bool> useVulkanSysprop = use_vulkan();
         std::string debugRenderer = base::GetProperty(PROPERTY_RENDERER, "");
 
+        bool wantGraphite = (debugRenderer == "skiavk_graphite") ||
+                            ((debugRenderer.empty() || debugRenderer == "skiavk") &&
+                             isProcessOptedIntoGraphite());
         bool useVulkan = useVulkanSysprop.value_or(true);
         if (!debugRenderer.empty()) {
-            useVulkan = (debugRenderer == "skiavk");
+            useVulkan = (debugRenderer == "skiavk" || debugRenderer == "skiavk_graphite");
+        }
+        if (wantGraphite) {
+            useVulkan = true;
         }
 
         bool explicitlyRequested = (useVulkanSysprop.has_value() && useVulkanSysprop.value()) ||
-                                   (debugRenderer == "skiavk");
+                                   (debugRenderer == "skiavk") ||
+                                   (debugRenderer == "skiavk_graphite");
 
         if (useVulkan) {
             if (renderthread::VulkanManager::getInstance()->initialize()) {
-                return RenderPipelineType::SkiaVulkan;
+                return wantGraphite ? RenderPipelineType::SkiaGraphiteVulkan
+                                    : RenderPipelineType::SkiaVulkan;
             } else {
                 if (explicitlyRequested) {
                     LOG_ALWAYS_FATAL("Vulkan explicitly requested but initialization failed: %s",
@@ -247,6 +303,10 @@ RenderPipelineType Properties::peekRenderPipelineType() {
         bool useVulkan = use_vulkan().value_or(false);
         std::string rendererProperty =
                 base::GetProperty(PROPERTY_RENDERER, useVulkan ? "skiavk" : "skiagl");
+        if (rendererProperty == "skiavk_graphite" ||
+            (rendererProperty == "skiavk" && isProcessOptedIntoGraphite())) {
+            return RenderPipelineType::SkiaGraphiteVulkan;
+        }
         if (rendererProperty == "skiavk") {
             return RenderPipelineType::SkiaVulkan;
         }

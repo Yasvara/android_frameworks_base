@@ -309,7 +309,11 @@ void RenderProxy::purgeCaches() {
     if (RenderThread::hasInstance()) {
         RenderThread& thread = RenderThread::getInstance();
         thread.queue().post([&thread]() {
-            if (thread.getGrContext()) {
+            if (thread.getGrContext()
+#ifdef __ANDROID__
+                || thread.getGraphiteContext()
+#endif
+            ) {
                 thread.cacheManager().trimMemory(TrimLevel::COMPLETE);
             }
         });
