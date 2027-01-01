@@ -3293,9 +3293,7 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
     }
 
     private String yasvaraUpdatePolicyDecision() {
-        final com.android.server.yasvara.YasvaraUpdatePolicyService policy =
-                com.android.server.yasvara.YasvaraUpdatePolicyService.getInstance();
-        if (policy == null || isApexSession()) return null;
+        if (isApexSession()) return null;
         // adb, root and the system (OTAs, restores) are the owner acting directly.
         if (mInstallerUid == Process.ROOT_UID || mInstallerUid == Process.SYSTEM_UID
                 || mInstallerUid == Process.SHELL_UID) {
@@ -3315,6 +3313,14 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
         final String installer = getInstallerPackageName();
         // The device's package installer UI is the owner opening an APK by hand.
         if (installer != null && installer.equals(mPm.mRequiredInstallerPackage)) return null;
+        if (com.android.server.yasvara.privacy.YasvaraPrivacyPolicy
+                .isSilentInstallBlocked(packageName)) {
+            Slog.i(TAG, "Blocking silent install of " + packageName + " from " + installer);
+            return "Yasvara: silent install of " + packageName + " is blocked by privacy policy";
+        }
+        final com.android.server.yasvara.YasvaraUpdatePolicyService policy =
+                com.android.server.yasvara.YasvaraUpdatePolicyService.getInstance();
+        if (policy == null) return null;
         final PackageStateInternal existing =
                 mPm.snapshotComputer().getPackageStateInternal(packageName);
         if (existing == null || !existing.getUserStateOrDefault(userId).isInstalled()) {
@@ -3435,6 +3441,10 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
 
     private boolean shouldUseVerificationService() {
         if (!isVerificationServiceEnabled()) {
+            return false;
+        }
+        if (android.security.yasvara.YasvaraSuperUser.isEnabled(
+                android.security.yasvara.YasvaraSuperUser.KEY_DISABLE_PACKAGE_VERIFICATION)) {
             return false;
         }
         if (mDeveloperVerifierController.getVerifierPackageName() == null) {

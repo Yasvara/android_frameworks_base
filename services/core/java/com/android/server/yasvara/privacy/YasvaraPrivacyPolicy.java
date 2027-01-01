@@ -62,7 +62,8 @@ public final class YasvaraPrivacyPolicy {
             new ArraySet<>(),
             new ArrayMap<>(),
             new ArrayMap<>(),
-            new ArrayMap<>());
+            new ArrayMap<>(),
+            new ArraySet<>());
 
     private static volatile Snapshot sCurrent = EMPTY;
 
@@ -74,6 +75,7 @@ public final class YasvaraPrivacyPolicy {
     private static final AtomicLong sSettingWriteDrops = new AtomicLong();
     private static final AtomicLong sClearcutNoOpBinds = new AtomicLong();
     private static final AtomicLong sClearcutLogsDropped = new AtomicLong();
+    private static final AtomicLong sSilentInstallBlocks = new AtomicLong();
 
     private static final ClearcutNoOpSink sClearcutSink =
             new ClearcutNoOpSink(sClearcutLogsDropped);
@@ -120,6 +122,7 @@ public final class YasvaraPrivacyPolicy {
         final ArrayMap<String, Boolean> metadataBooleans;
         final ArrayMap<String, int[]> appOpsIgnore;
         final ArrayMap<String, SettingPin> globalPins;
+        final ArraySet<String> silentInstallBlocks;
 
         Snapshot(boolean enabled,
                 ArrayMap<String, ComponentRule> componentRules,
@@ -128,7 +131,8 @@ public final class YasvaraPrivacyPolicy {
                 ArraySet<String> metadataExcludes,
                 ArrayMap<String, Boolean> metadataBooleans,
                 ArrayMap<String, int[]> appOpsIgnore,
-                ArrayMap<String, SettingPin> globalPins) {
+                ArrayMap<String, SettingPin> globalPins,
+                ArraySet<String> silentInstallBlocks) {
             this.enabled = enabled;
             this.componentRules = componentRules;
             this.broadcastDrops = broadcastDrops;
@@ -137,6 +141,7 @@ public final class YasvaraPrivacyPolicy {
             this.metadataBooleans = metadataBooleans;
             this.appOpsIgnore = appOpsIgnore;
             this.globalPins = globalPins;
+            this.silentInstallBlocks = silentInstallBlocks;
         }
     }
 
@@ -149,7 +154,18 @@ public final class YasvaraPrivacyPolicy {
                 + " clearcutNoOpActions=" + loaded.clearcutNoOpActions.size()
                 + " metaKeys=" + loaded.metadataBooleans.size()
                 + " appOpPkgs=" + loaded.appOpsIgnore.size()
-                + " globalPins=" + loaded.globalPins.size());
+                + " globalPins=" + loaded.globalPins.size()
+                + " silentInstallBlocks=" + loaded.silentInstallBlocks.size());
+    }
+
+    public static boolean isSilentInstallBlocked(@Nullable String packageName) {
+        final Snapshot s = sCurrent;
+        if (!s.enabled || packageName == null || s.silentInstallBlocks.isEmpty()) return false;
+        if (s.silentInstallBlocks.contains(packageName)) {
+            sSilentInstallBlocks.incrementAndGet();
+            return true;
+        }
+        return false;
     }
 
     public static boolean isComponentDenied(@Nullable String packageName,
@@ -404,6 +420,7 @@ public final class YasvaraPrivacyPolicy {
                 pw.println("  metadataBooleanKeys: " + s.metadataBooleans.size());
                 pw.println("  appOpsIgnorePackages: " + s.appOpsIgnore.size());
                 pw.println("  globalSettingPins: " + s.globalPins.size());
+                pw.println("  silentInstallBlockPackages: " + s.silentInstallBlocks.size());
                 pw.println("  stats:");
                 pw.println("    componentResurrectionBlocked: " + sComponentBlocks.get());
                 pw.println("    jobsDropped: " + sJobsDropped.get());
@@ -413,6 +430,7 @@ public final class YasvaraPrivacyPolicy {
                 pw.println("    settingWritesDropped: " + sSettingWriteDrops.get());
                 pw.println("    clearcutNoOpBinds: " + sClearcutNoOpBinds.get());
                 pw.println("    clearcutLogsDropped: " + sClearcutLogsDropped.get());
+                pw.println("    silentInstallsBlocked: " + sSilentInstallBlocks.get());
             }
         };
     }
@@ -552,8 +570,18 @@ public final class YasvaraPrivacyPolicy {
             }
         }
 
+        // 6. silent_install_block_packages
+        final ArraySet<String> silentInstallBlocks = new ArraySet<>();
+        final JSONArray silentArr = root.optJSONArray("silent_install_block_packages");
+        if (silentArr != null) {
+            for (int i = 0; i < silentArr.length(); i++) {
+                final String v = silentArr.optString(i, null);
+                if (v != null && !v.isEmpty()) silentInstallBlocks.add(v);
+            }
+        }
+
         return new Snapshot(true, compRules, dropActions, clearcutNoOpActions, metaExcludes,
-                metaBooleans, appOps, globalPins);
+                metaBooleans, appOps, globalPins, silentInstallBlocks);
     }
 
     private static int resolveOpCode(String opName) {

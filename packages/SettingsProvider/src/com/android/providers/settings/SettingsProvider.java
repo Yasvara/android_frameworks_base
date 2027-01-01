@@ -1590,6 +1590,9 @@ public class SettingsProvider extends ContentProvider {
             // Anyone can get the global settings, so no security checks.
             for (int i = 0; i < nameCount; i++) {
                 String name = names.get(i);
+                if (!isYasvaraInternalSettingAccessible(name)) {
+                    continue;
+                }
                 try {
                     enforceSettingReadable(name, SETTINGS_TYPE_GLOBAL,
                             UserHandle.getCallingUserId());
@@ -1618,6 +1621,14 @@ public class SettingsProvider extends ContentProvider {
 
         // Ensure the caller can access the setting.
         enforceSettingReadable(name, SETTINGS_TYPE_GLOBAL, UserHandle.getCallingUserId());
+
+        if (!isYasvaraInternalSettingAccessible(name)) {
+            synchronized (mLock) {
+                SettingsState settings = mSettingsRegistry.getSettingsLocked(SETTINGS_TYPE_GLOBAL,
+                        UserHandle.USER_SYSTEM, Context.DEVICE_ID_DEFAULT);
+                return settings != null ? settings.getNullSetting() : null;
+            }
+        }
 
         // Get the value.
         final Setting setting;
@@ -2168,6 +2179,9 @@ public class SettingsProvider extends ContentProvider {
 
             for (int i = 0; i < nameCount; i++) {
                 String name = names.get(i);
+                if (!isYasvaraInternalSettingAccessible(name)) {
+                    continue;
+                }
                 try {
                     enforceSettingReadable(name, SETTINGS_TYPE_SYSTEM, callingUserId);
                 } catch (SecurityException e) {
@@ -2206,6 +2220,14 @@ public class SettingsProvider extends ContentProvider {
 
         // Determine the owning user as some profile settings are cloned from the parent.
         final int owningUserId = resolveOwningUserIdForSystemSettingLocked(callingUserId, name);
+
+        if (!isYasvaraInternalSettingAccessible(name)) {
+            synchronized (mLock) {
+                SettingsState settings = mSettingsRegistry.getSettingsLocked(SETTINGS_TYPE_SYSTEM,
+                        owningUserId, deviceId);
+                return settings != null ? settings.getNullSetting() : null;
+            }
+        }
 
         // Get the value.
         synchronized (mLock) {
@@ -2458,9 +2480,29 @@ public class SettingsProvider extends ContentProvider {
     }
 
     /**
+     * Conceals Yasvara internal settings ({@code yasvara_*}) from untrusted third-party callers
+     * while preserving full access for core system UIDs (root/system/shell) and privileged
+     * settings writers (Laras, SystemUI, Settings).
+     */
+    private boolean isYasvaraInternalSettingAccessible(@Nullable String name) {
+        if (name == null || !name.startsWith("yasvara_")) {
+            return true;
+        }
+        final int appId = UserHandle.getAppId(Binder.getCallingUid());
+        if (appId < Process.FIRST_APPLICATION_UID) {
+            return true;
+        }
+        return getContext().checkCallingOrSelfPermission(
+                Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /**
      * Returns {@code true} if the specified secure setting should be accessible to the caller.
      */
     private boolean isSecureSettingAccessible(String name) {
+        if (!isYasvaraInternalSettingAccessible(name)) {
+            return false;
+        }
         return switch (name) {
             case "bluetooth_address" ->
                 // BluetoothManagerService for some reason stores the Android's Bluetooth MAC

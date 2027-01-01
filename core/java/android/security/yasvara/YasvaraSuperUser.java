@@ -36,27 +36,27 @@ public final class YasvaraSuperUser {
     private static final String TAG = "YasvaraSuperUser";
 
     /** Allow installing an older version over a newer one. */
-    public static final String KEY_ALLOW_DOWNGRADE = "yasvara_su_allow_downgrade";
+    public static final String KEY_ALLOW_DOWNGRADE = "yasvara_allow_downgrade";
     /** Install even when the new package is signed by a different key than the installed one. */
-    public static final String KEY_DISABLE_SIGNATURE_VERIFICATION = "yasvara_su_disable_sigverify";
+    public static final String KEY_DISABLE_SIGNATURE_VERIFICATION = "yasvara_disable_sigverify";
     /** Install packages that target an SDK below the platform's minimum. */
-    public static final String KEY_BYPASS_MIN_TARGET_SDK = "yasvara_su_bypass_min_sdk";
-    /** Skip the package verifier (Play Protect scan) for every install. */
-    public static final String KEY_DISABLE_PACKAGE_VERIFICATION = "yasvara_su_disable_pkgverify";
+    public static final String KEY_BYPASS_MIN_TARGET_SDK = "yasvara_bypass_min_sdk";
+    /** Skip the package verifier (Play Protect & developer verifier) for every install. */
+    public static final String KEY_DISABLE_PACKAGE_VERIFICATION = "yasvara_disable_pkgverify";
     /**
      * With {@link #KEY_DISABLE_SIGNATURE_VERIFICATION}, also let a non-privileged system app
      * without a shared uid be replaced by a build signed with another key; also allows system
      * app updates on adoptable storage.
      */
-    public static final String KEY_ALLOW_REPLACE_SYSTEM = "yasvara_su_allow_replace_system";
+    public static final String KEY_ALLOW_REPLACE_SYSTEM = "yasvara_allow_replace_system";
     /** Skip the free-space requirement that aborts an install early. */
-    public static final String KEY_NO_STORAGE_RESTRICT = "yasvara_su_no_storage_restrict";
+    public static final String KEY_NO_STORAGE_RESTRICT = "yasvara_no_storage_restrict";
     /** Do not tell apps when the screen is being captured (screen-capture callback). */
-    public static final String KEY_HIDE_CAPTURE_STATUS = "yasvara_su_hide_capture_status";
+    public static final String KEY_HIDE_CAPTURE_STATUS = "yasvara_hide_capture_status";
     /** Report the device as encrypted to apps even when it is not. */
-    public static final String KEY_SPOOF_ENCRYPTED = "yasvara_su_spoof_encrypted";
+    public static final String KEY_SPOOF_ENCRYPTED = "yasvara_spoof_encrypted";
     /** Install packages marked {@code android:testOnly} without the test install flag. */
-    public static final String KEY_ALLOW_TEST_ONLY = "yasvara_su_allow_test_only";
+    public static final String KEY_ALLOW_TEST_ONLY = "yasvara_allow_test_only";
 
     /**
      * Newline- or comma-separated packages "detached" from the Play Store (v0).
@@ -77,6 +77,18 @@ public final class YasvaraSuperUser {
         KEY_HIDE_CAPTURE_STATUS,
         KEY_SPOOF_ENCRYPTED,
         KEY_ALLOW_TEST_ONLY,
+    };
+
+    private static final String[][] LEGACY_MIGRATIONS = {
+        {"yasvara_su_allow_downgrade", KEY_ALLOW_DOWNGRADE},
+        {"yasvara_su_disable_sigverify", KEY_DISABLE_SIGNATURE_VERIFICATION},
+        {"yasvara_su_bypass_min_sdk", KEY_BYPASS_MIN_TARGET_SDK},
+        {"yasvara_su_disable_pkgverify", KEY_DISABLE_PACKAGE_VERIFICATION},
+        {"yasvara_su_allow_replace_system", KEY_ALLOW_REPLACE_SYSTEM},
+        {"yasvara_su_no_storage_restrict", KEY_NO_STORAGE_RESTRICT},
+        {"yasvara_su_hide_capture_status", KEY_HIDE_CAPTURE_STATUS},
+        {"yasvara_su_spoof_encrypted", KEY_SPOOF_ENCRYPTED},
+        {"yasvara_su_allow_test_only", KEY_ALLOW_TEST_ONLY},
     };
 
     private static final Object sLock = new Object();
@@ -114,12 +126,30 @@ public final class YasvaraSuperUser {
                 }
                 ctx.getContentResolver().registerContentObserver(
                         Settings.Secure.getUriFor(KEY_APP_DETACH), false, observer);
+                migrateLegacyKeys(ctx);
                 refresh(ctx);
             } catch (Throwable t) {
                 Log.w(TAG, "init failed", t);
                 return null;
             }
             return sCache;
+        }
+    }
+
+    private static void migrateLegacyKeys(Context context) {
+        try {
+            final android.content.ContentResolver cr = context.getContentResolver();
+            for (String[] pair : LEGACY_MIGRATIONS) {
+                final String legacyVal = Settings.Secure.getString(cr, pair[0]);
+                if (legacyVal != null) {
+                    if (Settings.Secure.getString(cr, pair[1]) == null) {
+                        Settings.Secure.putString(cr, pair[1], legacyVal);
+                    }
+                    Settings.Secure.putString(cr, pair[0], null);
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "migrateLegacyKeys failed", t);
         }
     }
 
