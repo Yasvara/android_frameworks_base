@@ -172,7 +172,7 @@ public class ZygoteInit {
         final long tJca0 = SystemClock.uptimeMillis();
         warmUpJcaProviders();
         final long jcaMs = SystemClock.uptimeMillis() - tJca0;
-        Log.i(TAG, "ZygotePreload summary: total=" + (SystemClock.uptimeMillis() - t0)
+        android.util.Slog.i(TAG, "ZygotePreload summary: total=" + (SystemClock.uptimeMillis() - t0)
                 + "ms classes=" + classesMs + "ms libs=" + libsMs + "ms res=" + resMs
                 + "ms hal=" + halMs + "ms gl=" + glMs + "ms misc=" + miscMs
                 + "ms webview=" + webMs + "ms jca=" + jcaMs + "ms");

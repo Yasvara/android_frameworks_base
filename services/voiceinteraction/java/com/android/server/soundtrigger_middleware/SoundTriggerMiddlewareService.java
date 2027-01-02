@@ -239,19 +239,21 @@ public class SoundTriggerMiddlewareService extends ISoundTriggerMiddlewareServic
 
         @Override
         public void onStart() {
-            final SoundTriggerInjection injection = new SoundTriggerInjection();
-            HalFactory[] factories = new HalFactory[]{new DefaultHalFactory(),
-                    new FakeHalFactory(injection)};
+            com.android.server.SystemServerInitThreadPool.submit(() -> {
+                final SoundTriggerInjection injection = new SoundTriggerInjection();
+                HalFactory[] factories = new HalFactory[]{new DefaultHalFactory(),
+                        new FakeHalFactory(injection)};
 
-            publishBinderService(Context.SOUND_TRIGGER_MIDDLEWARE_SERVICE,
-                    new SoundTriggerMiddlewareService(
-                            new SoundTriggerMiddlewareLogging(getContext(),
-                                new SoundTriggerMiddlewarePermission(
-                                        new SoundTriggerMiddlewareValidation(
-                                                new SoundTriggerMiddlewareImpl(factories,
-                                                        new AudioSessionProviderImpl())),
-                                        getContext())), getContext(),
-                                        injection));
+                publishBinderService(Context.SOUND_TRIGGER_MIDDLEWARE_SERVICE,
+                        new SoundTriggerMiddlewareService(
+                                new SoundTriggerMiddlewareLogging(getContext(),
+                                    new SoundTriggerMiddlewarePermission(
+                                            new SoundTriggerMiddlewareValidation(
+                                                    new SoundTriggerMiddlewareImpl(factories,
+                                                            new AudioSessionProviderImpl())),
+                                            getContext())), getContext(),
+                                            injection));
+            }, "SoundTriggerMiddlewareService_onStart");
         }
     }
 }
