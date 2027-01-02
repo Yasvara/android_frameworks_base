@@ -32,6 +32,8 @@ import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.hardware.display.DisplayManager;
 import android.net.ConnectivityManager;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
@@ -64,6 +66,7 @@ import android.view.DisplayInfo;
 import android.view.SurfaceControl;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 import com.android.internal.os.BackgroundThread;
 import com.android.internal.os.BinderInternal;
@@ -161,6 +164,9 @@ public final class PentasService extends Binder {
     private String mTopPackage;
     private int mTopTaskId = -1;
     private int mPantauTaskId = -1;
+    private int mActiveDscpUid = 0;
+    private static final int FWMARK_CMD_SET_GAME_DSCP = 100;
+    private static final int GAME_DSCP_EF = 46; // EF -> WMM AC_VO (UP 6) + IPA low-latency queue
     @Nullable private Session mSession;
     private static final long PANTAU_WAKE_TIMEOUT_MS = 1500;
     private static final long PANTAU_WAKE_BACKOFF_MS = 3000;
@@ -1098,8 +1104,12 @@ public final class PentasService extends Binder {
         mSession = next;
         setGame(mode == MODE_GAME ? pkg : null, user);
         if (mode == MODE_GAME) {
+            final int gameUid = uidOf(pkg, user);
             mHandler.removeCallbacks(mReleasePantau);
-            notifyPantauSession(mTopTaskId, uidOf(pkg, user), true);
+            notifyPantauSession(mTopTaskId, gameUid, true);
+            pushGameDscpUid(gameUid);
+        } else {
+            pushGameDscpUid(0);
         }
         if (previous != null) mContext.unbindService(previous);
         Slog.i(TAG, "Session " + pkg + " mode=" + mode);
@@ -1110,6 +1120,37 @@ public final class PentasService extends Binder {
             return mContext.getPackageManager().getPackageUidAsUser(pkg, 0, user);
         } catch (PackageManager.NameNotFoundException e) {
             return 0;
+        }
+    }
+
+    /**
+     * Marks/clears the active game UID in netd (`fwmarkd` opcode `SetGameDscp = 100`) so egress
+     * IPv4/IPv6 packets get DSCP 46 (EF -> WMM AC_VO on Wi-Fi & IPA low-latency queue on 5G).
+     */
+    private void pushGameDscpUid(int uid) {
+        final int targetUid = uid >= 10000 ? uid : 0;
+        if (targetUid == mActiveDscpUid) return;
+        mActiveDscpUid = targetUid;
+        final ByteBuffer buf = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+        buf.putInt(FWMARK_CMD_SET_GAME_DSCP); // cmd_id
+        buf.putInt(0);                        // net_id
+        buf.putInt(targetUid);                // uid
+        buf.putInt(targetUid > 0 ? GAME_DSCP_EF : 0); // tag = DSCP
+        // Remaining 28 bytes (SockAddrIn6) stay zero-initialized.
+        try (LocalSocket sock = new LocalSocket()) {
+            sock.connect(new LocalSocketAddress("fwmarkd", LocalSocketAddress.Namespace.RESERVED));
+            sock.setSoTimeout(500);
+            sock.getOutputStream().write(buf.array());
+            final byte[] reply = new byte[4];
+            final int n = sock.getInputStream().read(reply);
+            if (n == 4) {
+                final int rc = ByteBuffer.wrap(reply).order(ByteOrder.LITTLE_ENDIAN).getInt();
+                if (rc != 0) {
+                    Slog.w(TAG, "netd SetGameDscp(" + targetUid + ") returned " + rc);
+                }
+            }
+        } catch (Exception e) {
+            Slog.w(TAG, "netd SetGameDscp(" + targetUid + ") failed", e);
         }
     }
 
@@ -1126,6 +1167,7 @@ public final class PentasService extends Binder {
         mDisplayTouchBridge.clearTransientSessionFeatures(s.userId);
         if (s.mode == MODE_GAME) {
             notifyPantauSession(mTopTaskId, -1, false);
+            pushGameDscpUid(0);
         }
         mContext.unbindService(s);
         schedulePantauReleaseIfIdle();

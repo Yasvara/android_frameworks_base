@@ -49,7 +49,7 @@ public class MonotonicClock {
 
     private final AtomicFile mFile;
     private final Clock mClock;
-    private final long mTimeshift;
+    private volatile long mTimeshift;
 
     public static final long UNDEFINED = -1;
 
@@ -86,6 +86,19 @@ public class MonotonicClock {
      */
     public long monotonicTime(long elapsedRealtimeMs) {
         return mTimeshift + elapsedRealtimeMs;
+    }
+
+    /**
+     * Advances {@link #mTimeshift} if needed so that {@link #monotonicTime()} is never
+     * earlier than {@code minMonotonicTimeMs}. Prevents backwards timestamps when
+     * {@code monotonic_clock.xml} is stale after an unclean reboot (e.g. {@code adb reboot}).
+     */
+    public synchronized void ensureAtLeast(long minMonotonicTimeMs) {
+        final long now = monotonicTime();
+        if (now < minMonotonicTimeMs) {
+            mTimeshift += (minMonotonicTimeMs - now);
+            write();
+        }
     }
 
     private long read(long defaultTimeshift) {

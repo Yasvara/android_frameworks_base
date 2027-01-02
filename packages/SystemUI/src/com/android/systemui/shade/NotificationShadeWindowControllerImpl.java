@@ -959,7 +959,9 @@ public class NotificationShadeWindowControllerImpl
             return;
         }
         mCurrentState = mCurrentState.withBackgroundBlurRadius(backgroundBlurRadius);
-        apply(mCurrentState);
+        // backgroundBlurRadius is not consumed by any apply*() WindowManager.LayoutParams rule
+        // or StatusBarWindowCallback.onStateChanged(); skip full apply() to avoid 120Hz shade-drag
+        // callback & Stream/ArrayList churn.
     }
 
     @Override

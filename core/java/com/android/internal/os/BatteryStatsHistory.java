@@ -505,6 +505,9 @@ public class BatteryStatsHistory {
                 BatteryHistoryFragment activeFile = mStore.getLatestFragment();
                 if (activeFile == null) {
                     activeFile = mStore.createFragment(mMonotonicClock.monotonicTime());
+                } else if (mMonotonicClock != null) {
+                    // Guard against stale monotonic_clock.xml after unclean reboot.
+                    mMonotonicClock.ensureAtLeast(activeFile.monotonicTimeMs + 1);
                 }
                 setActiveFragment(activeFile);
             }
@@ -623,6 +626,10 @@ public class BatteryStatsHistory {
     private void startNextFragmentLocked(long elapsedRealtimeMs) {
         final long start = SystemClock.uptimeMillis();
         writeHistory(true /* fragmentComplete */);
+        if (mMonotonicClock != null) {
+            // Keep monotonic_clock.xml in sync with persisted fragments across unclean reboots.
+            mMonotonicClock.write();
+        }
         if (DEBUG) {
             Slog.d(TAG, "writeHistory took ms:" + (SystemClock.uptimeMillis() - start));
         }
@@ -1829,7 +1836,14 @@ public class BatteryStatsHistory {
         mHistoryBufferLastPos = mHistoryBuffer.dataPosition();
         mHistoryLastLastWritten.setTo(mHistoryLastWritten);
         final boolean hasTags = mHistoryLastWritten.tagsFirstOccurrence || cur.tagsFirstOccurrence;
-        mHistoryLastWritten.setTo(mMonotonicClock.monotonicTime(elapsedRealtimeMs), cmd, cur);
+        long monotonicTime = mMonotonicClock.monotonicTime(elapsedRealtimeMs);
+        if (cmd == HistoryItem.CMD_UPDATE
+                && mHistoryLastLastWritten.time > 0
+                && monotonicTime < mHistoryLastLastWritten.time) {
+            // Clamp async handler-queue reordering so history remains strictly monotonic.
+            monotonicTime = mHistoryLastLastWritten.time;
+        }
+        mHistoryLastWritten.setTo(monotonicTime, cmd, cur);
         if (mHistoryLastWritten.time < mHistoryLastLastWritten.time - 60000) {
             Slog.wtf(TAG, "Significantly earlier event written to battery history:"
                     + " time=" + mHistoryLastWritten.time

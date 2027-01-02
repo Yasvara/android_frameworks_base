@@ -1194,6 +1194,7 @@ class ActivityStarter {
             }
             if (aInfo != null) {
                 com.android.server.yasvara.lelap.LelapPolicy.noteActivityStart(aInfo.packageName);
+                maybePrewakeCameraProvider(aInfo.packageName, intent);
             }
         }
 
@@ -4021,5 +4022,40 @@ class ActivityStarter {
                             + " (Creator PermissionPolicyService.checkStartActivity, abort)";
             default -> "Unknown error code: " + errorCode;
         };
+    }
+
+    private static final int YASVARA_EVENT_PREWAKE_CAMERA_PROVIDER = 0x59560001;
+    private static final int[] EMPTY_PREWAKE_ARGS = new int[0];
+
+    private static void maybePrewakeCameraProvider(String packageName, Intent intent) {
+        boolean isCameraLaunch = "com.android.camera".equals(packageName);
+        if (!isCameraLaunch && intent != null) {
+            final String action = intent.getAction();
+            if (android.provider.MediaStore.ACTION_IMAGE_CAPTURE.equals(action)
+                    || android.provider.MediaStore.ACTION_VIDEO_CAPTURE.equals(action)
+                    || android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA.equals(action)
+                    || android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE.equals(action)
+                    || android.provider.MediaStore.INTENT_ACTION_VIDEO_CAMERA.equals(action)) {
+                isCameraLaunch = true;
+            }
+        }
+        if (!isCameraLaunch) {
+            return;
+        }
+        com.android.server.IoThread.getExecutor().execute(() -> {
+            try {
+                final IBinder binder = android.os.ServiceManager.checkService("media.camera");
+                if (binder != null) {
+                    final android.hardware.ICameraService cs =
+                            android.hardware.ICameraService.Stub.asInterface(binder);
+                    if (cs != null) {
+                        cs.notifySystemEvent(
+                                YASVARA_EVENT_PREWAKE_CAMERA_PROVIDER, EMPTY_PREWAKE_ARGS);
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Best-effort pre-wake; normal CameraService::connect path handles fallback.
+            }
+        });
     }
 }

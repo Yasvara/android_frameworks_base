@@ -101,6 +101,7 @@ public class PowerStatsAggregator {
         }
 
         boolean startedSession = false;
+        boolean sawOutOfOrder = false;
         long baseTime = startTimeMs > 0 ? startTimeMs : UNINITIALIZED;
         long lastTime = 0;
         int lastStates = 0xFFFFFFFF;
@@ -109,6 +110,14 @@ public class PowerStatsAggregator {
         try (BatteryStatsHistoryIterator iterator = history.iterate(startTimeMs, endTimeMs)) {
             while (iterator.hasNext()) {
                 BatteryStats.HistoryItem item = iterator.next();
+                if (startedSession && item.time < lastTime) {
+                    if (!sawOutOfOrder) {
+                        Slog.w(TAG, "Clamping out-of-order battery history timestamp: "
+                                + item.time + " < " + lastTime);
+                        sawOutOfOrder = true;
+                    }
+                    item.time = lastTime;
+                }
 
                 if (!startedSession) {
                     mStats.start(startTimeMs > 0 ? startTimeMs : item.time);

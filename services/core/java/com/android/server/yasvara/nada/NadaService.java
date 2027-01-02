@@ -158,7 +158,8 @@ public final class NadaService extends INadaManager.Stub {
         }
         try {
             final AudioManager am = mContext.getSystemService(AudioManager.class);
-            am.setAudioServerStateCallback(mHandler::post,
+            // Own instance: AudioManager allows only one AudioServerStateCallback per instance.
+            new AudioManager(mContext).setAudioServerStateCallback(mHandler::post,
                     new AudioManager.AudioServerStateCallback() {
                         @Override
                         public void onAudioServerDown() {

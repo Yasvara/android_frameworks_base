@@ -149,7 +149,8 @@ public final class SwaraService extends ISwaraManager.Stub {
         onRecordingChanged(am.getActiveRecordingConfigurations());
 
         // audioserver forgets the table when it restarts (§8).
-        am.setAudioServerStateCallback(mHandler::post, new AudioManager.AudioServerStateCallback() {
+        // Own instance: AudioManager allows only one AudioServerStateCallback per instance.
+        new AudioManager(mContext).setAudioServerStateCallback(mHandler::post, new AudioManager.AudioServerStateCallback() {
             @Override
             public void onAudioServerUp() {
                 Slog.i(TAG, "audioserver is back; pushing every rule again");
