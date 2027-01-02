@@ -49,6 +49,7 @@ import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.util.ScreenshotHelper;
 import com.android.systemui.CoreStartable;
 import com.android.systemui.dagger.SysUISingleton;
+import com.android.systemui.dagger.qualifiers.Background;
 import com.android.systemui.recents.Recents;
 import com.android.systemui.scene.shared.flag.SceneContainerFlag;
 import com.android.systemui.settings.DisplayTracker;
@@ -66,6 +67,7 @@ import dagger.Lazy;
 
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.Executor;
 
 import javax.inject.Inject;
 
@@ -206,6 +208,7 @@ public class SystemActions implements CoreStartable, ConfigurationController.Con
     private final Lazy<PanelExpansionInteractor> mPanelExpansionInteractor;
     private final StatusBarWindowCallback mNotificationShadeCallback;
     private final ScreenshotHelper mScreenshotHelper;
+    private final Executor mBgExecutor;
     private boolean mDismissNotificationShadeActionRegistered;
 
     @Inject
@@ -216,7 +219,8 @@ public class SystemActions implements CoreStartable, ConfigurationController.Con
             ShadeController shadeController,
             Lazy<PanelExpansionInteractor> panelExpansionInteractor,
             Optional<Recents> recentsOptional,
-            DisplayTracker displayTracker) {
+            DisplayTracker displayTracker,
+            @Background Executor bgExecutor) {
         mContext = context;
         mUserTracker = userTracker;
         mKeyguardStateController = keyguardStateController;
@@ -224,6 +228,7 @@ public class SystemActions implements CoreStartable, ConfigurationController.Con
         mPanelExpansionInteractor = panelExpansionInteractor;
         mRecentsOptional = recentsOptional;
         mDisplayTracker = displayTracker;
+        mBgExecutor = bgExecutor;
         mReceiver = new SystemActionsBroadcastReceiver();
         mLocale = mContext.getResources().getConfiguration().getLocales().get(0);
         mA11yManager = (AccessibilityManager) mContext.getSystemService(
@@ -247,7 +252,8 @@ public class SystemActions implements CoreStartable, ConfigurationController.Con
                 PERMISSION_SELF,
                 null,
                 Context.RECEIVER_EXPORTED);
-        registerActions();
+        mBgExecutor.execute(this::registerStaticActions);
+        registerOrUnregisterDismissNotificationShadeAction();
     }
 
     @Override
@@ -255,11 +261,12 @@ public class SystemActions implements CoreStartable, ConfigurationController.Con
         final Locale locale = mContext.getResources().getConfiguration().getLocales().get(0);
         if (!locale.equals(mLocale)) {
             mLocale = locale;
-            registerActions();
+            mBgExecutor.execute(this::registerStaticActions);
+            registerOrUnregisterDismissNotificationShadeAction();
         }
     }
 
-    private void registerActions() {
+    private void registerStaticActions() {
         RemoteAction actionBack = createRemoteAction(
                 R.string.accessibility_system_action_back_label,
                 SystemActionsBroadcastReceiver.INTENT_ACTION_BACK);
@@ -349,7 +356,6 @@ public class SystemActions implements CoreStartable, ConfigurationController.Con
         mA11yManager.registerSystemAction(actionDpadCenter, SYSTEM_ACTION_ID_DPAD_CENTER);
         mA11yManager.registerSystemAction(actionMenu, SYSTEM_ACTION_ID_MENU);
         mA11yManager.registerSystemAction(actionMediaPlayPause, SYSTEM_ACTION_ID_MEDIA_PLAY_PAUSE);
-        registerOrUnregisterDismissNotificationShadeAction();
     }
 
     private void registerOrUnregisterDismissNotificationShadeAction() {

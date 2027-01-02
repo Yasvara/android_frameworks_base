@@ -123,48 +123,59 @@ public class ZygoteInit {
 
     static void preload(TimingsTraceLog bootTimingsTraceLog) {
         Log.d(TAG, "begin preload");
+        final long t0 = SystemClock.uptimeMillis();
         bootTimingsTraceLog.traceBegin("BeginPreload");
         beginPreload();
         bootTimingsTraceLog.traceEnd(); // BeginPreload
+        final long tClasses0 = SystemClock.uptimeMillis();
         bootTimingsTraceLog.traceBegin("PreloadClasses");
         preloadClasses();
         bootTimingsTraceLog.traceEnd(); // PreloadClasses
+        final long classesMs = SystemClock.uptimeMillis() - tClasses0;
+        final long tLibs0 = SystemClock.uptimeMillis();
         bootTimingsTraceLog.traceBegin("CacheNonBootClasspathClassLoaders");
         cacheNonBootClasspathClassLoaders();
         bootTimingsTraceLog.traceEnd(); // CacheNonBootClasspathClassLoaders
+        final long libsMs = SystemClock.uptimeMillis() - tLibs0;
+        final long tRes0 = SystemClock.uptimeMillis();
         bootTimingsTraceLog.traceBegin("PreloadResources");
         Resources.preloadResources();
         bootTimingsTraceLog.traceEnd(); // PreloadResources
+        final long resMs = SystemClock.uptimeMillis() - tRes0;
+        final long tHal0 = SystemClock.uptimeMillis();
         Trace.traceBegin(Trace.TRACE_TAG_DALVIK, "PreloadAppProcessHALs");
         nativePreloadAppProcessHALs();
         Trace.traceEnd(Trace.TRACE_TAG_DALVIK);
+        final long halMs = SystemClock.uptimeMillis() - tHal0;
+        final long tGl0 = SystemClock.uptimeMillis();
         Trace.traceBegin(Trace.TRACE_TAG_DALVIK, "PreloadGraphicsDriver");
         maybePreloadGraphicsDriver();
         Trace.traceEnd(Trace.TRACE_TAG_DALVIK);
+        final long glMs = SystemClock.uptimeMillis() - tGl0;
+        final long tMisc0 = SystemClock.uptimeMillis();
         preloadTextResources();
         preloadCompatConfig();
-
-        // TODO: remove the try/catch and the flag read as soon as the flag is ramped and 25Q2
-        // starts building from source.
         if (preloadHttpengineInZygote()) {
             try {
                 HttpEngine.preload();
-            } catch (NoSuchMethodError e){
-                // The flag protecting this API is not an exported
-                // flag because ZygoteInit happens before the
-                // system service has initialized the flag which means
-                // that we can't query the real value of the flag
-                // from the tethering module. In order to avoid crashing
-                // in the case where we have (new zygote, old tethering).
-                // we catch the NoSuchMethodError and just log.
+            } catch (NoSuchMethodError e) {
                 Log.d(TAG, "HttpEngine.preload() threw " + e);
             }
         }
+        final long miscMs = SystemClock.uptimeMillis() - tMisc0;
         // Ask the WebViewFactory to do any initialization that must run in the zygote process,
         // for memory sharing purposes.
+        final long tWeb0 = SystemClock.uptimeMillis();
         WebViewFactory.prepareWebViewInZygote();
+        final long webMs = SystemClock.uptimeMillis() - tWeb0;
         endPreload();
+        final long tJca0 = SystemClock.uptimeMillis();
         warmUpJcaProviders();
+        final long jcaMs = SystemClock.uptimeMillis() - tJca0;
+        Log.i(TAG, "ZygotePreload summary: total=" + (SystemClock.uptimeMillis() - t0)
+                + "ms classes=" + classesMs + "ms libs=" + libsMs + "ms res=" + resMs
+                + "ms hal=" + halMs + "ms gl=" + glMs + "ms misc=" + miscMs
+                + "ms webview=" + webMs + "ms jca=" + jcaMs + "ms");
         Log.d(TAG, "end preload");
 
         sPreloadComplete = true;

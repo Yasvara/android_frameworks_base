@@ -2684,13 +2684,16 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         // Lineage additions
         mAlarmManager = mContext.getSystemService(AlarmManager.class);
         mCameraManager = (CameraManager) mContext.getSystemService(Context.CAMERA_SERVICE);
-        mCameraManager.registerTorchCallback(new TorchModeCallback(), mHandler);
         mCameraAvailabilityListener = new CameraAvailbilityListener();
         // Not mHandler: that looper is android.ui, which also drains
-        // PointerEventDispatcher. onCameraUnavailable queries characteristics and
-        // blocks for a vendor-provider cold start, which ANRs the system process.
-        mCameraManager.registerAvailabilityCallback(
-                mCameraAvailabilityListener, mCameraAvailabilityListener.mHandler);
+        // PointerEventDispatcher. Deferring both registrations onto the dedicated
+        // camera handler thread also avoids blocking WindowManagerServiceOnInitReady
+        // on synchronous cameraserver Binder IPC during cold boot.
+        mCameraAvailabilityListener.mHandler.post(() -> {
+            mCameraManager.registerTorchCallback(new TorchModeCallback(), mHandler);
+            mCameraManager.registerAvailabilityCallback(
+                    mCameraAvailabilityListener, mCameraAvailabilityListener.mHandler);
+        });
 
         mModifierShortcutManager = new ModifierShortcutManager(mContext,
                 UserHandle.of(mCurrentUserId));

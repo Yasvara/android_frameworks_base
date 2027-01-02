@@ -254,6 +254,24 @@ final class InstallPackageHelper {
     // List of packages being installed
     private final Set<String> mInstallingPackages;
 
+    private static final class PreservedDataPkgInfo {
+        final File path;
+        final long lastModifiedTime;
+        final SigningDetails signingDetails;
+
+        PreservedDataPkgInfo(File path, long lastModifiedTime, SigningDetails signingDetails) {
+            this.path = path;
+            this.lastModifiedTime = lastModifiedTime;
+            this.signingDetails = signingDetails;
+        }
+    }
+
+    // Preserves /data/app path, mtime, and SigningDetails when an older APK-in-APEX
+    // temporarily overwrites PackageSetting during system boot scan before
+    // prepareSystemPackageCleanUp() removes it for expectingBetter.
+    private final ArrayMap<String, PreservedDataPkgInfo> mPreservedApexUpdatedDataPkgs =
+            new ArrayMap<>();
+
 
     // TODO(b/198166813): remove PMS dependency
     InstallPackageHelper(PackageManagerService pm,
@@ -4024,6 +4042,13 @@ final class InstallPackageHelper {
                                     + scannedPkg.getLongVersionCode());
                     mRemovePackageHelper.removePackage(scannedPkg, true);
                     expectingBetter.put(ps.getPackageName(), ps.getPath());
+                    final PreservedDataPkgInfo preserved =
+                            mPreservedApexUpdatedDataPkgs.remove(packageName);
+                    if (preserved != null) {
+                        ps.setPath(preserved.path);
+                        ps.setLastModifiedTime(preserved.lastModifiedTime);
+                        ps.setSigningDetails(preserved.signingDetails);
+                    }
                 }
 
                 continue;
@@ -4049,6 +4074,7 @@ final class InstallPackageHelper {
                 }
             }
         }
+        mPreservedApexUpdatedDataPkgs.clear();
     }
 
     @GuardedBy("mPm.mLock")
@@ -4909,6 +4935,19 @@ final class InstallPackageHelper {
                                             : "unknown")
                                     + " better than this " + parsedPackage.getLongVersionCode(),
                             INTERNAL_ERROR_UPDATED_VERSION_BETTER_THAN_SYSTEM);
+                } else if ((scanFlags & SCAN_BOOTING) != 0 && pkgAlreadyExists) {
+                    final SigningDetails existingSigning = pkgSetting.getSigningDetails();
+                    if (existingSigning.getSignatures() != null
+                            && existingSigning.getSignatures().length != 0
+                            && existingSigning.getSignatureSchemeVersion()
+                            != SigningDetails.SignatureSchemeVersion.UNKNOWN) {
+                        mPreservedApexUpdatedDataPkgs.put(
+                                pkgSetting.getPackageName(),
+                                new PreservedDataPkgInfo(
+                                        pkgSetting.getPath(),
+                                        pkgSetting.getLastModifiedTime(),
+                                        new SigningDetails(existingSigning)));
+                    }
                 }
             }
 

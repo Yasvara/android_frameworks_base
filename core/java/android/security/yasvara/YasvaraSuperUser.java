@@ -111,7 +111,9 @@ public final class YasvaraSuperUser {
             try {
                 Context context = ActivityThread.currentActivityThread() == null ? null
                         : ActivityThread.currentActivityThread().getSystemContext();
-                if (context == null) return null;
+                if (context == null || android.content.ContentResolver.getContentService() == null) {
+                    return null;
+                }
                 final Context ctx = context;
                 Handler handler = new Handler(Looper.getMainLooper());
                 ContentObserver observer = new ContentObserver(handler) {
