@@ -133,6 +133,7 @@ private:
 
     // Dedicated background precompile thread (joined cleanly before VkDevice/Context teardown).
     std::mutex mPrecompileMutex;
+    std::condition_variable mPrecompileCv;
     std::thread mPrecompileThread;
     std::atomic<bool> mCancelPrecompile{false};
     std::atomic<bool> mPrecompileActive{false};

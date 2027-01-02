@@ -32,6 +32,7 @@
 #include <include/gpu/graphite/precompile/PrecompileColorFilter.h>
 #include <include/gpu/graphite/precompile/PrecompileImageFilter.h>
 #include <include/gpu/graphite/precompile/PrecompileShader.h>
+#include <cutils/properties.h>
 #include <log/log.h>
 #include <pthread.h>
 #include <sys/resource.h>
@@ -465,16 +466,48 @@ void HwuiGraphitePipelineCache::startBackgroundPrecompile(
 
     std::lock_guard<std::mutex> lock(mPrecompileMutex);
     mCancelPrecompile.store(false, std::memory_order_release);
-    mPrecompileActive.store(true, std::memory_order_release);
     mPrecompileThread = std::thread([this, ctx = std::move(precompileCtx),
                                      keys = std::move(diskKeys)]() mutable {
+        pthread_setname_np(pthread_self(), "hwui-gvk-pre");
+        setpriority(PRIO_PROCESS, 0, 10);
+
+        // Defer Vulkan shader precompilation during cold boot so SystemUI, Launcher3,
+        // and Settings do not contend for CPU/GPU during enable_screen -> sf_stop_bootanim.
+        // Post-boot app launches observe sys.boot_completed=1 immediately with zero delay.
+        if (!property_get_bool("sys.boot_completed", false)) {
+            std::unique_lock<std::mutex> cvLock(mPrecompileMutex);
+            constexpr int kMaxWaitSteps = 75;  // 15s safety cap
+            for (int step = 0; step < kMaxWaitSteps; ++step) {
+                if (mPrecompileCv.wait_for(cvLock, std::chrono::milliseconds(200), [this]() {
+                        return mCancelPrecompile.load(std::memory_order_acquire);
+                    })) {
+                    ctx.reset();
+                    return;
+                }
+                if (property_get_bool("sys.boot_completed", false)) {
+                    break;
+                }
+            }
+            // Brief settle window after boot_completed so initial lockscreen/home frames stay smooth.
+            if (mPrecompileCv.wait_for(cvLock, std::chrono::milliseconds(1000), [this]() {
+                    return mCancelPrecompile.load(std::memory_order_acquire);
+                })) {
+                ctx.reset();
+                return;
+            }
+        }
+
+        if (mCancelPrecompile.load(std::memory_order_acquire)) {
+            ctx.reset();
+            return;
+        }
+
+        mPrecompileActive.store(true, std::memory_order_release);
         struct ActiveGuard {
             std::atomic<bool>& flag;
             ~ActiveGuard() { flag.store(false, std::memory_order_release); }
         } activeGuard{mPrecompileActive};
 
-        pthread_setname_np(pthread_self(), "hwui-gvk-pre");
-        setpriority(PRIO_PROCESS, 0, 10);
         ATRACE_NAME("HwuiGraphitePrecompile");
 
         if (!keys.empty()) {
@@ -497,10 +530,11 @@ void HwuiGraphitePipelineCache::startBackgroundPrecompile(
 }
 
 void HwuiGraphitePipelineCache::cancelAndWaitPrecompile() {
-    mCancelPrecompile.store(true, std::memory_order_release);
     std::thread threadToJoin;
     {
         std::lock_guard<std::mutex> lock(mPrecompileMutex);
+        mCancelPrecompile.store(true, std::memory_order_release);
+        mPrecompileCv.notify_all();
         threadToJoin = std::move(mPrecompileThread);
     }
     if (threadToJoin.joinable()) {
